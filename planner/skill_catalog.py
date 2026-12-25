@@ -88,6 +88,25 @@ DEFAULT_BUFF_RENEW_LEAD_SEC = 5.0
 MIN_INTERVAL_SEC = 1.0
 
 
+# 法师系职业（含牧师/祭司/主教与炎术士等魔法系分支）：这些职业才开放瞬移设置。
+MAGE_JOB_IDS: frozenset[int] = frozenset(
+    {200, 210, 211, 212, 220, 221, 222, 230, 231, 232, 1200, 1210, 1211, 1212}
+)
+_MAGE_NAME_HINTS = ("法师", "魔法师", "牧师", "祭司", "主教", "巫师", "魔导师", "炎术士")
+
+
+def is_mage_job(job_id: int | str | None, name: str = "") -> bool:
+    """判断是否法师相关职业（用于 UI 展示/启用瞬移设置）。"""
+    try:
+        value = int(job_id)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    if value in MAGE_JOB_IDS:
+        return True
+    text = str(name or "").strip() or JOB_NAMES.get(value, "")
+    return any(hint in text for hint in _MAGE_NAME_HINTS)
+
+
 def job_name(job_id: int | str | None) -> str:
     try:
         value = int(job_id)  # type: ignore[arg-type]

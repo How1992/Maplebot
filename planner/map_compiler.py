@@ -63,7 +63,7 @@ DEFAULT_COMPILED_ROOT = _PROJECT_ROOT / "data" / "compiled"
 SCHEMA_VERSION = 3
 # 编译算法版本：改动 build_platforms / classify_platforms / generate_edges 的任何语义都要 +1，
 # 让旧产物在签名校验时自动失效重建（T3.2）。
-COMPILER_VERSION = 15
+COMPILER_VERSION = 16
 
 # contracts.RouteStep.action 允许的取值。
 ACTION_WALK = "WALK"
@@ -74,6 +74,7 @@ ACTION_CLIMB = "CLIMB"
 ACTION_CLIMB_DOWN = "CLIMB_DOWN"
 ACTION_ROPE_GRAB = "ROPE_GRAB"
 ACTION_ROPE_CHAIN = "ROPE_CHAIN"
+ACTION_TELEPORT = "TELEPORT"
 
 ROLE_MAIN = "main"
 ROLE_DECOR = "decor"
@@ -121,6 +122,15 @@ _COMPILER_KEYS = (
     "arc_sample_step_px",
     "arc_block_tolerance_px",
     "rope_chain_max_ropes",
+)
+# 可选 teleport 段中参与编译的字段（缺段=关闭，保持与旧行为一致）。
+_TELEPORT_COMPILER_KEYS = (
+    "enabled",
+    "horizontal_dist_px",
+    "vertical_enabled",
+    "vertical_up_dist_px",
+    "vertical_down_dist_px",
+    "edge_penalty_px",
 )
 
 # 区间端点比较用的数值容差（不是物理阈值）。
@@ -175,6 +185,13 @@ class CompilerParams:
     arc_sample_step_px: float
     arc_block_tolerance_px: float
     rope_chain_max_ropes: float
+    # 可选法师瞬移（默认关闭）：开启后只叠加跨平台 TELEPORT 边，不删任何原有边。
+    teleport_enabled: bool
+    teleport_horizontal_dist_px: float
+    teleport_vertical_enabled: bool
+    teleport_vertical_up_dist_px: float
+    teleport_vertical_down_dist_px: float
+    teleport_edge_penalty_px: float
 
     @property
     def vx_max(self) -> float:
@@ -224,6 +241,22 @@ def load_compiler_params(
     values.update({key: float(platform[key]) for key in _PLATFORM_IDENTITY_KEYS})
     values.update({key: float(compiler[key]) for key in _COMPILER_KEYS})
     values["air_accel"] = float(compiler.get("air_accel", values["push_accel"]))
+    # 可选 teleport 段：缺省或非对象（None）视为关闭；显式写了就必须字段齐全。
+    teleport = physics.get("teleport")
+    if teleport is None:
+        teleport = {}
+    elif not isinstance(teleport, dict):
+        raise ValueError("physics_profile.teleport 必须是对象")
+    if teleport:
+        missing_tp = [key for key in _TELEPORT_COMPILER_KEYS if key not in teleport]
+        if missing_tp:
+            raise ValueError(f"teleport 缺少字段: {missing_tp}")
+    values["teleport_enabled"] = bool(teleport.get("enabled", False))
+    values["teleport_horizontal_dist_px"] = float(teleport.get("horizontal_dist_px", 0.0))
+    values["teleport_vertical_enabled"] = bool(teleport.get("vertical_enabled", False))
+    values["teleport_vertical_up_dist_px"] = float(teleport.get("vertical_up_dist_px", 0.0))
+    values["teleport_vertical_down_dist_px"] = float(teleport.get("vertical_down_dist_px", 0.0))
+    values["teleport_edge_penalty_px"] = float(teleport.get("edge_penalty_px", 0.0))
     params = CompilerParams(**values)
     if params.gravity <= 0 or params.vx_max <= 0 or params.push_accel <= 0 or params.max_fall_speed <= 0:
         raise ValueError(f"物理参数必须为正: gravity={params.gravity} vx_max={params.vx_max}")
@@ -239,6 +272,16 @@ def load_compiler_params(
         raise ValueError("jump_edge_redundancy_px / jump_up_edge_redundancy_px 不得为负")
     if params.rope_chain_max_ropes < 1:
         raise ValueError("rope_chain_max_ropes 必须 ≥ 1")
+    if params.teleport_horizontal_dist_px < 0 or params.teleport_vertical_up_dist_px < 0:
+        raise ValueError("teleport 水平/向上距离不得为负")
+    if params.teleport_vertical_down_dist_px < 0 or params.teleport_edge_penalty_px < 0:
+        raise ValueError("teleport 向下距离/边惩罚不得为负")
+    if params.teleport_enabled and params.teleport_horizontal_dist_px <= 0:
+        raise ValueError("teleport 开启时 horizontal_dist_px 必须为正")
+    if params.teleport_enabled and params.teleport_vertical_enabled and (
+        params.teleport_vertical_up_dist_px <= 0 and params.teleport_vertical_down_dist_px <= 0
+    ):
+        raise ValueError("teleport 垂直开启时上下瞬移距离至少一个为正")
     return params
 
 
@@ -2048,6 +2091,224 @@ def _rope_chain_edges(
     return edges
 
 
+def _safe_band(platform: CompiledPlatform, params: CompilerParams) -> tuple[float, float] | None:
+    """平台落点安全内缩后的可站区间；太窄退回 ``None``。"""
+    margin = _land_margin(platform, params)
+    low = platform.x_min + margin
+    high = platform.x_max - margin
+    if low > high + _EPS:
+        return None
+    return (low, high)
+
+
+def _platform_below(
+    x: float, y: float, mains: Sequence[CompiledPlatform], params: CompilerParams
+) -> CompiledPlatform | None:
+    """点 ``(x, y)`` 正下方最近的（落入安全落点区的）主平台。"""
+    best: CompiledPlatform | None = None
+    best_y = math.inf
+    for platform in mains:
+        band = _safe_band(platform, params)
+        if band is None or not (band[0] - _EPS <= x <= band[1] + _EPS):
+            continue
+        surface = platform.surface_y_at(x)
+        if surface <= y + _EPS:
+            continue
+        if surface < best_y:
+            best, best_y = platform, surface
+    return best
+
+
+def _platform_above(
+    x: float, y: float, mains: Sequence[CompiledPlatform], params: CompilerParams
+) -> CompiledPlatform | None:
+    """点 ``(x, y)`` 正上方最近的主平台（只连相邻层，避免一瞬穿两层）。"""
+    best: CompiledPlatform | None = None
+    best_y = float("-inf")
+    for platform in mains:
+        band = _safe_band(platform, params)
+        if band is None or not (band[0] - _EPS <= x <= band[1] + _EPS):
+            continue
+        surface = platform.surface_y_at(x)
+        if surface >= y - _EPS:
+            continue
+        if surface > best_y:
+            best, best_y = platform, surface
+    return best
+
+
+def _best_teleport_edge(
+    runs: Sequence[Sequence[tuple[float, float]]],
+    src: CompiledPlatform,
+    dst: CompiledPlatform,
+    params: CompilerParams,
+) -> CompiledEdge | None:
+    """从多段连续可用样本里挑容错最大的一段，生成一条静态 TELEPORT 边。"""
+    best: CompiledEdge | None = None
+    best_key: tuple[int, float] | None = None
+    for run in runs:
+        if not run:
+            continue
+        takeoff_low, takeoff_high = float(run[0][0]), float(run[-1][0])
+        lands = [float(item[1]) for item in run]
+        mid_src, mid_dst = run[len(run) // 2]
+        src_x = float(mid_src)
+        dst_x = float(mid_dst)
+        src_y = float(src.surface_y_at(src_x))
+        dst_y = float(dst.surface_y_at(dst_x))
+        edge = CompiledEdge(
+            action=ACTION_TELEPORT,
+            src_plat_id=src.plat_id,
+            dst_plat_id=dst.plat_id,
+            src_x=src_x,
+            src_y=src_y,
+            dst_x=dst_x,
+            dst_y=dst_y,
+            takeoff_range=(min(takeoff_low, takeoff_high), max(takeoff_low, takeoff_high)),
+            land_x_range=(min(lands), max(lands)),
+            launch_span=abs(dst_x - src_x),
+            rope_id=None,
+            is_static=True,
+            cost=abs(dst_x - src_x) + abs(dst_y - src_y) + float(params.teleport_edge_penalty_px),
+        )
+        key = (len(run), -edge.cost)
+        if best_key is None or key > best_key:
+            best, best_key = edge, key
+    return best
+
+
+def _teleport_horizontal_edge(
+    src: CompiledPlatform,
+    dst: CompiledPlatform,
+    direction: int,
+    mains: Sequence[CompiledPlatform],
+    params: CompilerParams,
+) -> CompiledEdge | None:
+    """水平瞬移：落到 dst（同高）或瞬移终点自由落体安全落到下方最近主平台 dst。"""
+    if params.teleport_horizontal_dist_px <= 0:
+        return None
+    src_band = _safe_band(src, params)
+    dst_band = _safe_band(dst, params)
+    if src_band is None or dst_band is None:
+        return None
+    dist = float(params.teleport_horizontal_dist_px)
+    # 快速剪枝：目标平台必须与平移后的起跳区间有交集。
+    if direction > 0:
+        if dst_band[1] < src_band[0] + dist - _EPS or dst_band[0] > src_band[1] + dist + _EPS:
+            return None
+    else:
+        if dst_band[0] > src_band[1] - dist + _EPS or dst_band[1] < src_band[0] - dist - _EPS:
+            return None
+    samples = _sample_points(src_band[0], src_band[1], params.jump_scan_step_px)
+    runs: list[list[tuple[float, float]]] = []
+    current: list[tuple[float, float]] = []
+    for x in samples:
+        y0 = src.surface_y_at(x)
+        x_land = x + direction * dist
+        ok = False
+        if dst_band[0] - _EPS <= x_land <= dst_band[1] + _EPS:
+            src_surface_land = src.surface_y_at(x_land)
+            over_src = (
+                src.x_min - _EPS <= x_land <= src.x_max + _EPS
+                and y0 - params.foothold_merge_dy_px <= src_surface_land
+                <= y0 + params.drop_dy_max_px
+            )
+            if not over_src:
+                dst_y = dst.surface_y_at(x_land)
+                if abs(dst_y - y0) <= params.foothold_merge_dy_px:
+                    ok = True
+                elif dst_y > y0 + params.foothold_merge_dy_px:
+                    drop = dst_y - y0
+                    if drop <= params.drop_dy_max_px:
+                        below = _platform_below(x_land, y0, mains, params)
+                        if below is not None and below.plat_id == dst.plat_id:
+                            ok = True
+        if ok:
+            current.append((x, x_land))
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    return _best_teleport_edge(runs, src, dst, params)
+
+
+def _teleport_vertical_edge(
+    src: CompiledPlatform,
+    dst: CompiledPlatform,
+    direction: int,
+    mains: Sequence[CompiledPlatform],
+    params: CompilerParams,
+) -> CompiledEdge | None:
+    """垂直穿层瞬移：``direction=-1`` 向上、``+1`` 向下，只连相邻最近主平台。"""
+    reach = (
+        float(params.teleport_vertical_up_dist_px)
+        if direction < 0
+        else float(params.teleport_vertical_down_dist_px)
+    )
+    if reach <= 0:
+        return None
+    if direction < 0 and dst.y_min >= src.y_max - _EPS:
+        return None
+    if direction > 0 and dst.y_max <= src.y_min + _EPS:
+        return None
+    src_band = _safe_band(src, params)
+    dst_band = _safe_band(dst, params)
+    if src_band is None or dst_band is None:
+        return None
+    low = max(src_band[0], dst_band[0])
+    high = min(src_band[1], dst_band[1])
+    if low > high + _EPS:
+        return None
+    samples = _sample_points(low, high, params.jump_scan_step_px)
+    runs: list[list[tuple[float, float]]] = []
+    current: list[tuple[float, float]] = []
+    for x in samples:
+        y0 = src.surface_y_at(x)
+        target = (
+            _platform_above(x, y0, mains, params)
+            if direction < 0
+            else _platform_below(x, y0, mains, params)
+        )
+        ok = False
+        if target is not None and target.plat_id == dst.plat_id:
+            dst_y = dst.surface_y_at(x)
+            dy = (y0 - dst_y) if direction < 0 else (dst_y - y0)
+            if 0.0 < dy <= reach + _EPS:
+                ok = True
+        if ok:
+            current.append((x, x))
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    return _best_teleport_edge(runs, src, dst, params)
+
+
+def _teleport_edges(
+    mains: Sequence[CompiledPlatform], params: CompilerParams
+) -> list[CompiledEdge]:
+    """跨平台 TELEPORT 并行边：只在 teleport_enabled 时生成，不删任何原有边。"""
+    if not params.teleport_enabled:
+        return []
+    edges: list[CompiledEdge] = []
+    for src in mains:
+        for dst in mains:
+            if src.plat_id == dst.plat_id:
+                continue
+            for direction in (1, -1):
+                edge = _teleport_horizontal_edge(src, dst, direction, mains, params)
+                if edge is not None:
+                    edges.append(edge)
+            if params.teleport_vertical_enabled:
+                for direction in (-1, 1):
+                    edge = _teleport_vertical_edge(src, dst, direction, mains, params)
+                    if edge is not None:
+                        edges.append(edge)
+    return edges
+
+
 def generate_edges(
     platforms: Sequence[CompiledPlatform],
     ropes: Sequence[CompiledRope],
@@ -2066,6 +2327,7 @@ def generate_edges(
         edges.extend(_down_jump_edges(src, mains, params))
     edges.extend(_rope_edges(mains, ropes, params))
     edges.extend(_rope_chain_edges(mains, ropes, params))
+    edges.extend(_teleport_edges(mains, params))
     return edges
 
 

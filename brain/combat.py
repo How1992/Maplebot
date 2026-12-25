@@ -34,6 +34,7 @@ from contracts import COMBAT, KeyRequest, WorldState
 from world.monster_fusion import MonsterTarget
 from brain.skills import (
     MODE_AOE,
+    AoeStand,
     SkillBook,
     SkillChoice,
     SkillSpec,
@@ -250,14 +251,15 @@ class Combat:
         self.last_reason = ""
 
     def release_control(self) -> None:
-        """正常交还 Patrol：只清瞬态，保留技能冷却与防抖截止时刻。
+        """正常交还 Patrol：只清瞬态，保留技能冷却、前摇锁与防抖截止时刻。
 
         保留 ``_cooldowns`` / ``_chase_abort_until`` / ``_aoe_abort_until`` /
         ``_turn_block_until``：交还后这些计时仍须生效，否则冷却被清空，
         追怪/转身/AoE 防抖形同虚设（交还当帧就会再次触发）。
+        也保留 ``_cast_lock_until`` / ``_last_attack_at`` 按时间自然过期：
+        单帧识别闪烁或 nav_busy 抖动交还 Patrol 后马上回到 Combat 时，
+        出招动画/前摇仍在，不能误判为硬直已结束而立刻再次出招。
         """
-        self._cast_lock_until = 0.0
-        self._last_attack_at = float("-inf")
         self._locked_track_id = None
         self._lock_until = 0.0
         self._chase_until = 0.0
@@ -306,7 +308,7 @@ class Combat:
             # 3.5) AoE 聚怪走位：原地因目标数不足被过滤时，若挪到扫描出的最优站位
             #      能达到 aoe_min_targets，先走位再出招（不再依赖 select 原地先达标）。
             for pending in self._aoe_pending_choices(targets, now):
-                reposition = self._reposition_for_aoe(world, targets, pending, now)
+                reposition, _ = self._reposition_for_aoe(world, targets, pending, now)
                 if reposition is not None:
                     return reposition
             self._aoe_until = 0.0
@@ -321,8 +323,9 @@ class Combat:
 
         # 5) AoE 技能：当前站位覆盖不足时，先走到扫描出的最优站位再放。
         skill = choice.skill
+        aoe_stand: AoeStand | None = None
         if skill.mode == MODE_AOE:
-            reposition = self._reposition_for_aoe(world, targets, choice, now)
+            reposition, aoe_stand = self._reposition_for_aoe(world, targets, choice, now)
             if reposition is not None:
                 return reposition
         else:
@@ -334,9 +337,17 @@ class Combat:
             return self._decision(False, None, "no_attackable_in_box")
 
         # 4.5) 先转身再出招：技能只打前方，怪在身后时直接出招就是朝空气挥。
-        turn = self._turn_request(target, now)
-        if turn is not None:
-            return turn
+        # AoE 已按最优站位朝向对齐时不再按单目标反向转身，避免把刚转好的
+        # 群体朝向又扭回去（非对称框下会丢掉另一侧目标）。
+        aligned_facing = (
+            aoe_stand is not None
+            and aoe_stand.facing in (KEY_LEFT, KEY_RIGHT)
+            and self._current_facing(targets) == aoe_stand.facing
+        )
+        if not aligned_facing:
+            turn = self._turn_request(target, now)
+            if turn is not None:
+                return turn
 
         # 先落前摇锁再锁朝向：锁定时长要覆盖整个 cast_lock 窗口。
         self._cast_lock_until = now + skill.cast_lock_sec
@@ -590,27 +601,76 @@ class Combat:
             pending.append(SkillChoice(skill=skill, targets=inside))
         return pending
 
+    def _aoe_turn_request(
+        self,
+        targets: list[MonsterTarget],
+        choice: SkillChoice,
+        stand: AoeStand,
+        now: float,
+    ) -> CombatDecision | None:
+        """到达 AoE 最优站位但朝向不对：先发转身方向键再出招。
+
+        与 ``_turn_request`` 共用转身超时/封禁计时（转不动时封禁并让权），
+        避免朝反方向空放技能或原地反复按方向键。朝向未知时不猜朝向硬转。
+        """
+        desired = stand.facing
+        if desired not in (KEY_LEFT, KEY_RIGHT):
+            self._turn_started_at = 0.0
+            return None
+        current = self._current_facing(targets)
+        if current not in (KEY_LEFT, KEY_RIGHT):
+            return None
+        if current == desired:
+            self._turn_started_at = 0.0
+            return None
+        if now < self._turn_block_until:
+            return None
+        if self._turn_started_at <= 0.0:
+            self._turn_started_at = now
+        elif now - self._turn_started_at > self._p["turn_max_sec"]:
+            self._turn_started_at = 0.0
+            self._turn_block_until = now + self._p["turn_block_sec"]
+            return None
+        request = KeyRequest(keys=(desired,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
+        return self._decision(
+            True,
+            request,
+            f"aoe_turn_{desired}",
+            skill=choice.skill.name,
+            aoe_stand_x=stand.x,
+        )
+
+    def _current_facing(self, targets: list[MonsterTarget]) -> str:
+        """当前角色朝向（取任一可攻击目标携带的朝向；未知返回 unknown）。"""
+        for target in targets:
+            if target.attackable and target.facing in ("left", "right"):
+                return target.facing
+        return "unknown"
+
     def _reposition_for_aoe(
         self,
         world: WorldState,
         targets: list[MonsterTarget],
         choice: SkillChoice,
         now: float,
-    ) -> CombatDecision | None:
-        """AoE 站位不足时先走位：扫描最优站位，朝它移动一帧。
+    ) -> tuple[CombatDecision | None, AoeStand | None]:
+        """AoE 站位不足时先走位：扫描最优站位，朝它移动一帧；到站后对齐朝向。
 
         与 ``_chase()`` 对称的预算与冷却兜底：``best_aoe_stand()`` 可能给出当前
         平台不可达的站位（受同高隔壁平台或空气墙影响），不能一直顶着平台边缘空走。
         扫描范围同时受当前平台边界钳位；预算耗尽后进入 ``aoe_reposition_cooldown_sec``
         冷却，冷却期内跳过 AoE 走位微调，回退为原地正常出手/常规决策。
+
+        返回 ``(decision, stand)``：decision 非空表示本帧已产出走位/转身动作；
+        为 None 时 stand 可能仍非空（已到站/已最优），供调用方判断朝向是否对齐。
         """
         if now < self._aoe_abort_until:
             self._aoe_until = 0.0
-            return None
+            return None, None
         player_cx = _player_cx(targets)
         if player_cx is None:
             self._aoe_until = 0.0
-            return None
+            return None, None
         bounds = self._current_platform_bounds(world)
         x_min = x_max = None
         if bounds is not None:
@@ -635,22 +695,32 @@ class Combat:
         required = max(1, choice.skill.aoe_min_targets)
         if stand.count <= len(choice.targets) or stand.count < required:
             self._aoe_until = 0.0
-            return None  # 当前站位已是最优 / 挪位也达不到门槛，走常规决策
+            return None, stand  # 当前站位已是最优 / 挪位也达不到门槛，走常规决策
         delta = stand.x - player_cx
-        if abs(delta) < self._p["aoe_scan_step_px"]:
-            self._aoe_until = 0.0
-            return None
+        arrived = abs(delta) < self._p["aoe_scan_step_px"]
+        # 到站（或正在转身）：朝向与最优站位朝向不一致时，先发转身键再出招。
+        # 转身过程中按方向键可能带来少量位移，期间不回头重新走位，避免走-转震荡。
+        if arrived or self._turn_started_at > 0.0:
+            turn = self._aoe_turn_request(targets, choice, stand, now)
+            if turn is not None:
+                return turn, stand
+            if arrived:
+                self._aoe_until = 0.0
+                return None, stand
         if self._aoe_until <= 0.0:
             self._aoe_until = now + self._p["aoe_reposition_budget_sec"]
         if now > self._aoe_until:
             # 预算耗尽：放弃本次 AoE 走位并进入冷却，本帧回退为原地正常出手/决策。
             self._aoe_until = 0.0
             self._aoe_abort_until = now + self._p["aoe_reposition_cooldown_sec"]
-            return None
+            return None, stand
         key = KEY_RIGHT if delta > 0 else KEY_LEFT
         request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
-        return self._decision(
-            True, request, "aoe_reposition", skill=choice.skill.name, aoe_stand_x=stand.x
+        return (
+            self._decision(
+                True, request, "aoe_reposition", skill=choice.skill.name, aoe_stand_x=stand.x
+            ),
+            stand,
         )
 
     # ---- 输出 -----------------------------------------------------------

@@ -40,6 +40,7 @@ from planner.map_compiler import (
     ACTION_CLIMB_DOWN,
     ACTION_ROPE_CHAIN,
     ACTION_ROPE_GRAB,
+    ACTION_TELEPORT,
     ACTION_WALK,
     DEFAULT_COMPILED_ROOT,
     CompiledEdge,
@@ -145,6 +146,9 @@ class PathPlanner:
         self._failures: dict[EdgeKey, int] = {}
         # T6.1 手动禁用边：UI 落盘的黑名单由组合根在此注入，A* 直接跳过。
         self._disabled: set[EdgeKey] = set()
+        # 运行时瞬移开关：默认关闭，由组合根按总开关/MP 每帧更新；
+        # 关闭时 A* 直接跳过 TELEPORT 边，无缝回退到原有走/跳/爬路径。
+        self._teleport_available = False
         self._last_stats: dict = {}
 
     # ---- 构造 / 换图 -----------------------------------------------------
@@ -350,6 +354,14 @@ class PathPlanner:
 
     def clear_disabled_edges(self) -> None:
         self._disabled.clear()
+
+    def set_teleport_available(self, available: bool) -> None:
+        """运行时瞬移可用开关（总开关关闭 / 蓝量不足时为 False）。"""
+        self._teleport_available = bool(available)
+
+    @property
+    def teleport_available(self) -> bool:
+        return self._teleport_available
 
     def disabled_edges(self) -> frozenset[EdgeKey]:
         return frozenset(self._disabled)
@@ -604,6 +616,9 @@ class PathPlanner:
                     continue
                 if self._disabled and edge_key(edge) in self._disabled:
                     # T6.1 人工禁用的危险边：A* 完全不考虑，宁可绕行或判不可达。
+                    continue
+                if edge.action == ACTION_TELEPORT and not self._teleport_available:
+                    # 瞬移总开关关闭 / 蓝量不足：直接跳过，自动回退普通走跳爬路线。
                     continue
                 extra = self._penalty(edge)
                 if not edge.is_static:

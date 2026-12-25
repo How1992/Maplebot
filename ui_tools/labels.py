@@ -22,6 +22,7 @@ ACTION_TEXT = {
     "CLIMB_DOWN": "下爬",
     "ROPE_GRAB": "抓绳",
     "ROPE_CHAIN": "绳链侧跳",
+    "TELEPORT": "瞬移",
 }
 
 SKILL_MODE_TEXT = {

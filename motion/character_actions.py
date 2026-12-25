@@ -51,11 +51,15 @@ class CharacterActions:
         ttl: float | None = None,
         params: dict | None = None,
         profile_path: Path | str | None = None,
+        *,
+        valid_keys: frozenset[str] | None = None,
     ) -> None:
         if ttl is None:
             source = params if params is not None else load_action_params(profile_path)
             ttl = float(source["key_ttl_sec"])
         self._ttl = float(ttl)
+        # 可选键位白名单（由组合根注入 input.keymap.CANONICAL_KEYS，避免 motion 依赖 input 层）。
+        self._valid_keys = frozenset(valid_keys) if valid_keys is not None else None
 
     @property
     def ttl(self) -> float:
@@ -134,3 +138,27 @@ class CharacterActions:
     def climb_jump(self, direction: int) -> KeyRequest:
         """卡绳脱困：跳 + 方向（跳发射后必须进 STUCK_JUMP_WAIT 保护窗）。"""
         return self.jump(direction)
+
+    def teleport(self, key: str, direction: int = 0, vertical: int = 0) -> KeyRequest:
+        """瞬移：方向键 + 瞬移键的完整键集合（``priority=NAV``）。
+
+        - 水平：``direction=+1/-1`` 对应 right/left；
+        - 垂直：``vertical=-1/+1`` 对应 up/down（优先校验 ``key`` 合法）。
+        """
+        name = str(key or "").strip().lower()
+        if not name:
+            raise ValueError("瞬移键不能为空")
+        if self._valid_keys is not None and name not in self._valid_keys:
+            raise ValueError(f"未知瞬移键位: {name}")
+        keys: list[str] = []
+        if direction > 0:
+            keys.append(KEY_RIGHT)
+        elif direction < 0:
+            keys.append(KEY_LEFT)
+        if vertical < 0:
+            keys.append(KEY_UP)
+        elif vertical > 0:
+            keys.append(KEY_DOWN)
+        if name not in keys:
+            keys.append(name)
+        return KeyRequest(keys=tuple(keys), priority=NAV, ttl=self._ttl)

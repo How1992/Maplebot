@@ -38,10 +38,12 @@ from planner.skill_catalog import (
     Catalog,
     build_buff_entries,
     build_combat_entries,
+    is_mage_job,
     job_name,
 )
 from ui_tools.config_io import (
     CONFIG_DIR,
+    DEFAULT_PHYSICS_PROFILE_PATH,
     edge_key_from_list,
     edge_key_to_list,
     load_character_profile,
@@ -68,17 +70,19 @@ from ui_tools.labels import (
     skill_mode_value,
     snapshot_stale_text,
 )
-from ui_tools.theme import SPACE_MD, SPACE_SM, SPACE_XS, apply_theme, color as theme_color
+from ui_tools.theme import (
+    HEADER_HEIGHT,
+    LINK_LEVEL_COLORS,
+    OWNER_COLORS,
+    SPACE_MD,
+    SPACE_SM,
+    SPACE_XS,
+    apply_theme,
+    color as theme_color,
+)
+from ui_tools.widgets import Card, CompactForm, badge_style
 
-_OWNER_COLORS = {
-    "Safety": "#ff4d4f",
-    "Event": "#ffd23f",
-    "Combat": "#ff9f43",
-    "Patrol": "#3fbf7f",
-    "Override": "#4dd0e1",
-    "Emergency": "#ff4d4f",
-    "Idle": "#4da3ff",
-}
+_OWNER_COLORS = OWNER_COLORS
 _TEXT = theme_color("text")
 _MUTED = theme_color("muted")
 _OK = theme_color("success")
@@ -216,32 +220,37 @@ class ControlPanel(QtWidgets.QWidget):
         self._map_label = QtWidgets.QLabel("当前地图：—")
         self._map_label.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
 
-        self.setMinimumWidth(400)
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(SPACE_SM)
+        self.setMinimumWidth(430)
+        self._root_layout = QtWidgets.QVBoxLayout(self)
+        self._root_layout.setContentsMargins(0, 0, 0, 0)
+        self._root_layout.setSpacing(0)
 
-        # 顶栏状态卡：掌权徽章 + 启停/急停 + 连接/告警（指令仍只经 command_sink）。
-        status_card = QtWidgets.QFrame()
-        status_card.setObjectName("card")
-        status_outer = QtWidgets.QVBoxLayout(status_card)
-        status_outer.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_SM)
-        status_outer.setSpacing(SPACE_XS)
-
-        header = QtWidgets.QHBoxLayout()
-        header.setSpacing(SPACE_SM)
+        # 全局顶栏（HUD 会把它移到窗口最上方复用，消除重复状态区）：
+        # 掌权徽章 + 连接摘要 + 恢复/待命/暂停/急停（指令仍只经 command_sink）。
+        self._header_bar = QtWidgets.QFrame()
+        self._header_bar.setObjectName("headerBar")
+        self._header_bar.setMinimumHeight(HEADER_HEIGHT)
+        self._header_layout = QtWidgets.QHBoxLayout(self._header_bar)
+        self._header_layout.setContentsMargins(SPACE_MD, 6, SPACE_MD, 6)
+        self._header_layout.setSpacing(SPACE_SM)
         self._owner_label = QtWidgets.QLabel("掌权=—")
-        self._owner_label.setStyleSheet(
-            f"color:{_TEXT}; font-weight:600;"
-            f" border:1px solid {theme_color('border_strong')};"
-            " border-radius:9px; padding:2px 10px; background:transparent;"
+        self._owner_label.setStyleSheet(badge_style(_MUTED))
+        self._header_layout.addWidget(self._owner_label)
+        # T7.1 连接状态：LKVM 共享内存出帧 + 外部接管端口（只读快照，不碰引擎）。
+        self._link_label = QtWidgets.QLabel("连接：—")
+        self._link_label.setObjectName("summary")
+        self._link_label.setTextFormat(QtCore.Qt.RichText)
+        self._link_label.setWordWrap(False)
+        self._link_label.setToolTip("共享内存出帧状态 / 外部接管端口连接状态")
+        self._link_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
         )
-        header.addWidget(self._owner_label)
-        header.addStretch(1)
+        self._link_label.setMinimumWidth(90)
+        self._header_layout.addWidget(self._link_label, 1)
         self._resume_button = QtWidgets.QPushButton("恢复运行")
         self._resume_button.setObjectName("primary")
         self._standby_button = QtWidgets.QPushButton("待命")
-        self._standby_button.setObjectName("ghost")
+        self._standby_button.setObjectName("secondary")
         self._pause_button = QtWidgets.QPushButton("暂停")
         self._pause_button.setObjectName("ghost")
         self._emergency_button = QtWidgets.QPushButton("急停")
@@ -250,6 +259,13 @@ class ControlPanel(QtWidgets.QWidget):
         self._standby_button.setToolTip("不打怪/不巡逻，但允许 Gpctrk2 等外部接管鼠标")
         self._pause_button.setToolTip("全松键并停止移动，感知与统计继续运行")
         self._emergency_button.setToolTip("最高优先级：全松键、清路线、暂停引擎")
+        for button in (
+            self._resume_button,
+            self._standby_button,
+            self._pause_button,
+            self._emergency_button,
+        ):
+            button.setFocusPolicy(QtCore.Qt.NoFocus)
         self._resume_button.clicked.connect(self._post_resume)
         self._standby_button.clicked.connect(self._post_standby)
         self._pause_button.clicked.connect(self._post_pause)
@@ -260,30 +276,20 @@ class ControlPanel(QtWidgets.QWidget):
             self._pause_button,
             self._emergency_button,
         ):
-            header.addWidget(button)
-        status_outer.addLayout(header)
-        # T7.1 连接状态：LKVM 共享内存出帧 + 外部接管端口（只读快照，不碰引擎）。
-        self._link_label = QtWidgets.QLabel("连接：—")
-        self._link_label.setTextFormat(QtCore.Qt.RichText)
-        self._link_label.setWordWrap(True)
-        self._link_label.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
-        self._link_label.setToolTip("共享内存出帧状态 / 外部接管端口连接状态")
-        self._link_label.setSizePolicy(
-            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
-        )
-        status_outer.addWidget(self._link_label)
-        # 采集/感知线程停滞的红色告警：快照超过阈值没更新时必须显式可见。
-        self._stale_label = QtWidgets.QLabel("")
-        self._stale_label.setWordWrap(True)
-        self._stale_label.setStyleSheet(f"color:{_ERROR}; font-size:11px; font-weight:bold;")
-        self._stale_label.setSizePolicy(
-            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
-        )
-        self._stale_label.hide()
-        status_outer.addWidget(self._stale_label)
+            self._header_layout.addWidget(button)
         self._resume_button.setEnabled(False)
         self._standby_button.setEnabled(False)
+        self._resume_requested_at: float | None = None
+
+        # 顶栏正下方横幅区：暂停原因 + 快照停滞告警，平时隐藏不占高度。
+        self._banner = QtWidgets.QWidget()
+        self._banner.setObjectName("row")
+        self._banner.setVisible(False)
+        banner_layout = QtWidgets.QVBoxLayout(self._banner)
+        banner_layout.setContentsMargins(SPACE_MD, 2, SPACE_MD, 4)
+        banner_layout.setSpacing(4)
         self._pause_reason_label = QtWidgets.QLabel("")
+        self._pause_reason_label.setObjectName("pauseReason")
         self._pause_reason_label.setWordWrap(True)
         # 宽度提示不可撑大右侧面板，否则长原因会把文字挤到窗口外。
         self._pause_reason_label.setSizePolicy(
@@ -291,28 +297,54 @@ class ControlPanel(QtWidgets.QWidget):
         )
         self._pause_reason_label.setStyleSheet(f"color:{_ERROR}; font-size:11px;")
         self._pause_reason_label.hide()
-        status_outer.addWidget(self._pause_reason_label)
-        self._resume_requested_at: float | None = None
-        layout.addWidget(status_card)
+        banner_layout.addWidget(self._pause_reason_label)
+        # 采集/感知线程停滞的红色告警：快照超过阈值没更新时必须显式可见。
+        self._stale_label = QtWidgets.QLabel("")
+        self._stale_label.setObjectName("staleBanner")
+        self._stale_label.setWordWrap(True)
+        self._stale_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+        )
+        self._stale_label.hide()
+        banner_layout.addWidget(self._stale_label)
 
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setObjectName("panelTabs")
         self.tabs.setDocumentMode(True)
-        self.tabs.setUsesScrollButtons(True)
-        self.tabs.addTab(self._build_perception_tab(), "感知与模型")
-        self.tabs.addTab(self._build_combat_tab(), "打怪与技能")
-        self.tabs.addTab(self._build_map_tab(), "地图与航点")
-        self.tabs.addTab(self._build_safety_tab(), "安全与测谎")
-        self.tabs.addTab(self._build_hardware_tab(), "硬件与双机")
-        self.tabs.addTab(self._build_calibration_tab(), "物理标定")
-        self.tabs.addTab(self._build_log_tab(), "日志")
-        layout.addWidget(self.tabs, 1)
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.setElideMode(QtCore.Qt.ElideNone)
+        self.tabs.tabBar().setExpanding(True)
+        self.tabs.addTab(self._build_combat_tab(), "打怪")
+        self.tabs.addTab(self._build_map_tab(), "地图")
+        self.tabs.addTab(self._build_safety_tab(), "安全")
+        self.tabs.addTab(self._build_system_tab(), "系统")
+
+        self._root_layout.addWidget(self._header_bar)
+        self._root_layout.addWidget(self._banner)
+        self._root_layout.addWidget(self.tabs, 1)
         self.status = QtWidgets.QLabel("就绪：配置改动按“生效方式”提示")
         self.status.setWordWrap(True)
         self.status.setStyleSheet(self._status_qss(_MUTED))
-        layout.addWidget(self.status)
+        self._root_layout.addWidget(self.status)
 
         self._load_all()
+
+    # ---- 供 HUD 复用顶栏 / 横幅 / 底栏（独立使用时保留在面板内） ---------
+
+    def take_header_bar(self) -> QtWidgets.QWidget:
+        """把顶栏从面板布局中取出，交给 HudWindow 合并为全局顶栏。"""
+        self._root_layout.removeWidget(self._header_bar)
+        return self._header_bar
+
+    def take_banner(self) -> QtWidgets.QWidget:
+        """取出暂停原因 / 停滞告警横幅（HUD 放在全局顶栏正下方）。"""
+        self._root_layout.removeWidget(self._banner)
+        return self._banner
+
+    def take_status_label(self) -> QtWidgets.QLabel:
+        """取出底部状态条标签（HUD 合并为全局底部 toast/status 栏）。"""
+        self._root_layout.removeWidget(self.status)
+        return self.status
 
     # ---- 指令与状态上报 -------------------------------------------------
 
@@ -326,13 +358,8 @@ class ControlPanel(QtWidgets.QWidget):
 
     @staticmethod
     def _status_qss(color: str) -> str:
-        """底部状态条：统一底板 + 按级别着色。"""
-        return (
-            f"color:{color}; font-size:11px;"
-            f" background:{theme_color('surface_raised')};"
-            f" border:1px solid {theme_color('border')};"
-            " border-radius:6px; padding:6px 8px;"
-        )
+        """底部状态条：纤细 toast 文案，按级别着色（底板由底栏统一提供）。"""
+        return f"color:{color}; font-size:11px; padding:2px 0px; background:transparent;"
 
     def _status(self, text: str, color: str = _OK) -> None:
         self.status.setText(text)
@@ -341,7 +368,7 @@ class ControlPanel(QtWidgets.QWidget):
     @staticmethod
     def _link_html(shm: Any, override: Any) -> str:
         """连接摘要：共享内存出帧 + 外部接管端口，按级别着色。"""
-        colors = {"ok": _OK, "warn": _WARN, "off": _MUTED, "error": _ERROR}
+        colors = LINK_LEVEL_COLORS
         body = " · ".join(
             f'<span style="color:{colors.get(level, _MUTED)}">{text}</span>'
             for text, level in link_status_parts(shm, override)
@@ -424,56 +451,50 @@ class ControlPanel(QtWidgets.QWidget):
         return widget
 
     @staticmethod
-    def _form() -> QtWidgets.QFormLayout:
-        layout = QtWidgets.QFormLayout()
-        layout.setLabelAlignment(QtCore.Qt.AlignRight)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(4)
-        return layout
+    def _form() -> CompactForm:
+        """双列紧凑表单：短数值控件两两并排，显著减少纵向滚动。"""
+        return CompactForm()
 
     @staticmethod
     def _hint(text: str) -> QtWidgets.QLabel:
         label = QtWidgets.QLabel(text)
+        label.setObjectName("cardHint")
         label.setWordWrap(True)
         label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
-        label.setStyleSheet(f"color:{_MUTED};")
         return label
 
-    def _save_button(self, slot, text: str = "保存") -> QtWidgets.QPushButton:
+    def _save_button(self, slot, text: str = "保存", kind: str = "") -> QtWidgets.QPushButton:
         button = QtWidgets.QPushButton(text)
+        if kind:
+            button.setObjectName(kind)
         button.clicked.connect(slot)
         return button
 
     @staticmethod
-    def _tab_page(title: str, layout: QtWidgets.QLayout | None = None) -> QtWidgets.QWidget:
+    def _tab_page(title: str = "", layout: QtWidgets.QLayout | None = None) -> QtWidgets.QWidget:
+        """页容器：去掉冗长大标题（生效方式改为卡片标题旁的统一徽章）。"""
         page = QtWidgets.QWidget()
         outer = QtWidgets.QVBoxLayout(page)
-        outer.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_MD)
-        outer.setSpacing(SPACE_SM)
-        head = QtWidgets.QLabel(title)
-        head.setStyleSheet(f"color:{_TEXT}; font-weight:600; font-size:13px;")
-        outer.addWidget(head)
+        outer.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
+        outer.setSpacing(SPACE_MD)
         if layout is not None:
             outer.addLayout(layout)
         return page
 
     @staticmethod
-    def _card(title: str, hint: str = "") -> tuple[QtWidgets.QFrame, QtWidgets.QVBoxLayout]:
-        """卡片容器：返回 (卡片, 内容布局)，内容布局用于放表单/表格。"""
-        card = QtWidgets.QFrame()
-        card.setObjectName("card")
-        body = QtWidgets.QVBoxLayout(card)
-        body.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
-        body.setSpacing(SPACE_SM)
-        head = QtWidgets.QLabel(title)
-        head.setObjectName("cardTitle")
-        body.addWidget(head)
-        if hint:
-            note = QtWidgets.QLabel(hint)
-            note.setObjectName("cardHint")
-            note.setWordWrap(True)
-            body.addWidget(note)
-        return card, body
+    def _card(
+        title: str,
+        hint: str = "",
+        *,
+        effect: str | None = None,
+        collapsible: bool = False,
+        expanded: bool = True,
+    ) -> tuple[Card, QtWidgets.QVBoxLayout]:
+        """卡片容器：返回 (卡片, 内容布局)；标题旁带即时/重启生效徽章，可折叠。"""
+        card = Card(
+            title, hint, effect=effect, collapsible=collapsible, expanded=expanded
+        )
+        return card, card.body
 
     @staticmethod
     def _footer(*buttons: QtWidgets.QWidget) -> QtWidgets.QHBoxLayout:
@@ -486,6 +507,21 @@ class ControlPanel(QtWidgets.QWidget):
         return row
 
     @staticmethod
+    def _save_bar(*buttons: QtWidgets.QWidget, primary: QtWidgets.QWidget | None = None) -> QtWidgets.QFrame:
+        """吸底保存操作条：主按钮放最右，避免在卡片中间乱塞保存按钮。"""
+        bar = QtWidgets.QFrame()
+        bar.setObjectName("saveBar")
+        row = QtWidgets.QHBoxLayout(bar)
+        row.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_SM)
+        row.setSpacing(SPACE_SM)
+        row.addStretch(1)
+        for button in buttons:
+            row.addWidget(button)
+        if primary is not None:
+            row.addWidget(primary)
+        return bar
+
+    @staticmethod
     def _scroll(page: QtWidgets.QWidget) -> QtWidgets.QScrollArea:
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
@@ -493,6 +529,32 @@ class ControlPanel(QtWidgets.QWidget):
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setWidget(page)
         return scroll
+
+    def _scroll_with_save(
+        self, page: QtWidgets.QWidget, save_bar: QtWidgets.QWidget
+    ) -> QtWidgets.QWidget:
+        """可滚动内容 + 吸底保存条，构成一个配置页。"""
+        container = QtWidgets.QWidget()
+        box = QtWidgets.QVBoxLayout(container)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        box.addWidget(self._scroll(page), 1)
+        box.addWidget(save_bar)
+        return container
+
+    def _build_system_tab(self) -> QtWidgets.QWidget:
+        """系统：低频配置收容到内嵌子 Tab（感知与采集 / 硬件与双机 / 物理与 CV 标定 / 运行日志）。"""
+        self._system_tabs = QtWidgets.QTabWidget()
+        self._system_tabs.setObjectName("subTabs")
+        self._system_tabs.setDocumentMode(True)
+        self._system_tabs.setUsesScrollButtons(False)
+        self._system_tabs.setElideMode(QtCore.Qt.ElideNone)
+        self._system_tabs.tabBar().setExpanding(True)
+        self._system_tabs.addTab(self._build_perception_tab(), "感知与采集")
+        self._system_tabs.addTab(self._build_hardware_tab(), "硬件与双机")
+        self._system_tabs.addTab(self._build_calibration_tab(), "物理与 CV 标定")
+        self._system_tabs.addTab(self._build_log_tab(), "运行日志")
+        return self._system_tabs
 
     def _confirm(self, text: str, slot) -> None:
         """危险操作二次确认；取消时不触发任何指令。"""
@@ -511,22 +573,28 @@ class ControlPanel(QtWidgets.QWidget):
         table.setAlternatingRowColors(True)
         table.setShowGrid(False)
         table.verticalHeader().setVisible(False)
-        table.verticalHeader().setDefaultSectionSize(28)
+        table.verticalHeader().setDefaultSectionSize(30)
 
     @staticmethod
     def _fit_table_columns(table: QtWidgets.QTableWidget) -> None:
         table.resizeColumnsToContents()
         header = table.horizontalHeader()
         for column in range(table.columnCount()):
+            if table.isColumnHidden(column):
+                continue
+            if header.sectionResizeMode(column) == QtWidgets.QHeaderView.Stretch:
+                continue
             width = max(table.sizeHintForColumn(column), header.sectionSizeHint(column)) + 12
             table.setColumnWidth(column, max(26, width))
 
     # ---- Tab 1：感知与模型 ----------------------------------------------
 
     def _build_perception_tab(self) -> QtWidgets.QWidget:
-        page = self._tab_page("感知与模型 · 保存后下次启动生效")
+        page = self._tab_page()
 
-        model_card, model_body = self._card("模型推理")
+        model_card, model_body = self._card(
+            "模型推理", "模型路径 / 执行器不能热插拔；保存后需重启程序才会切换。", effect="restart"
+        )
         model_form = self._form()
         self._perception_fields = {
             "model_path": self._line(),
@@ -538,17 +606,25 @@ class ControlPanel(QtWidgets.QWidget):
             "hud_exclusion_rect": self._line(),
             "exclude_minimap": self._check("小地图区域从怪物推理中排除", True),
         }
-        model_form.addRow("模型路径（best.onnx / 模型目录 / best.pt）", self._perception_fields["model_path"])
-        model_form.addRow("推理执行器（逗号分隔）", self._perception_fields["providers"])
+        model_form.addRow(
+            "模型路径（best.onnx / 模型目录 / best.pt）",
+            self._perception_fields["model_path"],
+            full=True,
+        )
+        model_form.addRow("推理执行器（逗号分隔）", self._perception_fields["providers"], full=True)
         model_form.addRow("输入尺寸（imgsz）", self._perception_fields["imgsz"])
         model_form.addRow("置信度阈值", self._perception_fields["conf_threshold"])
         model_form.addRow("重叠抑制 IoU", self._perception_fields["nms_iou"])
         model_form.addRow("最大检测数", self._perception_fields["max_det"])
-        model_form.addRow("HUD 排除区（x,y,w,h）", self._perception_fields["hud_exclusion_rect"])
+        model_form.addRow(
+            "HUD 排除区（x,y,w,h）", self._perception_fields["hud_exclusion_rect"], full=True
+        )
         model_form.addRow(self._perception_fields["exclude_minimap"])
         model_body.addLayout(model_form)
 
-        capture_card, capture_body = self._card("采集卡")
+        capture_card, capture_body = self._card(
+            "采集卡", "采集设备句柄与分辨率下次启动生效。", effect="restart"
+        )
         capture_form = self._form()
         self._capture_fields = {
             "device_index": self._int_spin(0, 0, 16),
@@ -563,10 +639,10 @@ class ControlPanel(QtWidgets.QWidget):
         capture_form.addRow("采集宽度", self._capture_fields["width"])
         capture_form.addRow("采集高度", self._capture_fields["height"])
         capture_form.addRow("采集帧率", self._capture_fields["fps"])
-        capture_form.addRow("采集区域 x,y,w,h", self._capture_fields["roi"])
+        capture_form.addRow("采集区域 x,y,w,h", self._capture_fields["roi"], full=True)
         capture_body.addLayout(capture_form)
 
-        preview_card, preview_body = self._card("预览与省流")
+        preview_card, preview_body = self._card("预览与省流", effect="instant")
         self._render_check = self._check("挂机时关闭画面渲染（省流，仅影响预览）", False)
         self._render_check.toggled.connect(self._on_render_toggled)
         preview_body.addWidget(self._render_check)
@@ -574,14 +650,11 @@ class ControlPanel(QtWidgets.QWidget):
         page.layout().addWidget(model_card)
         page.layout().addWidget(capture_card)
         page.layout().addWidget(preview_card)
-        page.layout().addLayout(
-            self._footer(self._save_button(self._save_perception, "保存感知/采集配置"))
-        )
-        page.layout().addWidget(
-            self._hint("模型、执行器、采集卡句柄不能热插拔；保存后需重启程序才会切换。")
-        )
         page.layout().addStretch(1)
-        return page
+        save_bar = self._save_bar(
+            primary=self._save_button(self._save_perception, "保存感知/采集配置", "primary")
+        )
+        return self._scroll_with_save(page, save_bar)
 
     def _save_perception(self) -> None:
         try:
@@ -628,9 +701,11 @@ class ControlPanel(QtWidgets.QWidget):
     # ---- Tab 2：打怪与技能 ----------------------------------------------
 
     def _build_combat_tab(self) -> QtWidgets.QWidget:
-        page = self._tab_page("打怪与技能 · 保存后立即热重载")
+        page = self._tab_page()
 
-        job_card, job_body = self._card("角色与职业", "选择职业后载入对应技能与 Buff；勾选要用的并填写按键后保存。")
+        job_card, job_body = self._card(
+            "角色与职业", "选择职业后载入对应技能与 Buff；勾选常用开关与技能后填写按键。", effect="instant"
+        )
         job_row = QtWidgets.QHBoxLayout()
         job_row.setSpacing(SPACE_SM)
         job_row.addWidget(QtWidgets.QLabel("职业"))
@@ -650,15 +725,130 @@ class ControlPanel(QtWidgets.QWidget):
         self._buff_lead_spin.setSuffix("秒")
         self._buff_lead_spin.setFixedWidth(78)
         option_row.addWidget(self._buff_lead_spin)
-        self._load_job_button = self._save_button(self._on_load_job_clicked, "重新载入")
+        self._load_job_button = self._save_button(self._on_load_job_clicked, "重新载入", "secondary")
         option_row.addWidget(self._load_job_button)
         option_row.addStretch(1)
         job_body.addLayout(option_row)
+        # 法师系职业专属：瞬移开关 + 瞬移技能按键（勾选且填有效按键后保存即启用瞬移寻路/打怪）。
+        self._teleport_row = QtWidgets.QWidget()
+        self._teleport_row.setObjectName("row")
+        teleport_layout = QtWidgets.QHBoxLayout(self._teleport_row)
+        teleport_layout.setContentsMargins(0, 0, 0, 0)
+        teleport_layout.setSpacing(SPACE_SM)
+        self._teleport_enabled_check = self._check("启用法师瞬移寻路打怪", False)
+        self._teleport_enabled_check.setToolTip(
+            "仅法师系职业显示；勾选并填写有效的瞬移技能按键后保存即启用瞬移寻路与打怪"
+        )
+        self._teleport_enabled_check.toggled.connect(self._on_teleport_toggled)
+        teleport_layout.addWidget(self._teleport_enabled_check)
+        teleport_layout.addWidget(QtWidgets.QLabel("瞬移技能按键"))
+        self._teleport_key_edit = self._line()
+        self._teleport_key_edit.setPlaceholderText("如 e / q / r")
+        self._teleport_key_edit.setFixedWidth(96)
+        self._teleport_key_edit.setToolTip("填写游戏内的瞬移技能键（单键，支持 shift→lshift 等别名）")
+        teleport_layout.addWidget(self._teleport_key_edit)
+        self._teleport_hint = QtWidgets.QLabel("勾选并填写按键后保存即生效")
+        self._teleport_hint.setObjectName("summary")
+        self._teleport_hint.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+        )
+        teleport_layout.addWidget(self._teleport_hint, 1)
+        self._teleport_row.setVisible(False)
+        job_body.addWidget(self._teleport_row)
+        # 常用开关放首屏：安全锁 / 地图事件 / 打怪总开关。
+        self._brain_fields = {
+            "safety_enabled": self._check("安全锁", True),
+            "event_enabled": self._check("地图事件", True),
+            "combat_enabled": self._check("打怪", True),
+        }
+        switch_row = QtWidgets.QHBoxLayout()
+        switch_row.setSpacing(SPACE_MD)
+        for widget in self._brain_fields.values():
+            switch_row.addWidget(widget)
+        switch_row.addStretch(1)
+        job_body.addLayout(switch_row)
         self._job_note = self._hint("正在读取技能目录…")
         self._job_note.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         job_body.addWidget(self._job_note)
 
-        param_card, param_body = self._card("打怪参数")
+        skill_card, skill_body = self._card(
+            "技能列表",
+            "主表只保留关键列；选中某行后在下方紧凑网格编辑四向射程 / 前摇 / 冷却 / 群攻目标数。",
+            effect="instant",
+        )
+        self._skill_table = QtWidgets.QTableWidget(0, len(SKILL_COLUMNS))
+        self._skill_table.setHorizontalHeaderLabels(
+            ["启用", "技能名", "键", "模式", "前", "后", "上", "下", "前摇", "冷却", "优先", "群攻"]
+        )
+        header = self._skill_table.horizontalHeader()
+        header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(24)
+        # 逻辑上仍保留 12 列（采集/保存/测试沿用同一张表），低频编辑列只隐藏，
+        # 统一在下方详情区编辑，窄栏里不再需要横向滚动条。
+        for column in (4, 5, 6, 7, 8, 9, 11):
+            self._skill_table.setColumnHidden(column, True)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        self._skill_table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self._skill_table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        self._skill_table.setMinimumHeight(160)
+        self._polish_table(self._skill_table)
+        self._skill_table.itemChanged.connect(self._on_skill_table_item_changed)
+        self._skill_table.currentCellChanged.connect(self._on_skill_selection_changed)
+        skill_body.addWidget(self._skill_table)
+
+        detail = QtWidgets.QFrame()
+        detail.setObjectName("subPanel")
+        detail_layout = QtWidgets.QVBoxLayout(detail)
+        detail_layout.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
+        detail_layout.setSpacing(6)
+        detail_layout.addWidget(self._hint("选中技能详情（编辑四向射程 / 前摇 / 冷却 / 群攻最少目标）"))
+        detail_form = self._form()
+        self._skill_detail_fields: dict[int, QtWidgets.QWidget] = {
+            4: self._spin(120.0, 0.0, 2000.0, 5.0, 1),
+            5: self._spin(0.0, 0.0, 2000.0, 5.0, 1),
+            6: self._spin(80.0, 0.0, 2000.0, 5.0, 1),
+            7: self._spin(60.0, 0.0, 2000.0, 5.0, 1),
+            8: self._spin(300.0, 0.0, 5000.0, 10.0, 0),
+            9: self._spin(0.0, 0.0, 60000.0, 100.0, 0),
+            11: self._int_spin(1, 1, 20),
+        }
+        detail_labels = {
+            4: "前射程(px)",
+            5: "后射程(px)",
+            6: "上射程(px)",
+            7: "下射程(px)",
+            8: "前摇(ms)",
+            9: "冷却(ms)",
+            11: "群攻最少目标",
+        }
+        for column, widget in self._skill_detail_fields.items():
+            widget.setToolTip(f"对应技能表第 {column + 1} 列")
+            if isinstance(widget, QtWidgets.QSpinBox):
+                widget.valueChanged.connect(lambda value, c=column: self._write_skill_detail(c, value))
+            else:
+                widget.valueChanged.connect(lambda value, c=column: self._write_skill_detail(c, value))
+            detail_form.addRow(detail_labels[column], widget)
+        detail_layout.addLayout(detail_form)
+        skill_body.addWidget(detail)
+        self._skill_count_label = self._hint("已启用 0 / 共 0")
+        skill_body.addWidget(self._skill_count_label)
+        skill_body.addLayout(
+            self._footer(
+                self._save_button(self._add_skill_row, "添加技能", "secondary"),
+                self._save_button(self._delete_skill_row, "删除选中技能", "ghostDanger"),
+            )
+        )
+        skill_body.addWidget(
+            self._hint(
+                "技能前摇（cast_lock_ms）与射程直接决定“会不会背对怪空放”；"
+                "客户端 WZ 缺少范围的技能会标为 0，启用前需手填一次。"
+            )
+        )
+
+        param_card, param_body = self._card(
+            "打怪参数", "高级微调，默认折叠；保存后立即热重载。", effect="instant", collapsible=True, expanded=False
+        )
         form = self._form()
         specs = (
             ("stand_max_vy_px", 40.0, 0.0, 500.0, 1.0),
@@ -690,53 +880,15 @@ class ControlPanel(QtWidgets.QWidget):
             widget.setToolTip(key)
             self._combat_fields[key] = widget
             form.addRow(labels.get(key, key), widget)
-        self._brain_fields = {
-            "safety_enabled": self._check("安全锁", True),
-            "event_enabled": self._check("地图事件", True),
-            "combat_enabled": self._check("打怪", True),
-        }
-        for key, widget in self._brain_fields.items():
-            form.addRow(widget)
         param_body.addLayout(form)
-
-        skill_card, skill_body = self._card(
-            "技能列表",
-            "勾选“启用”的技能才会写入运行时；双击单元格修改按键/范围等，改完点“保存并热重载”。",
-        )
-        self._skill_table = QtWidgets.QTableWidget(0, len(SKILL_COLUMNS))
-        self._skill_table.setHorizontalHeaderLabels(
-            ["启用", "技能名", "键", "模式", "前", "后", "上", "下", "前摇", "冷却", "优先", "群攻"]
-        )
-        header = self._skill_table.horizontalHeader()
-        header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
-        header.setStretchLastSection(False)
-        header.setMinimumSectionSize(24)
-        self._skill_table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
-        self._skill_table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
-        self._skill_table.setMinimumHeight(150)
-        self._polish_table(self._skill_table)
-        self._skill_table.itemChanged.connect(self._on_skill_table_item_changed)
-        skill_body.addWidget(self._skill_table)
-        self._skill_count_label = self._hint("已启用 0 / 共 0")
-        skill_body.addWidget(self._skill_count_label)
-        skill_body.addLayout(
-            self._footer(
-                self._save_button(self._add_skill_row, "添加技能"),
-                self._save_button(self._delete_skill_row, "删除选中技能"),
-                self._save_button(self._save_combat, "保存并热重载"),
-            )
-        )
-        skill_body.addWidget(
-            self._hint(
-                "技能前摇（cast_lock_ms）与射程直接决定“会不会背对怪空放”；"
-                "客户端 WZ 缺少范围的技能会标为 0，启用前需手填一次。"
-            )
-        )
 
         buff_card, buff_body = self._card(
             "Buff 定时续杯",
             "Buff 在配置允许的导航状态内执行（默认可在移动/跳跃中补，绳索上不补）；"
             "被 Safety/Event/Combat 打断不计为已续杯，短冷却后重试。",
+            effect="instant",
+            collapsible=True,
+            expanded=False,
         )
         self._buff_fields = {
             "enabled": self._check("启用 Buff 定时续杯", False),
@@ -759,52 +911,62 @@ class ControlPanel(QtWidgets.QWidget):
             "knockback_stable_frames": "击退恢复稳定帧数",
         }
         buff_body.addWidget(self._buff_fields["enabled"])
+        buff_form = self._form()
         for key in ("stable_frames", "max_vx_px", "max_vy_px", "min_gap_sec", "retry_delay_sec"):
-            buff_body.addWidget(self._labeled(buff_labels[key], self._buff_fields[key]))
+            buff_form.addRow(buff_labels[key], self._buff_fields[key])
+        buff_body.addLayout(buff_form)
         self._buff_table = QtWidgets.QTableWidget(0, 7)
         buff_header = self._buff_table.horizontalHeader()
         self._buff_table.setHorizontalHeaderLabels(
-            ["名称", "按键", "周期(秒)", "首延", "按键", "硬直", "启用"]
+            ["名称", "按键", "周期(秒)", "首延", "按住(s)", "硬直", "启用"]
         )
-        buff_header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        buff_header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        buff_header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         buff_header.setStretchLastSection(False)
         buff_header.setMinimumSectionSize(24)
         self._buff_table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
         self._buff_table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
-        self._buff_table.setMinimumHeight(130)
+        self._buff_table.setMinimumHeight(140)
         self._polish_table(self._buff_table)
         buff_body.addWidget(self._buff_table)
         buff_body.addLayout(
             self._footer(
-                self._save_button(self._add_buff_row, "添加 Buff"),
-                self._save_button(self._delete_buff_row, "删除选中 Buff"),
-                self._save_button(self._save_buff, "保存 Buff 并热重载"),
+                self._save_button(self._add_buff_row, "添加 Buff", "secondary"),
+                self._save_button(self._delete_buff_row, "删除选中 Buff", "ghostDanger"),
             )
         )
         self._buff_status = self._hint("Buff 状态：—")
         buff_body.addWidget(self._buff_status)
 
         knockback_card, knockback_body = self._card(
-            "击退 / 受击恢复", "检测到位置或速度突变时暂停打怪与巡逻，站稳后自动退出。"
+            "击退 / 受击恢复",
+            "检测到位置或速度突变时暂停打怪与巡逻，站稳后自动退出。",
+            effect="instant",
+            collapsible=True,
+            expanded=False,
         )
-        knockback_body.addWidget(self._buff_fields["knockback_enabled"])
-        knockback_body.addWidget(
-            self._labeled(buff_labels["knockback_guard_sec"], self._buff_fields["knockback_guard_sec"])
+        knockback_form = self._form()
+        knockback_form.addRow(self._buff_fields["knockback_enabled"])
+        knockback_form.addRow(
+            buff_labels["knockback_guard_sec"], self._buff_fields["knockback_guard_sec"]
         )
-        knockback_body.addWidget(
-            self._labeled(
-                buff_labels["knockback_stable_frames"],
-                self._buff_fields["knockback_stable_frames"],
-            )
+        knockback_form.addRow(
+            buff_labels["knockback_stable_frames"],
+            self._buff_fields["knockback_stable_frames"],
         )
+        knockback_body.addLayout(knockback_form)
 
         page.layout().addWidget(job_card)
-        page.layout().addWidget(param_card)
         page.layout().addWidget(skill_card)
+        page.layout().addWidget(param_card)
         page.layout().addWidget(buff_card)
         page.layout().addWidget(knockback_card)
         page.layout().addStretch(1)
-        return self._scroll(page)
+        save_bar = self._save_bar(
+            self._save_button(self._save_buff, "保存 Buff", "secondary"),
+            primary=self._save_button(self._save_combat, "保存并热重载", "primary"),
+        )
+        return self._scroll_with_save(page, save_bar)
 
     @staticmethod
     def _labeled(text: str, widget: QtWidgets.QWidget) -> QtWidgets.QWidget:
@@ -844,8 +1006,10 @@ class ControlPanel(QtWidgets.QWidget):
                 profile["brain"] = brain
             for key, widget in self._brain_fields.items():
                 brain[key] = bool(widget.isChecked())
+            teleport_enabled, teleport_key = self._collect_teleport_ui()
             write_json_atomic(self._combat_path, profile)
             self._save_character_from_ui()
+            self._save_teleport_settings(teleport_enabled, teleport_key)
         except ValueError as exc:
             self._status(f"保存失败: {exc}", _ERROR)
             return
@@ -853,10 +1017,123 @@ class ControlPanel(QtWidgets.QWidget):
             self._status(f"保存失败: {type(exc).__name__}: {exc}", _ERROR)
             return
         self._command("reload_combat")
+        self._command("reload_teleport")
+        teleport_text = ""
+        if self._is_current_job_mage():
+            teleport_text = (
+                f"；法师瞬移已启用（按键 {teleport_key}）"
+                if teleport_enabled
+                else "；法师瞬移未启用"
+            )
         self._status(
-            f"已保存打怪与技能配置（启用 {enabled_count}/{len(skills)} 个技能），已请求热重载",
+            f"已保存打怪与技能配置（启用 {enabled_count}/{len(skills)} 个技能{teleport_text}），已请求热重载",
             _OK,
         )
+
+    def _is_current_job_mage(self) -> bool:
+        job_id = self._current_job_id()
+        if job_id is None and self._catalog is None:
+            # 技能目录缺失时组合框只有占位项：退回已保存职业判断开关可见性。
+            saved = self._character_profile.get("job_id")
+            try:
+                job_id = None if saved is None else int(saved)
+            except (TypeError, ValueError):
+                job_id = None
+        if job_id is None:
+            return False
+        return is_mage_job(job_id, job_name(job_id))
+
+    def _physics_payload_for_mode(self) -> dict:
+        """读取当前模式生效的 physics 配置（单机优先覆盖层，否则基础配置）。"""
+        try:
+            from mode_profile import calibration_target_path, normalize_mode
+
+            hardware = load_hardware_profile(self._hardware_path)
+            mode = normalize_mode(hardware.get("mode", "dual"))
+            target = calibration_target_path(mode, self._config_dir, base_path=self._physics_path)
+            payload = read_json(target, {}) or {}
+            if isinstance(payload, dict) and isinstance(payload.get("teleport"), dict):
+                return payload
+        except Exception:
+            pass
+        base = read_json(self._physics_path, {}) or {}
+        return base if isinstance(base, dict) else {}
+
+    def _load_teleport_ui(self) -> None:
+        """从生效物理配置载入瞬移开关/按键到角色与职业区。"""
+        payload = self._physics_payload_for_mode()
+        teleport = payload.get("teleport") if isinstance(payload, dict) else None
+        enabled = bool(teleport.get("enabled", False)) if isinstance(teleport, dict) else False
+        key = str(teleport.get("key") or "") if isinstance(teleport, dict) else ""
+        self._teleport_enabled_check.blockSignals(True)
+        self._teleport_enabled_check.setChecked(enabled)
+        self._teleport_enabled_check.blockSignals(False)
+        self._teleport_key_edit.setText(key)
+
+    def _sync_teleport_visibility(self) -> None:
+        """仅法师系职业显示瞬移设置；填按键需先勾选启用。"""
+        mage = self._is_current_job_mage()
+        self._teleport_row.setVisible(mage)
+        self._teleport_key_edit.setEnabled(mage and self._teleport_enabled_check.isChecked())
+
+    def _on_teleport_toggled(self, *_args) -> None:
+        self._sync_teleport_visibility()
+
+    def _collect_teleport_ui(self) -> tuple[bool, str]:
+        """收集 UI 瞬移设置：只对法师系职业生效；启用但缺按键/按键非法则报错阻止保存。"""
+        if not self._is_current_job_mage():
+            return False, ""
+        enabled = bool(self._teleport_enabled_check.isChecked())
+        raw = self._teleport_key_edit.text().strip().lower()
+        if not raw:
+            if enabled:
+                raise ValueError("已启用法师瞬移但未填写瞬移技能按键")
+            return False, ""
+        if any(sep in raw for sep in (",", "+", " ")):
+            raise ValueError("瞬移技能按键必须是单个按键")
+        try:
+            key = next(iter(normalize_keys([raw])))
+        except ValueError as exc:
+            raise ValueError(f"瞬移技能按键无效: {raw}（{exc}）") from None
+        return enabled, key
+
+    def _save_teleport_settings(self, enabled: bool, key: str) -> None:
+        """把瞬移开关/按键写回当前模式 physics 配置（保留其余字段；单机同步覆盖层）。"""
+        from mode_profile import (
+            calibration_target_path,
+            materialize_effective_profile,
+            normalize_mode,
+        )
+
+        hardware = load_hardware_profile(self._hardware_path)
+        mode = normalize_mode(hardware.get("mode", "dual"))
+        target = calibration_target_path(mode, self._config_dir, base_path=self._physics_path)
+        payload = read_json(target, {}) or {}
+        if not isinstance(payload, dict):
+            payload = {}
+        teleport = payload.get("teleport")
+        if not isinstance(teleport, dict):
+            base = read_json(self._physics_path, {}) or {}
+            candidate = base.get("teleport") if isinstance(base, dict) else None
+            teleport = candidate if isinstance(candidate, dict) else None
+        if not isinstance(teleport, dict):
+            default_payload = read_json(DEFAULT_PHYSICS_PROFILE_PATH, {}) or {}
+            candidate = (
+                default_payload.get("teleport") if isinstance(default_payload, dict) else None
+            )
+            teleport = dict(candidate) if isinstance(candidate, dict) else {}
+        teleport = dict(teleport)
+        teleport["enabled"] = bool(enabled)
+        if key:
+            teleport["key"] = str(key)
+        elif enabled:
+            raise ValueError("已启用法师瞬移但未填写瞬移技能按键")
+        payload["teleport"] = teleport
+        write_json_atomic(target, payload)
+        if mode == normalize_mode("single"):
+            materialize_effective_profile(
+                mode, base_path=self._physics_path, config_dir=self._config_dir
+            )
 
     def _init_job_selector(self) -> None:
         self._character_profile = load_character_profile(self._character_path)
@@ -886,7 +1163,9 @@ class ControlPanel(QtWidgets.QWidget):
             float(profile.get("buff_renew_lead_sec", DEFAULT_BUFF_RENEW_LEAD_SEC))
         )
         self._buff_lead_spin.blockSignals(False)
+        self._load_teleport_ui()
         self._job_loading = False
+        self._sync_teleport_visibility()
         if self._catalog is None:
             self._job_combo.setEnabled(False)
             self._load_job_button.setEnabled(False)
@@ -925,6 +1204,7 @@ class ControlPanel(QtWidgets.QWidget):
     def _on_job_changed(self, *_args) -> None:
         if self._job_loading:
             return
+        self._sync_teleport_visibility()
         if self._current_job_id() is None:
             self._job_note.setText("请选择职业载入对应技能与 Buff")
             return
@@ -999,6 +1279,59 @@ class ControlPanel(QtWidgets.QWidget):
             return
         if item is not None and item.column() == 0:
             self._update_skill_count()
+        if (
+            item is not None
+            and item.column() in getattr(self, "_skill_detail_fields", {})
+            and item.row() == self._skill_table.currentRow()
+        ):
+            self._sync_skill_detail_from_table(item.row())
+
+    def _on_skill_selection_changed(self, current_row: int, *_args) -> None:
+        if self._filling_tables:
+            return
+        self._sync_skill_detail_from_table(current_row)
+
+    def _sync_skill_detail_from_table(self, row: int | None = None) -> None:
+        """把选中行的隐藏列数值同步到下方详情编辑器。"""
+        fields = getattr(self, "_skill_detail_fields", {})
+        if not fields:
+            return
+        row = self._skill_table.currentRow() if row is None else row
+        has_row = 0 <= row < self._skill_table.rowCount()
+        for column, widget in fields.items():
+            widget.blockSignals(True)
+            if has_row:
+                item = self._skill_table.item(row, column)
+                text = "" if item is None else item.text().strip()
+                value = _as_float(text, float(widget.value()))
+                if isinstance(widget, QtWidgets.QSpinBox):
+                    widget.setValue(int(round(value)))
+                else:
+                    widget.setValue(float(value))
+            widget.setEnabled(has_row)
+            widget.blockSignals(False)
+
+    def _write_skill_detail(self, column: int, value: float) -> None:
+        """详情编辑器改值 → 写回技能表对应隐藏列（保存/采集仍读同一张表）。"""
+        if self._filling_tables or not hasattr(self, "_skill_table"):
+            return
+        row = self._skill_table.currentRow()
+        if row < 0 or row >= self._skill_table.rowCount():
+            return
+        item = self._skill_table.item(row, column)
+        if item is None:
+            item = QtWidgets.QTableWidgetItem("")
+            self._skill_table.setItem(row, column, item)
+        if column == 11:
+            text = str(int(round(float(value))))
+        else:
+            number = float(value)
+            text = str(int(round(number))) if abs(number - round(number)) < 1e-6 else f"{number:g}"
+        self._filling_tables = True
+        try:
+            item.setText(text)
+        finally:
+            self._filling_tables = False
 
     @staticmethod
     def _check_item(checked: bool) -> QtWidgets.QTableWidgetItem:
@@ -1184,8 +1517,10 @@ class ControlPanel(QtWidgets.QWidget):
         self._skill_meta.append({})
         self._skill_default_ranges.append(None)
         self._filling_tables = False
+        self._skill_table.setCurrentCell(row, 0)
         self._fit_table_columns(self._skill_table)
         self._update_skill_count()
+        self._sync_skill_detail_from_table(row)
 
     def _delete_skill_row(self) -> None:
         row = self._skill_table.currentRow()
@@ -1196,15 +1531,17 @@ class ControlPanel(QtWidgets.QWidget):
             if row < len(self._skill_default_ranges):
                 self._skill_default_ranges.pop(row)
             self._update_skill_count()
+            self._sync_skill_detail_from_table()
 
     # ---- Buff 配置（T6.3） ----------------------------------------------
 
     def _add_buff_row(self) -> None:
         row = self._buff_table.rowCount()
         self._buff_table.insertRow(row)
-        defaults = ("new_buff", "f1", "120", "3", "0.06", "0.6", "1")
+        defaults = ("new_buff", "f1", "120", "3", "0.06", "0.6")
         for column, value in enumerate(defaults):
             self._buff_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
+        self._buff_table.setItem(row, 6, self._check_item(True))
         self._buff_meta.append({})
         self._fit_table_columns(self._buff_table)
 
@@ -1231,10 +1568,13 @@ class ControlPanel(QtWidgets.QWidget):
             self._buff_table.setRowCount(len(buffs))
             for row, item in enumerate(buffs):
                 for column, key in enumerate(columns):
+                    if key == "enabled":
+                        self._buff_table.setItem(
+                            row, column, self._check_item(bool(item.get("enabled")))
+                        )
+                        continue
                     if key == "keys":
                         value = ",".join(str(part) for part in (item.get("keys") or ()))
-                    elif key == "enabled":
-                        value = "1" if item.get("enabled") else "0"
                     else:
                         value = item.get(key, "")
                     cell = QtWidgets.QTableWidgetItem(str(value))
@@ -1253,6 +1593,14 @@ class ControlPanel(QtWidgets.QWidget):
         finally:
             self._filling_tables = False
         self._fit_table_columns(self._buff_table)
+
+    def _buff_row_enabled(self, row: int) -> bool:
+        item = self._buff_table.item(row, 6)
+        if item is None:
+            return False
+        if item.flags() & QtCore.Qt.ItemIsUserCheckable:
+            return item.checkState() == QtCore.Qt.Checked
+        return item.text().strip().lower() in ("1", "true", "yes", "on", "是")
 
     def _collect_buffs(self, *, strict: bool = True) -> list[dict]:
         result: list[dict] = []
@@ -1280,7 +1628,7 @@ class ControlPanel(QtWidgets.QWidget):
                 for part in cell(1).replace("，", ",").replace(" ", ",").split(",")
                 if part
             ]
-            enabled = cell(6).lower() in ("1", "true", "yes", "on", "是")
+            enabled = self._buff_row_enabled(row)
             if keys:
                 try:
                     canonical_set = normalize_keys(keys)
@@ -1367,10 +1715,10 @@ class ControlPanel(QtWidgets.QWidget):
     # ---- Tab 3：地图与航点 ----------------------------------------------
 
     def _build_map_tab(self) -> QtWidgets.QWidget:
-        page = self._tab_page("地图与航点 · 航点/禁用边保存后立即热重载")
+        page = self._tab_page()
 
         switch_card, switch_body = self._card(
-            "手动切图", "手动切图用于 OCR 失败兜底；OCR 正常时会跟随实际地图纠正。"
+            "手动切图", "手动切图用于 OCR 失败兜底；OCR 正常时会跟随实际地图纠正。", effect="instant"
         )
         switch_row = QtWidgets.QHBoxLayout()
         switch_row.setSpacing(SPACE_SM)
@@ -1378,13 +1726,13 @@ class ControlPanel(QtWidgets.QWidget):
         self._map_spin = QtWidgets.QSpinBox()
         self._map_spin.setRange(0, 999999999)
         switch_row.addWidget(self._map_spin, 1)
-        switch_row.addWidget(self._save_button(self._post_set_map, "切换"))
-        switch_row.addWidget(self._save_button(self._post_follow_ocr, "跟随 OCR"))
+        switch_row.addWidget(self._save_button(self._post_set_map, "切换", "secondary"))
+        switch_row.addWidget(self._save_button(self._post_follow_ocr, "跟随 OCR", "ghost"))
         switch_body.addLayout(switch_row)
         switch_body.addWidget(self._map_label)
 
         waypoint_card, waypoint_body = self._card(
-            "巡逻航点", "双击单元格编辑；X 坐标与平台 ID 必填。"
+            "巡逻航点", "双击单元格编辑；X 坐标与平台 ID 必填。", effect="instant"
         )
         self._waypoint_table = QtWidgets.QTableWidget(0, 4)
         self._waypoint_table.setHorizontalHeaderLabels(
@@ -1398,16 +1746,17 @@ class ControlPanel(QtWidgets.QWidget):
         waypoint_body.addWidget(self._waypoint_table)
         waypoint_body.addLayout(
             self._footer(
-                self._save_button(self._add_current_waypoint, "添加当前坐标"),
-                self._save_button(self._delete_selected_waypoint, "删除选中"),
-                self._save_button(self._save_waypoints, "保存并热重载"),
+                self._save_button(self._add_current_waypoint, "添加当前坐标", "secondary"),
+                self._save_button(self._delete_selected_waypoint, "删除选中", "ghostDanger"),
             )
         )
         waypoint_body.addWidget(
             self._hint("也可在左侧拓扑画布右键“添加航点/切换禁用边”，等价于这里的编辑。")
         )
 
-        penalty_card, penalty_body = self._card("失败边惩罚", "只读；换图自动清空。")
+        penalty_card, penalty_body = self._card(
+            "失败边惩罚", "只读；换图自动清空。", effect="instant", collapsible=True, expanded=False
+        )
         self._penalty_table = QtWidgets.QTableWidget(0, 5)
         self._penalty_table.setHorizontalHeaderLabels(
             ["动作", "源平台", "目标平台", "绳梯", "失败次数"]
@@ -1422,12 +1771,16 @@ class ControlPanel(QtWidgets.QWidget):
         clear_penalty = self._save_button(
             lambda: self._confirm("确定清空当前地图的失败边惩罚表？", self._clear_penalties),
             "清空惩罚表",
+            "ghostDanger",
         )
-        clear_penalty.setObjectName("ghostDanger")
         penalty_body.addLayout(self._footer(clear_penalty))
 
         blacklist_card, blacklist_body = self._card(
-            "本图禁用边", "禁用的边会被 A* 完全跳过；保存后立即热重载。"
+            "本图禁用边",
+            "禁用的边会被 A* 完全跳过；保存后立即热重载。",
+            effect="instant",
+            collapsible=True,
+            expanded=False,
         )
         self._blacklist_list = QtWidgets.QListWidget()
         self._blacklist_list.setMinimumHeight(80)
@@ -1435,11 +1788,11 @@ class ControlPanel(QtWidgets.QWidget):
         clear_edges = self._save_button(
             lambda: self._confirm("确定清空本图全部禁用边？", self._clear_blacklist),
             "清空本图禁用边",
+            "ghostDanger",
         )
-        clear_edges.setObjectName("ghostDanger")
         blacklist_body.addLayout(
             self._footer(
-                self._save_button(self._remove_selected_edge, "恢复选中边"),
+                self._save_button(self._remove_selected_edge, "恢复选中边", "secondary"),
                 clear_edges,
             )
         )
@@ -1449,14 +1802,17 @@ class ControlPanel(QtWidgets.QWidget):
         page.layout().addWidget(penalty_card)
         page.layout().addWidget(blacklist_card)
         page.layout().addStretch(1)
-        return self._scroll(page)
+        save_bar = self._save_bar(
+            primary=self._save_button(self._save_waypoints, "保存并热重载", "primary")
+        )
+        return self._scroll_with_save(page, save_bar)
 
     # ---- Tab 4：安全与测谎 ----------------------------------------------
 
     def _build_safety_tab(self) -> QtWidgets.QWidget:
-        page = self._tab_page("安全与测谎 · 阈值即时生效")
+        page = self._tab_page()
 
-        potion_card, potion_body = self._card("药水与死亡判定")
+        potion_card, potion_body = self._card("药水与死亡判定", effect="instant")
         potion_form = self._form()
         self._safety_fields = {
             "hp_potion_key": self._line("1"),
@@ -1482,34 +1838,43 @@ class ControlPanel(QtWidgets.QWidget):
             potion_form.addRow(safety_labels.get(key, key), widget)
         potion_body.addLayout(potion_form)
 
-        alert_card, alert_body = self._card("弹窗告警", "测谎 / 掉线 / 登录 / 公告，按模板匹配识别。")
+        alert_card, alert_body = self._card(
+            "弹窗告警", "测谎 / 掉线 / 登录 / 公告，按模板匹配识别。", effect="instant"
+        )
         self._alert_fields = {
             "enabled": self._check("启用弹窗告警（测谎/掉线/登录/公告）", True),
             "scan_hz": self._spin(2.0, 0.2, 10.0, 0.2, 1),
             "threshold": self._spin(0.85, 0.3, 1.0, 0.01, 2),
         }
         alert_form = self._form()
-        alert_labels = {
-            "enabled": "",
-            "scan_hz": "扫描频率（Hz）",
-            "threshold": "模板匹配阈值",
-        }
-        for key, widget in self._alert_fields.items():
-            label = alert_labels.get(key, key)
-            alert_form.addRow(label, widget) if label else alert_form.addRow(widget)
+        alert_form.addRow(self._alert_fields["enabled"])
+        alert_form.addRow("扫描频率（Hz）", self._alert_fields["scan_hz"])
+        alert_form.addRow("模板匹配阈值", self._alert_fields["threshold"])
         alert_body.addLayout(alert_form)
         self._lie_autoclick = self._check("测谎完成弹窗自动点击“确认”并恢复", True)
         alert_body.addWidget(self._lie_autoclick)
 
-        status_card, status_body = self._card("状态栏与重连")
+        status_card, status_body = self._card(
+            "状态栏与重连",
+            "状态栏读取区域 / 告警模板 / 外部接管端口下次启动生效；自动重连保存后热重载。",
+            effect="restart",
+            collapsible=True,
+            expanded=False,
+        )
         status_form = self._form()
         self._status_roi = self._line()
-        status_form.addRow("状态栏读取区域 x,y,w,h（重启生效）", self._status_roi)
+        status_form.addRow("状态栏读取区域 x,y,w,h", self._status_roi, full=True)
         status_body.addLayout(status_form)
         self._reconnect_auto = self._check("断线后自动执行登录步骤（否则只安全停手）", False)
         status_body.addWidget(self._reconnect_auto)
 
-        event_card, event_body = self._card("地图事件", "红点避人、定时解符文、高价值掉落拾取。")
+        event_card, event_body = self._card(
+            "地图事件",
+            "红点避人、定时解符文、高价值掉落拾取。",
+            effect="instant",
+            collapsible=True,
+            expanded=False,
+        )
         self._event_fields = {
             "enabled": self._check("地图事件总开关", True),
             "red_dot_enabled": self._check("红点避人（其他玩家停留）", True),
@@ -1520,36 +1885,24 @@ class ControlPanel(QtWidgets.QWidget):
             "drops_enabled": self._check("高价值掉落拾取", True),
         }
         event_form = self._form()
-        event_labels = {
-            "enabled": "",
-            "red_dot_enabled": "",
-            "red_dot_trigger_sec": "红点停留触发（秒）",
-            "red_dot_pause_sec": "红点停手时长（秒）",
-            "rune_enabled": "",
-            "rune_cooldown_sec": "符文冷却（秒）",
-            "drops_enabled": "",
-        }
-        for key, widget in self._event_fields.items():
-            label = event_labels.get(key, key)
-            event_form.addRow(label, widget) if label else event_form.addRow(widget)
+        event_form.addRow(self._event_fields["enabled"])
+        event_form.addRow(self._event_fields["red_dot_enabled"])
+        event_form.addRow("红点停留触发（秒）", self._event_fields["red_dot_trigger_sec"])
+        event_form.addRow("红点停手时长（秒）", self._event_fields["red_dot_pause_sec"])
+        event_form.addRow(self._event_fields["rune_enabled"])
+        event_form.addRow("符文冷却（秒）", self._event_fields["rune_cooldown_sec"])
+        event_form.addRow(self._event_fields["drops_enabled"])
         event_body.addLayout(event_form)
 
         page.layout().addWidget(potion_card)
         page.layout().addWidget(alert_card)
         page.layout().addWidget(status_card)
         page.layout().addWidget(event_card)
-        page.layout().addLayout(
-            self._footer(self._save_button(self._save_safety, "保存安全配置"))
-        )
-        page.layout().addWidget(
-            self._hint(
-                "阈值/药键/告警扫描即时生效；测谎完成自动点击模板"
-                "（config/templates/lie_detector_done.png）、状态栏读取区域、"
-                "告警模板与外部接管端口需重启。"
-            )
-        )
         page.layout().addStretch(1)
-        return self._scroll(page)
+        save_bar = self._save_bar(
+            primary=self._save_button(self._save_safety, "保存安全配置", "primary")
+        )
+        return self._scroll_with_save(page, save_bar)
 
     def _save_safety(self) -> None:
         try:
@@ -1637,9 +1990,11 @@ class ControlPanel(QtWidgets.QWidget):
     # ---- Tab 5：硬件与双机 ----------------------------------------------
 
     def _build_hardware_tab(self) -> QtWidgets.QWidget:
-        page = self._tab_page("硬件与双机 · 保存后下次启动生效")
+        page = self._tab_page()
 
-        transport_card, transport_body = self._card("传输配置")
+        transport_card, transport_body = self._card(
+            "传输配置", "运行模式 / 串口 / 传输方式在下次启动生效。", effect="restart"
+        )
         form = self._form()
         self._hardware_fields = {
             "mode": QtWidgets.QComboBox(),
@@ -1655,29 +2010,24 @@ class ControlPanel(QtWidgets.QWidget):
         self._hardware_fields["mode"].addItem("单机（本机窗口 + 本机键鼠）", "single")
         self._hardware_fields["transport"].addItem("CH9329 串口", "ch9329")
         self._hardware_fields["transport"].addItem("本机 HID（SendInput）", "sendinput")
-        hardware_labels = {
-            "mode": "运行模式（下次启动生效）",
-            "single_window_title": "单机游戏窗口标题",
-            "single_window_process": "单机进程名（可留空）",
-            "wire_delay_ms": "单机发包延迟模拟(ms)",
-            "transport": "传输方式（双机用 CH9329）",
-            "port": "串口",
-            "baudrate": "波特率",
-            "dry_run": "",
-        }
-        for key, widget in self._hardware_fields.items():
-            label = hardware_labels.get(key, key)
-            form.addRow(label, widget) if label else form.addRow(widget)
+        form.addRow("运行模式", self._hardware_fields["mode"])
+        form.addRow("传输方式（双机用 CH9329）", self._hardware_fields["transport"])
+        form.addRow("串口", self._hardware_fields["port"])
+        form.addRow("波特率", self._hardware_fields["baudrate"])
+        form.addRow("单机发包延迟模拟(ms)", self._hardware_fields["wire_delay_ms"])
+        form.addRow("单机游戏窗口标题", self._hardware_fields["single_window_title"], full=True)
+        form.addRow("单机进程名（可留空）", self._hardware_fields["single_window_process"], full=True)
+        form.addRow(self._hardware_fields["dry_run"])
         transport_body.addLayout(form)
         pick_button = QtWidgets.QPushButton("选择本机游戏窗口…")
+        pick_button.setObjectName("secondary")
         pick_button.setToolTip("单机模式：枚举本机可见窗口，选中后自动填入标题/进程名（保存后下次启动生效）")
         pick_button.clicked.connect(self._pick_single_window)
         transport_body.addWidget(pick_button)
-        transport_body.addLayout(
-            self._footer(self._save_button(self._save_hardware, "保存硬件配置"))
-        )
 
-        test_card, test_body = self._card("人工单步测键", "经指令仲裁下发，暂停/急停中也可用。")
+        test_card, test_body = self._card(
+            "人工单步测键", "经指令仲裁下发，暂停/急停中也可用。", effect="instant"
+        )
         buttons = QtWidgets.QHBoxLayout()
         buttons.setSpacing(SPACE_SM)
         for text, slot in (
@@ -1686,6 +2036,7 @@ class ControlPanel(QtWidgets.QWidget):
             ("测全松键", self._post_release_all),
         ):
             button = QtWidgets.QPushButton(text)
+            button.setObjectName("secondary")
             button.setToolTip("暂停/急停中也可用：临时接管 0.1~0.5s 后自动全松")
             button.clicked.connect(slot)
             self._key_test_buttons.append(button)
@@ -1703,7 +2054,10 @@ class ControlPanel(QtWidgets.QWidget):
         page.layout().addWidget(transport_card)
         page.layout().addWidget(test_card)
         page.layout().addStretch(1)
-        return self._scroll(page)
+        save_bar = self._save_bar(
+            primary=self._save_button(self._save_hardware, "保存硬件配置", "primary")
+        )
+        return self._scroll_with_save(page, save_bar)
 
     def _pick_single_window(self) -> None:
         """单机模式：枚举本机可见窗口，选中后填标题/进程（运行时按二者重新绑定窗口）。"""
@@ -1771,10 +2125,12 @@ class ControlPanel(QtWidgets.QWidget):
     # ---- 物理标定（T6.2） -----------------------------------------------
 
     def _build_calibration_tab(self) -> QtWidgets.QWidget:
-        page = self._tab_page("物理标定 · 自动暂停并临时接管按键")
+        page = self._tab_page()
 
         item_card, item_body = self._card(
-            "标定项", "开始标定会自动暂停机器人，只接管方向/jump 键，结束后保持暂停。"
+            "标定项",
+            "开始标定会自动暂停机器人，只接管方向/jump 键，结束后保持暂停。",
+            effect="instant",
         )
         form = self._form()
         self._calib_walk = self._check("跑速与观测延迟（平地左右跑）", True)
@@ -1789,7 +2145,7 @@ class ControlPanel(QtWidgets.QWidget):
         form.addRow("量化刻度（当前地图，px）", self._calib_step)
         item_body.addLayout(form)
         item_body.addLayout(
-            self._footer(self._save_button(self._pick_current_step, "取当前地图刻度"))
+            self._footer(self._save_button(self._pick_current_step, "取当前地图刻度", "secondary"))
         )
 
         result_card, result_body = self._card("进度与结果")
@@ -1812,6 +2168,7 @@ class ControlPanel(QtWidgets.QWidget):
             result_body.addWidget(widget)
 
         self._calib_start_button = QtWidgets.QPushButton("开始标定")
+        self._calib_start_button.setObjectName("secondary")
         self._calib_cancel_button = QtWidgets.QPushButton("取消")
         self._calib_cancel_button.setObjectName("ghost")
         self._calib_apply_button = QtWidgets.QPushButton("应用结果")
@@ -1822,8 +2179,8 @@ class ControlPanel(QtWidgets.QWidget):
         result_body.addLayout(
             self._footer(
                 self._calib_cancel_button,
-                self._calib_start_button,
                 self._calib_apply_button,
+                self._calib_start_button,
             )
         )
         self._calib_cancel_button.setEnabled(False)
@@ -1840,10 +2197,12 @@ class ControlPanel(QtWidgets.QWidget):
             "CV 人物定位标定",
             "一个窗口四步：① 框图名牌 → ② 点脚底站立线 → ③ 框身体 → ④ 身体放大后圈特征多边形。"
             "保存会覆盖删除旧标定，并自动热加载 CV 模板；未标定时仍可打怪，只是少一路角色定位校验。",
+            effect="instant",
         )
         self._cv_status = self._hint("状态：未标定（CV 走降级，靠 YOLO 主角色框）")
         cv_body.addWidget(self._cv_status)
         self._cv_open_button = QtWidgets.QPushButton("打开标定窗口")
+        self._cv_open_button.setObjectName("secondary")
         self._cv_open_button.clicked.connect(self._open_player_calibration)
         cv_body.addLayout(self._footer(self._cv_open_button))
         self._refresh_cv_status()
@@ -1859,7 +2218,8 @@ class ControlPanel(QtWidgets.QWidget):
     _LOG_FILTERS = (("全部", 0), ("警告及以上", WARN), ("仅错误", ERROR))
 
     def _build_log_tab(self) -> QtWidgets.QWidget:
-        page = self._tab_page("运行日志 · 与控制台、logs/maplebot_*.log 同源（只读）")
+        page = self._tab_page()
+        page.layout().setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
         toolbar = QtWidgets.QHBoxLayout()
         toolbar.setSpacing(SPACE_XS)
         toolbar.addWidget(QtWidgets.QLabel("级别"))
@@ -1888,6 +2248,7 @@ class ControlPanel(QtWidgets.QWidget):
         page.layout().addLayout(toolbar)
 
         self._log_view = QtWidgets.QTextEdit()
+        self._log_view.setObjectName("logView")
         self._log_view.setReadOnly(True)
         self._log_view.setLineWrapMode(QtWidgets.QTextEdit.NoWrap)
         self._log_view.document().setMaximumBlockCount(3000)
@@ -2335,6 +2696,13 @@ class ControlPanel(QtWidgets.QWidget):
         except Exception:
             return None
 
+    def _sync_banner(self) -> None:
+        """暂停原因与停滞告警都隐藏时收起横幅，平时完全不占高度。"""
+        visible = not (
+            self._pause_reason_label.isHidden() and self._stale_label.isHidden()
+        )
+        self._banner.setVisible(visible)
+
     def _load_all(self) -> None:
         vision = read_json(self._vision_path, {}) or {}
         self._perception_fields["model_path"].setText(str(vision.get("model_path", "")))
@@ -2544,6 +2912,9 @@ class ControlPanel(QtWidgets.QWidget):
         finally:
             self._filling_tables = False
         self._fit_table_columns(self._skill_table)
+        if self._skill_table.rowCount() > 0:
+            self._skill_table.setCurrentCell(0, 0)
+        self._sync_skill_detail_from_table()
         self._update_skill_count()
 
     def _load_map(self, map_id: int | None) -> None:
@@ -2611,12 +2982,14 @@ class ControlPanel(QtWidgets.QWidget):
         self._refresh_logs()
         if snapshot is None:
             self._stale_label.hide()
+            self._sync_banner()
             return
         if stale_sec is not None and stale_sec >= SNAPSHOT_STALE_SEC:
             self._stale_label.setText(snapshot_stale_text(stale_sec))
             self._stale_label.show()
         else:
             self._stale_label.hide()
+        self._sync_banner()
         if snapshot.map_id != self._map_id:
             self._load_map(snapshot.map_id)
         now = time.perf_counter()
@@ -2658,10 +3031,7 @@ class ControlPanel(QtWidgets.QWidget):
                     f"掌权={owner_label(owner) if owner else '—'}"
                 )
             badge = _OWNER_COLORS.get(owner, _MUTED)
-            self._owner_label.setStyleSheet(
-                f"color:{badge}; font-weight:600; border:1px solid {badge};"
-                " border-radius:9px; padding:2px 10px; background:transparent;"
-            )
+            self._owner_label.setStyleSheet(badge_style(badge))
             self._pause_button.setEnabled(not paused)
             self._resume_button.setEnabled(paused)
             self._standby_button.setEnabled(not (paused and standby_mode))
@@ -2727,3 +3097,4 @@ class ControlPanel(QtWidgets.QWidget):
             )
         elif self._map_id is not None and self._map_label.text().endswith(("· 急停中", "· 待命")):
             self._map_label.setText(f"当前地图：{self._map_id}")
+        self._sync_banner()

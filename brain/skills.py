@@ -201,10 +201,11 @@ def in_skill_box(target: MonsterTarget, box: SkillBox) -> bool:
 
 @dataclass(frozen=True)
 class AoeStand:
-    """AoE 最优站位：站到 ``x`` 能让 ``count`` 只可攻击目标进入框内。"""
+    """AoE 最优站位：站到 ``x`` 并朝 ``facing`` 可让 ``count`` 只可攻击目标入框。"""
 
     x: float
     count: int
+    facing: str = ""  # "left" / "right"；空串表示朝向未知（无需转身）
 
 
 def _facing_count(
@@ -223,27 +224,34 @@ def _facing_count(
     return count
 
 
-def _aoe_count(targets: list[MonsterTarget], box: SkillBox, x: float) -> int:
-    """站位 ``x`` 的框内目标数：同时评估朝左/朝右，取较优朝向。
+def _aoe_best_facing(
+    targets: list[MonsterTarget], box: SkillBox, x: float
+) -> tuple[int, str]:
+    """站位 ``x`` 的 (框内目标数, 最优朝向)：同时评估朝左/朝右取较优者。
 
     走过怪群时原地转身（或边走边转身）同样能覆盖更多目标，不能只用当前朝向
-    打分；朝向未知（center/unknown）时退化为对称水平距离，与 ``in_skill_box``
-    同口径，避免高估。
+    打分；平局优先保持当前朝向，避免无意义转身。朝向未知（center/unknown）时
+    退化为对称水平距离（与 ``in_skill_box`` 同口径），返回空朝向表示无需转身。
     """
     attackable = [target for target in targets if target.attackable]
     if not attackable:
-        return 0
+        return 0, ""
     if not any(target.facing in ("right", "left") for target in attackable):
-        return sum(
+        count = sum(
             1
             for target in attackable
             if abs(target.cx - x) <= box.reach_x
             and -box.reach_y_down <= target.dy <= box.reach_y_up
         )
-    return max(
-        _facing_count(attackable, box, x, "right"),
-        _facing_count(attackable, box, x, "left"),
-    )
+        return count, ""
+    right = _facing_count(attackable, box, x, "right")
+    left = _facing_count(attackable, box, x, "left")
+    if left > right:
+        return left, "left"
+    if right > left:
+        return right, "right"
+    current = attackable[0].facing
+    return right, current if current in ("left", "right") else "right"
 
 
 def best_aoe_stand(
@@ -263,8 +271,8 @@ def best_aoe_stand(
 
     - ``x_min`` / ``x_max``：当前平台可站立的水平边界（可选）。传入时扫描候选
       钳制在平台内，避免把最优站位算到台外/贴边导致白走一段；
-    - 朝向：对每个候选站位同时评估朝左/朝右并取较优者，避免只用当前朝向打分
-      而漏掉「原地转身即可覆盖更多目标」的站位。
+    - 朝向：对每个候选站位同时评估朝左/朝右并取较优者（平局保持当前朝向），
+      返回值带 ``facing`` 供调用方在到达后先转身再出招。
     """
     candidates = [player_x]
     radius = max(0.0, float(radius_px))
@@ -280,12 +288,14 @@ def best_aoe_stand(
     best_x = player_x
     best_count = -1
     best_delta = float("inf")
+    best_facing = ""
     for x in candidates:
-        count = _aoe_count(targets, box, x)
+        count, facing = _aoe_best_facing(targets, box, x)
         delta = abs(x - player_x)
         if count > best_count or (count == best_count and delta < best_delta):
-            best_x, best_count, best_delta = x, count, delta
-    return AoeStand(x=best_x, count=max(0, best_count))
+            best_x, best_count, best_delta, best_facing = x, count, delta, facing
+    count = max(0, best_count)
+    return AoeStand(x=best_x, count=count, facing=best_facing if count > 0 else "")
 
 
 def load_skill_book(path: Path | str | None = None) -> SkillBook:

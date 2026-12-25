@@ -782,8 +782,28 @@ def control_panel_offscreen() -> str:
         )
         panel.show()
         app.processEvents()
-        if panel.tabs.count() != 7:
-            raise AssertionError(f"应构建 7 个 Tab，实际 {panel.tabs.count()}")
+        if panel.tabs.count() != 4:
+            raise AssertionError(f"应构建 4 个分组 Tab，实际 {panel.tabs.count()}")
+        tab_texts = [panel.tabs.tabText(index) for index in range(panel.tabs.count())]
+        if tab_texts != ["打怪", "地图", "安全", "系统"]:
+            raise AssertionError(f"分组 Tab 名称不符: {tab_texts}")
+        if panel._system_tabs.count() != 4:
+            raise AssertionError(f"系统子 Tab 应为 4 个，实际 {panel._system_tabs.count()}")
+        if not panel._skill_table.isColumnHidden(4):
+            raise AssertionError("技能表低频编辑列应隐藏（改由下方详情区编辑）")
+        visible_skill_cols = [
+            column
+            for column in range(panel._skill_table.columnCount())
+            if not panel._skill_table.isColumnHidden(column)
+        ]
+        if visible_skill_cols != [0, 1, 2, 3, 10]:
+            raise AssertionError(f"技能主表应只保留 5 列: {visible_skill_cols}")
+        if panel._buff_table.horizontalHeaderItem(4).text() != "按住(s)":
+            raise AssertionError("Buff 表第 5 列应为「按住(s)」")
+        if panel._buff_table.rowCount() and not (
+            panel._buff_table.item(0, 6).flags() & QtCore.Qt.ItemIsUserCheckable
+        ):
+            raise AssertionError("Buff 启用列应为复选框")
         panel.refresh(snapshot)
         if panel._penalty_table.rowCount() != 1:
             raise AssertionError("惩罚表未显示")
@@ -994,7 +1014,7 @@ def control_panel_offscreen() -> str:
         if "Buff 状态" not in panel._buff_status.text() or "test_buff" not in panel._buff_status.text():
             raise AssertionError(f"Buff 状态未刷新: {panel._buff_status.text()}")
         panel.close()
-    return "7 Tab、航点/禁用边/惩罚表/测键/配置保存/标定应用/Buff 配置与指令投递全部生效"
+    return "4 分组 Tab（打怪/地图/安全/系统）、航点/禁用边/惩罚表/测键/配置保存/标定应用/Buff 配置与指令投递全部生效"
 
 
 # ---------------------------------------------------------------------------
@@ -1020,8 +1040,16 @@ def hud_panel_and_render_toggle() -> str:
         penalty_provider=lambda: {},
     )
     try:
-        if window.panel.tabs.count() != 7:
-            raise AssertionError("HUD 未挂载七 Tab 配置面板")
+        if window.panel.tabs.count() != 4:
+            raise AssertionError("HUD 未挂载四分组配置面板")
+        if window.panel_toggle_button is None:
+            raise AssertionError("HUD 缺少右侧面板折叠开关按钮")
+        window._toggle_panel_collapsed(True)
+        if not window.panel.isHidden():
+            raise AssertionError("折叠后右侧面板应隐藏")
+        window._toggle_panel_collapsed(False)
+        if window.panel.isHidden():
+            raise AssertionError("展开后右侧面板应恢复显示")
         if window.canvas.on_add_waypoint is None or window.canvas.on_delete_waypoint is None:
             raise AssertionError("画布右键航点回调未接线")
         if window.canvas.on_toggle_edge is None:
@@ -1820,7 +1848,7 @@ def job_skill_loading() -> str:
                 raise AssertionError(
                     f"魔法盾周期应为 595s: {panel._buff_table.item(shield_row, 2).text()}"
                 )
-            if panel._buff_table.item(pet_row, 6).text() != "1":
+            if panel._buff_table.item(pet_row, 6).checkState() != QtCore.Qt.Checked:
                 raise AssertionError("自定义 Buff 宠物药被冲掉")
 
             # 全部未勾选 → 拒绝保存
@@ -1870,7 +1898,7 @@ def job_skill_loading() -> str:
                 raise AssertionError(f"character_profile 职业保存异常: {profile}")
 
             set_cell(panel._buff_table, bless_row, 1, "2")
-            set_cell(panel._buff_table, bless_row, 6, "1")
+            panel._buff_table.item(bless_row, 6).setCheckState(QtCore.Qt.Checked)
             panel._save_buff()
             buff_payload = read_json(root / "buff_profile.json", {}) or {}
             saved_buffs = {item.get("name"): item for item in buff_payload.get("buffs") or []}
@@ -1923,7 +1951,7 @@ def job_skill_loading() -> str:
             bless_row = row_by_name(panel2._buff_table, 0, "祝福")
             if panel2._buff_table.item(bless_row, 1).text() != "2":
                 raise AssertionError("重启后祝福按键未恢复")
-            if panel2._buff_table.item(bless_row, 6).text() != "1":
+            if panel2._buff_table.item(bless_row, 6).checkState() != QtCore.Qt.Checked:
                 raise AssertionError("重启后祝福启用状态未恢复")
             panel2._skill_table.item(arrow_row, 0).setCheckState(QtCore.Qt.Unchecked)
             panel2._save_combat()
@@ -1984,6 +2012,226 @@ def job_skill_loading() -> str:
     return "牧师职业自动载入技能/Buff、启用勾选、按键/手填范围保留、保存校验、重启恢复与目录缺失降级全部生效"
 
 
+def ui_layout_modernized() -> str:
+    """现代布局自检：分组 Tab、技能详情编辑、Buff 复选启用、可折叠卡片、统一顶栏/底栏。"""
+    from ui_tools.widgets import Card
+
+    app = _app()
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        snapshot = _snapshot()
+        panel = ControlPanel(
+            snapshot_provider=lambda: snapshot,
+            command_sink=lambda kind, payload: None,
+            penalty_provider=lambda: {},
+            config_dir=root,
+        )
+        panel.show()
+        app.processEvents()
+        try:
+            if panel.tabs.count() != 4:
+                raise AssertionError(f"面板应为 4 个分组 Tab: {panel.tabs.count()}")
+            if [panel.tabs.tabText(i) for i in range(4)] != ["打怪", "地图", "安全", "系统"]:
+                raise AssertionError("分组 Tab 文案不符")
+            if panel._system_tabs.count() != 4:
+                raise AssertionError("系统子 Tab 应为 4 个")
+
+            # 技能主表 5 列 + 下方详情编辑：改详情 → 写回隐藏列（保存仍读同一张表）
+            panel._add_skill_row()
+            row = panel._skill_table.rowCount() - 1
+            detail_reach = panel._skill_detail_fields[4]
+            detail_reach.setValue(175.0)
+            app.processEvents()
+            if panel._skill_table.item(row, 4).text() != "175":
+                raise AssertionError(
+                    f"技能详情编辑器未写回隐藏列: {panel._skill_table.item(row, 4).text()}"
+                )
+            detail_aoe = panel._skill_detail_fields[11]
+            detail_aoe.setValue(4)
+            app.processEvents()
+            if panel._skill_table.item(row, 11).text() != "4":
+                raise AssertionError("群攻数详情未写回隐藏列")
+            # 反向：表格隐藏列变化 → 详情同步
+            panel._skill_table.item(row, 8).setText("420")
+            app.processEvents()
+            if int(panel._skill_detail_fields[8].value()) != 420:
+                raise AssertionError(f"技能表隐藏列改动未同步到详情: {panel._skill_detail_fields[8].value()}")
+
+            # Buff 表：启用列为复选框，不依赖手输 1/0
+            panel._add_buff_row()
+            buff_row = panel._buff_table.rowCount() - 1
+            enabled_item = panel._buff_table.item(buff_row, 6)
+            if not (enabled_item.flags() & QtCore.Qt.ItemIsUserCheckable):
+                raise AssertionError("Buff 启用列不是复选框")
+            enabled_item.setCheckState(QtCore.Qt.Unchecked)
+            app.processEvents()
+            if panel._buff_row_enabled(buff_row):
+                raise AssertionError("Buff 取消勾选后仍判为启用")
+
+            # 可折叠高级区默认收起，点击/接口可展开
+            cards = [card for card in panel.findChildren(Card) if card.header_button is not None]
+            if len(cards) < 3:
+                raise AssertionError(f"可折叠卡片过少: {len(cards)}")
+            if not all(not card.expanded for card in cards):
+                raise AssertionError("高级区默认应折叠收起")
+            cards[0].set_expanded(True)
+            app.processEvents()
+            if not cards[0].expanded or cards[0]._content.isHidden():  # noqa: SLF001
+                raise AssertionError("折叠卡片展开失败")
+            cards[0].set_expanded(False)
+            app.processEvents()
+            if cards[0].expanded or not cards[0]._content.isHidden():  # noqa: SLF001
+                raise AssertionError("折叠卡片收起失败")
+
+            # 吸底保存条存在，且生效方式徽章已落到卡片标题旁
+            save_bars = panel.findChildren(QtWidgets.QFrame, "saveBar")
+            if len(save_bars) < 4:
+                raise AssertionError(f"吸底保存条数量不足: {len(save_bars)}")
+            if panel._header_bar.objectName() != "headerBar":
+                raise AssertionError("面板顶栏未使用全局 Header Bar 样式")
+            panel.refresh(snapshot)
+            app.processEvents()
+            if not panel._owner_label.styleSheet():
+                raise AssertionError("掌权徽章未应用徽章样式")
+        finally:
+            panel.close()
+            app.processEvents()
+
+        # HUD：全局顶栏/横幅/底栏复用面板控件，无重复状态区
+        window = HudWindow(
+            snapshot_provider=lambda: snapshot,
+            topology_provider=lambda map_id: None,
+            compiled_provider=lambda map_id: None,
+            command_sink=lambda kind, payload: None,
+            penalty_provider=lambda: {},
+        )
+        try:
+            if window._header_bar.objectName() != "headerBar":
+                raise AssertionError("HUD 全局顶栏缺失")
+            if window._header_bar is not window.panel._header_bar:
+                raise AssertionError("HUD 与控制面板应复用同一条顶栏")
+            if window.link_label is not window.panel._link_label:
+                raise AssertionError("HUD 连接摘要应与面板复用同一控件")
+            if window.stale_label is not window.panel._stale_label:
+                raise AssertionError("HUD 停滞告警应与面板复用同一横幅")
+            if window.panel.status.parent() is None or window.panel.status.parent().objectName() != "bottomBar":
+                raise AssertionError("保存反馈应归入全局底部状态栏")
+            window.show()
+            app.processEvents()
+            window.refresh_once()
+            app.processEvents()
+            if window.tabs.count() != 2:
+                raise AssertionError("左侧主视图应保留拓扑/视觉两个分段")
+            window._toggle_panel_collapsed(True)
+            if not window.panel.isHidden():
+                raise AssertionError("右栏折叠未生效")
+            window._toggle_panel_collapsed(False)
+            if window.panel.isHidden():
+                raise AssertionError("右栏展开未生效")
+            if window.grab().isNull():
+                raise AssertionError("现代化布局离屏渲染失败")
+        finally:
+            window.close()
+            app.processEvents()
+    return "4 分组 Tab / 技能主表+详情编辑 / Buff 复选启用 / 可折叠高级区 / 吸底保存条 / 统一顶栏底栏与右栏折叠全部正常"
+
+
+def teleport_ui_settings() -> str:
+    """角色与职业：法师系职业才显示瞬移开关/按键；启用+有效按键保存即开启并热重载。"""
+    from planner.skill_catalog import is_mage_job
+
+    if not (is_mage_job(230) and is_mage_job(220) and is_mage_job(1200)):
+        raise AssertionError("法师系职业识别遗漏（230/220/1200）")
+    if is_mage_job(100) or is_mage_job(300) or is_mage_job(None):
+        raise AssertionError("非法师职业不应识别为法师系")
+    app = _app()
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        physics = read_json(_ROOT / "config" / "physics_profile.json", {}) or {}
+        (root / "physics_profile.json").write_text(
+            json.dumps(physics, ensure_ascii=False), encoding="utf-8"
+        )
+        character = {
+            "job_id": 230,
+            "job_name": "牧师",
+            "include_previous_jobs": True,
+            "buff_renew_lead_sec": 5.0,
+        }
+        (root / "character_profile.json").write_text(
+            json.dumps(character, ensure_ascii=False), encoding="utf-8"
+        )
+        commands: list[tuple[str, dict]] = []
+        snapshot = _snapshot()
+        panel = ControlPanel(
+            snapshot_provider=lambda: snapshot,
+            command_sink=lambda kind, payload: commands.append((kind, payload)),
+            penalty_provider=lambda: {},
+            config_dir=root,
+        )
+        panel.show()
+        app.processEvents()
+        try:
+            if not panel._teleport_row.isVisible():
+                raise AssertionError("法师系职业（牧师 230）应显示瞬移设置")
+            if panel._teleport_enabled_check.isChecked():
+                raise AssertionError("物理配置默认关闭时 UI 瞬移开关应为关闭")
+            if panel._teleport_key_edit.text() != "e":
+                raise AssertionError(
+                    f"应从物理配置载入默认瞬移按键: {panel._teleport_key_edit.text()!r}"
+                )
+            if panel._teleport_key_edit.isEnabled():
+                raise AssertionError("未勾选启用前瞬移按键输入应禁用")
+
+            # 勾选启用但未填按键：阻止保存且不写盘/不热重载
+            panel._teleport_enabled_check.setChecked(True)
+            panel._teleport_key_edit.setText("")
+            if not panel._teleport_key_edit.isEnabled():
+                raise AssertionError("勾选启用后瞬移按键输入应可编辑")
+            def prepare_first_skill() -> None:
+                if panel._skill_table.rowCount() == 0:
+                    panel._add_skill_row()
+                panel._skill_table.item(0, 0).setCheckState(QtCore.Qt.Checked)
+                panel._skill_table.item(0, 2).setText("a")
+                for col, value in ((4, "120"), (5, "20"), (6, "80"), (7, "60")):
+                    panel._skill_table.item(0, col).setText(value)
+
+            prepare_first_skill()
+            panel._save_combat()
+            if "未填写瞬移技能按键" not in panel.status.text():
+                raise AssertionError(f"启用但未填按键应拦截: {panel.status.text()}")
+            if any(kind == "reload_teleport" for kind, _ in commands):
+                raise AssertionError("校验失败不应投递 reload_teleport")
+
+            # 填有效按键并保存 → teleport.enabled=true / key=q
+            panel._teleport_key_edit.setText("q")
+            panel._save_combat()
+            saved = read_json(root / "physics_profile.json", {}) or {}
+            tp = saved.get("teleport") or {}
+            if tp.get("enabled") is not True or tp.get("key") != "q":
+                raise AssertionError(f"瞬移设置未写盘: {tp}")
+            if ("reload_teleport", {}) not in commands:
+                raise AssertionError("保存瞬移设置未投递 reload_teleport")
+
+            # 切换到非法师职业：设置行隐藏，保存自动关闭瞬移并保留按键
+            idx = panel._job_combo.findData(100)
+            if idx < 0:
+                raise AssertionError("技能目录缺少战士(100)职业")
+            panel._job_combo.setCurrentIndex(idx)
+            app.processEvents()
+            if panel._teleport_row.isVisible():
+                raise AssertionError("非法师职业（战士 100）不应显示瞬移设置")
+            prepare_first_skill()
+            panel._save_combat()
+            saved = read_json(root / "physics_profile.json", {}) or {}
+            tp = saved.get("teleport") or {}
+            if tp.get("enabled") is not False or tp.get("key") != "q":
+                raise AssertionError(f"非法师职业保存应关闭瞬移并保留按键: {tp}")
+        finally:
+            panel.close()
+            app.processEvents()
+    return "仅法师系显示瞬移开关/按键；启用+有效按键保存即开启并热重载；非法师保存自动关闭"
+
+
 _TESTS = (
     ("command_inbox", command_inbox_thread_safe),
     ("config_roundtrip", config_roundtrip),
@@ -2004,6 +2252,8 @@ _TESTS = (
     ("control_panel", control_panel_offscreen),
     ("job_skill_loading", job_skill_loading),
     ("hud_panel", hud_panel_and_render_toggle),
+    ("ui_layout", ui_layout_modernized),
+    ("teleport_ui", teleport_ui_settings),
     ("edge_hit", _point_segment_distance),
     ("theme_contrast", theme_contrast),
 )

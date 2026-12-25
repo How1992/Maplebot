@@ -424,6 +424,154 @@ def runtime_drop_walk_keeps_combat() -> str:
     return "DROP 走边(EXEC)允许 Combat；离台/跳跃/抓绳空中阶段屏蔽 Combat"
 
 
+def runtime_airborne_reasons_and_launch_guard() -> str:
+    """刚发出起跳/抓绳键的确认窗与登台状态不得被 Combat 插队。"""
+    from types import SimpleNamespace
+
+    from runtime import _AIRBORNE_ACTION_REASONS
+
+    required = {
+        "jump_confirm_wait",
+        "grab_confirm_wait",
+        "climb_jump_hold",
+        "climb_jump_wait",
+        "climb_disembark",
+        "down_hold",
+        "crest_air",
+        "crest_climb",
+    }
+    missing = required - _AIRBORNE_ACTION_REASONS
+    if missing:
+        raise AssertionError(f"空中/起跳确认窗 reason 漏项: {sorted(missing)}")
+
+    nav = Navigator(params=load_navigator_params())
+    step = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=100.0,
+        src_y=300.0,
+        dst_x=300.0,
+        dst_y=200.0,
+        takeoff_range=(90.0, 110.0),
+        land_x_range=(280.0, 320.0),
+        launch_span=200.0,
+        rope_id=0,
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    result = nav.update(_world(100.0), 1.0 / 60.0)
+    if result.reason != "grab_jump" or nav.state != "EXEC":
+        raise AssertionError(f"起跳抓绳应进入 EXEC/grab_jump: {result} state={nav.state}")
+    if not nav.launch_in_progress():
+        raise AssertionError("已发出抓绳起跳键后 launch_in_progress 应为 True")
+    runtime_stub = SimpleNamespace(_navigator=nav)
+    if BotRuntime._combat_may_preempt_runup(runtime_stub, step, _world(100.0)):
+        raise AssertionError("已起跳/抓绳（jumped=True）后不得允许 Combat 抢占")
+    return "漏项 reason 已补齐；EXEC 已起跳/抓绳时禁止 Combat 抢占"
+
+
+def runtime_teleport_availability() -> str:
+    """运行时瞬移开关随 MP 变化：低蓝跳过、回蓝恢复、状态栏不可用按配置降级、总开关关闭禁用。"""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from contracts import StatusBar
+    from motion.navigator import Navigator, load_navigator_params, load_teleport_params
+    from runtime import BotRuntime
+
+    nav_cfg = load_teleport_params()
+    nav_cfg = dict(
+        nav_cfg,
+        enabled=True,
+        key="e",
+        horizontal_dist_px=150.0,
+        min_mp_pct=30.0,
+        walk_min_dist_px=260.0,
+        walk_edge_margin_px=30.0,
+    )
+    nav = Navigator(params=load_navigator_params(), teleport=nav_cfg)
+    flags: list[bool] = []
+    planner = SimpleNamespace(set_teleport_available=lambda value: flags.append(bool(value)))
+    stub = SimpleNamespace(
+        _teleport_params=nav_cfg,
+        teleport_error="",
+        _teleport_available=False,
+        _navigator=nav,
+        _planner=planner,
+    )
+    base = _world(100.0, 300.0)
+    low = replace(
+        base, status_bar=StatusBar(ts=1.0, hp_pct=90.0, mp_pct=10.0, available=True)
+    )
+    BotRuntime._update_teleport_availability(stub, low)
+    if stub._teleport_available or nav.teleport_available or flags[-1] is not False:
+        raise AssertionError("MP=10% < 30% 应同时禁用 navigator 与 planner 的瞬移")
+    ok = replace(
+        base, status_bar=StatusBar(ts=1.1, hp_pct=90.0, mp_pct=45.0, available=True)
+    )
+    BotRuntime._update_teleport_availability(stub, ok)
+    if not stub._teleport_available or not nav.teleport_available or flags[-1] is not True:
+        raise AssertionError("MP=45% 应恢复瞬移可用")
+    unknown = replace(base, status_bar=StatusBar(ts=1.2, available=False))
+    BotRuntime._update_teleport_availability(stub, unknown)
+    if not stub._teleport_available or not nav.teleport_available:
+        raise AssertionError("状态栏不可用时应按配置降级（不因拿不到 MP 就禁用）")
+    off = SimpleNamespace(
+        _teleport_params=dict(nav_cfg, enabled=False),
+        teleport_error="",
+        _teleport_available=True,
+        _navigator=nav,
+        _planner=planner,
+    )
+    BotRuntime._update_teleport_availability(off, ok)
+    if off._teleport_available or nav.teleport_available:
+        raise AssertionError("总开关关闭必须禁用瞬移")
+    return "MP<阈值禁用 / 回蓝恢复 / 状态栏不可用降级 / 总开关关闭禁用"
+
+
+def runtime_teleport_reload() -> str:
+    """reload_teleport 只热重载瞬移开关/按键并清 planner（下一次规划重编译），不重建 Navigator。"""
+    import json
+    import tempfile
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from motion.navigator import Navigator, load_navigator_params, load_teleport_params
+    from runtime import BotRuntime
+
+    config = Path(__file__).resolve().parent.parent / "config" / "physics_profile.json"
+    payload = json.loads(config.read_text(encoding="utf-8"))
+    payload["teleport"]["enabled"] = True
+    payload["teleport"]["key"] = "q"
+    with tempfile.TemporaryDirectory() as name:
+        path = Path(name) / "physics_profile.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        nav = Navigator(params=load_navigator_params(), teleport=load_teleport_params())
+        stub = SimpleNamespace(
+            _mode="dual",
+            _base_physics_path=None,
+            _profile_path=path,
+            _config_dir=None,
+            _teleport_params=load_teleport_params(),
+            teleport_error="",
+            _teleport_available=False,
+            _navigator=nav,
+            _planner=SimpleNamespace(),
+            command_log=[],
+        )
+        stub._load_teleport_config = lambda target: BotRuntime._load_teleport_config(stub, target)
+        BotRuntime._reload_teleport(stub)
+        if not stub._teleport_params.get("enabled") or stub._teleport_params.get("key") != "q":
+            raise AssertionError(f"reload_teleport 未载入新配置: {stub._teleport_params}")
+        if not stub._teleport_available or not nav.teleport_available:
+            raise AssertionError("reload_teleport 后瞬移应立即可用")
+        if stub._planner is not None:
+            raise AssertionError("reload_teleport 必须清空 planner（teleport_enabled 进入编译签名）")
+        if "reload_teleport" not in stub.command_log:
+            raise AssertionError("reload_teleport 未记录指令日志")
+    return "reload_teleport 热重载 enabled/key 并清 planner 触发重编译"
+
+
 def runtime_plans_and_sends_keys() -> str:
     """可达时：规划 → Navigator 发 NAV 键 → 仲裁器下发到 Transport。"""
     engine = _FakeEngine()
@@ -1079,6 +1227,9 @@ _TESTS = (
     ("runtime_handover", runtime_handover_clears_stale_layer),
     ("runtime_midair", runtime_midair_no_start_waits),
     ("runtime_drop_combat", runtime_drop_walk_keeps_combat),
+    ("runtime_airborne_guard", runtime_airborne_reasons_and_launch_guard),
+    ("runtime_teleport", runtime_teleport_availability),
+    ("runtime_teleport_reload", runtime_teleport_reload),
     ("runtime_keys", runtime_plans_and_sends_keys),
     ("runtime_startup", runtime_startup_standby),
     ("runtime_standby", runtime_standby_allows_override),

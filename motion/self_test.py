@@ -28,6 +28,7 @@ from motion.navigator import (
     SETTLE,
     Navigator,
     load_navigator_params,
+    load_teleport_params,
 )
 
 _DT = 1.0 / 60.0
@@ -111,6 +112,59 @@ def _drive(nav: Navigator, world_fn, frames: int, dt: float = _DT):
         if result.state in (IDLE, REPLAN):
             break
     return result
+
+
+def _teleport_cfg(**overrides) -> dict:
+    """测试用瞬移配置：以真实配置为底，开启总开关并覆盖指定字段。"""
+    cfg = load_teleport_params()
+    cfg.update(
+        enabled=True,
+        key="e",
+        horizontal_dist_px=150.0,
+        vertical_enabled=True,
+        vertical_up_dist_px=150.0,
+        vertical_down_dist_px=150.0,
+        stand_max_vy_px=40.0,
+        min_mp_pct=30.0,
+        cooldown_sec=0.6,
+        press_sec=0.05,
+        confirm_sec=0.25,
+        min_confirm_dist_px=40.0,
+        edge_penalty_px=0.0,
+        walk_accel_enabled=True,
+        walk_min_dist_px=260.0,
+        walk_edge_margin_px=30.0,
+    )
+    cfg.update(overrides)
+    return cfg
+
+
+def _teleport_step(
+    *,
+    src_x: float = 200.0,
+    src_y: float = 300.0,
+    dst_x: float = 350.0,
+    dst_y: float = 300.0,
+    takeoff: tuple[float, float] = (190.0, 210.0),
+    land: tuple[float, float] = (340.0, 360.0),
+    src_plat: int = 0,
+    dst_plat: int = 1,
+) -> RouteStep:
+    return RouteStep(
+        action="TELEPORT",
+        src_plat_id=src_plat,
+        dst_plat_id=dst_plat,
+        src_x=src_x,
+        src_y=src_y,
+        dst_x=dst_x,
+        dst_y=dst_y,
+        takeoff_range=takeoff,
+        land_x_range=land,
+        launch_span=abs(dst_x - src_x),
+        rope_id=None,
+        is_static=True,
+        cost=0.0,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -867,7 +921,16 @@ def knockback_ignores_air_actions() -> str:
         )
     )
     params = load_knockback_params(profile["knockback"])
-    required = {"JUMP", "DROP", "DOWN_JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "ROPE_CHAIN"}
+    required = {
+        "JUMP",
+        "DROP",
+        "DOWN_JUMP",
+        "CLIMB",
+        "CLIMB_DOWN",
+        "ROPE_GRAB",
+        "ROPE_CHAIN",
+        "TELEPORT",
+    }
     missing = required - params.ignore_actions
     if missing:
         raise AssertionError(f"击退守卫缺少腾空动作 {sorted(missing)}，会把下跳误判为击退")
@@ -878,8 +941,263 @@ def knockback_ignores_air_actions() -> str:
     return f"ignore_actions={sorted(params.ignore_actions)}；DOWN_JUMP 下落不触发"
 
 
+def teleport_action_contract() -> str:
+    """瞬移原语：方向键 + 瞬移键的完整集合、NAV 优先级、键名必须通过 CANONICAL_KEYS 校验。"""
+    from input.keymap import CANONICAL_KEYS
+
+    actions = CharacterActions(ttl=0.2, valid_keys=CANONICAL_KEYS)
+    right = actions.teleport("e", direction=1)
+    left = actions.teleport("e", direction=-1)
+    up = actions.teleport("e", vertical=-1)
+    down = actions.teleport("e", vertical=1)
+    if right.keys != ("right", "e") or left.keys != ("left", "e"):
+        raise AssertionError(f"水平瞬移键集合错误: {right.keys} / {left.keys}")
+    if up.keys != ("up", "e") or down.keys != ("down", "e"):
+        raise AssertionError(f"垂直瞬移键集合错误: {up.keys} / {down.keys}")
+    for request in (right, left, up, down):
+        if request.priority != NAV or request.ttl != 0.2:
+            raise AssertionError(f"瞬移请求优先级/ttl 错误: {request}")
+    try:
+        actions.teleport("not_a_key")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("非法瞬移键位必须报错")
+    return "right/left/up/down + e 完整键集合、NAV 优先级、非法键拒绝"
+
+
+def teleport_step_success() -> str:
+    """TELEPORT 边：ALIGN 对准→EXEC 按瞬移键→CRESTING 确认位移→落到 dst 进 SETTLE→完成。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    world = _world(200.0, 300.0, plat_id=0)
+    launched = nav.update(world, _DT)
+    if launched.reason != "teleport" or launched.state != EXEC:
+        raise AssertionError(f"进窗站稳后应发瞬移: {launched}")
+    if launched.keys != ("right", "e"):
+        raise AssertionError(f"水平瞬移键集合错误: {launched.keys}")
+    confirm = None
+    for _ in range(10):
+        frame = nav.update(world, _DT)
+        if frame.reason == "teleport_confirm_wait":
+            confirm = frame
+            break
+    if confirm is None or confirm.state != CRESTING or confirm.keys:
+        raise AssertionError(f"按压结束应松键等待位移确认: {confirm}")
+    landed = _world(350.0, 300.0, plat_id=1)
+    finished = None
+    for _ in range(20):
+        frame = nav.update(landed, _DT)
+        if frame.finished:
+            finished = frame
+            break
+    if finished is None:
+        raise AssertionError("瞬移成功落到 dst 后应完成该步骤")
+    # 垂直瞬移：dst_y < src_y 时为 up + 瞬移键。
+    vertical = Navigator(params=_params(), teleport=_teleport_cfg())
+    vertical.set_plan(
+        RoutePlan(
+            steps=[
+                _teleport_step(
+                    src_x=100.0,
+                    src_y=300.0,
+                    dst_x=100.0,
+                    dst_y=150.0,
+                    takeoff=(90.0, 110.0),
+                    land=(90.0, 110.0),
+                )
+            ]
+        )
+    )
+    v_launch = vertical.update(_world(100.0, 300.0, plat_id=0), _DT)
+    if v_launch.reason != "teleport" or v_launch.keys != ("up", "e"):
+        raise AssertionError(f"向上瞬移键集合错误: {v_launch}")
+    return "ALIGN→EXEC(right+e)→确认窗松键→落到 dst 完成；垂直向上 up+e"
+
+
+def teleport_confirm_timeout() -> str:
+    """确认窗超时仍未位移（受击/后摇/蓝空/卡墙）→ REPLAN 回退普通边。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    world = _world(200.0, 300.0, plat_id=0)
+    launched = False
+    replan = None
+    for _ in range(40):
+        result = nav.update(world, _DT)
+        if result.reason in ("teleport", "teleport_hold"):
+            launched = True
+        if result.replan:
+            replan = result
+            break
+    if not launched:
+        raise AssertionError("应先发出瞬移按键")
+    if replan is None or replan.reason != "teleport_failed":
+        raise AssertionError(f"确认窗超时未位移应 REPLAN(teleport_failed): {replan}")
+    if nav.plan is not None:
+        raise AssertionError("REPLAN 后必须清空旧路线")
+    return "确认窗超时未位移 → REPLAN(teleport_failed) 并清空旧路线"
+
+
+def teleport_unavailable_replans() -> str:
+    """MP 不足/总开关不可用时，导航中的 TELEPORT 步骤必须立即 REPLAN，不按瞬移键。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav.set_teleport_available(False)
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    result = nav.update(_world(200.0, 300.0, plat_id=0), _DT)
+    if not result.replan or result.reason != "teleport_unavailable":
+        raise AssertionError(f"瞬移不可用时应立即 REPLAN: {result}")
+    if "e" in result.keys or nav.plan is not None:
+        raise AssertionError("不可用时不得发瞬移键，且必须清空旧路线")
+    return "瞬移不可用 → 立即 REPLAN(teleport_unavailable)"
+
+
+def teleport_reset_clears_transient() -> str:
+    """reset / 交还重置必须清理瞬移确认窗、起始坐标与冷却，恢复后可立即重新瞬移。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    first = nav.update(_world(200.0, 300.0, plat_id=0), _DT)
+    if first.reason != "teleport":
+        raise AssertionError(f"首帧应发瞬移: {first}")
+    nav.reset_transient_state_on_resume(5.0)
+    if nav.plan is not None or nav.state != IDLE:
+        raise AssertionError("交还重置应丢弃旧路线并回 IDLE")
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    again = nav.update(_world(200.0, 300.0, plat_id=0), _DT)
+    if again.reason != "teleport":
+        raise AssertionError(f"重置后瞬移确认窗/冷却应已清理，可立即再次瞬移: {again}")
+    nav.reset()
+    if nav._teleport_cooldown_until != 0.0:  # noqa: SLF001
+        raise AssertionError("reset 应清零瞬移冷却")
+    return "交还重置/ reset 清理瞬移瞬态与冷却，恢复后可立即再次瞬移"
+
+
+def walk_teleport_accel() -> str:
+    """WALK 长距离瞬移加速：全部条件满足才触发；贴边/距离不足/速度大/无边界/MP 不足均不触发。"""
+    params = _params()
+    cfg = _teleport_cfg()
+    step = RouteStep(
+        action="WALK",
+        src_plat_id=0,
+        dst_plat_id=0,
+        src_x=100.0,
+        src_y=300.0,
+        dst_x=600.0,
+        dst_y=300.0,
+        takeoff_range=None,
+        land_x_range=None,
+        launch_span=500.0,
+        rope_id=None,
+        is_static=True,
+        cost=500.0,
+    )
+
+    def make_nav(bounds=(0.0, 800.0), teleport=None, with_bounds: bool = True):
+        nav = Navigator(params=params, teleport=teleport or cfg)
+        if with_bounds:
+            nav.set_platform_bounds(lambda plat_id: bounds if plat_id == 0 else None)
+        nav.set_plan(RoutePlan(steps=[step]))
+        return nav
+
+    nav = make_nav()
+    first = nav.update(_world(100.0, 300.0, plat_id=0), _DT)
+    if first.reason != "teleport" or first.keys != ("right", "e"):
+        raise AssertionError(f"长距离 WALK 应触发瞬移加速: {first}")
+    held = nav.update(_world(100.0, 300.0, plat_id=0), _DT)
+    if held.reason != "teleport_hold":
+        raise AssertionError(f"press_sec 内应保持按住: {held}")
+    moved = nav.update(_world(280.0, 300.0, plat_id=0), 0.08)
+    if moved.reason != "walk" or moved.keys != ("right",):
+        raise AssertionError(f"位移确认成功后应回普通 WALK: {moved}")
+    cooling = nav.update(_world(280.0, 300.0, plat_id=0), _DT)
+    if cooling.reason != "walk" or "e" in cooling.keys:
+        raise AssertionError(f"冷区内不应再次瞬移: {cooling}")
+    refired = None
+    for _ in range(50):
+        frame = nav.update(_world(280.0, 300.0, plat_id=0), 0.02)
+        if frame.reason == "teleport":
+            refired = frame
+            break
+    if refired is None:
+        raise AssertionError("冷却结束后满足条件应可再次瞬移加速")
+
+    # 贴近平台边缘（瞬移终点距边缘 < walk_edge_margin_px）严格不触发。
+    edge_nav = make_nav(bounds=(0.0, 250.0))
+    edge = edge_nav.update(_world(100.0, 300.0, plat_id=0), _DT)
+    if edge.reason != "walk" or "e" in edge.keys:
+        raise AssertionError(f"贴边时不得瞬移: {edge}")
+
+    # 剩余距离不足 walk_min_dist_px。
+    near_nav = make_nav()
+    near = near_nav.update(_world(400.0, 300.0, plat_id=0), _DT)
+    if near.reason != "walk" or "e" in near.keys:
+        raise AssertionError(f"距离不足时不得瞬移: {near}")
+
+    # 竖直速度过大（未站稳）。
+    vy_nav = make_nav()
+    vy_res = vy_nav.update(_world(100.0, 300.0, vy=100.0, plat_id=0), _DT)
+    if vy_res.reason != "walk" or "e" in vy_res.keys:
+        raise AssertionError(f"未站稳(vy=100)时不得瞬移: {vy_res}")
+
+    # 查询不到平台边界时保守不瞬移。
+    no_bounds_nav = make_nav(with_bounds=False)
+    no_bounds = no_bounds_nav.update(_world(100.0, 300.0, plat_id=0), _DT)
+    if no_bounds.reason != "walk" or "e" in no_bounds.keys:
+        raise AssertionError(f"无平台边界信息时不得瞬移: {no_bounds}")
+
+    # MP 不足（runtime 注入不可用）禁止瞬移。
+    mp_nav = make_nav()
+    mp_nav.set_teleport_available(False)
+    mp_res = mp_nav.update(_world(100.0, 300.0, plat_id=0), _DT)
+    if mp_res.reason != "walk" or "e" in mp_res.keys:
+        raise AssertionError(f"MP 不足时 WALK 不应瞬移: {mp_res}")
+
+    # 瞬移未生效（确认窗超时）→ 立即退回普通 WALK 并进入冷却不连按。
+    fail_nav = make_nav()
+    launched = fail_nav.update(_world(100.0, 300.0, plat_id=0), _DT)
+    if launched.reason != "teleport":
+        raise AssertionError("应先触发一次瞬移")
+    fallback = None
+    for _ in range(40):
+        frame = fail_nav.update(_world(100.0, 300.0, plat_id=0), _DT)
+        if frame.reason == "walk":
+            fallback = frame
+            break
+    if fallback is None or fallback.keys != ("right",):
+        raise AssertionError(f"瞬移未生效应退回普通 WALK: {fallback}")
+    still_cooling = fail_nav.update(_world(100.0, 300.0, plat_id=0), _DT)
+    if still_cooling.reason != "walk":
+        raise AssertionError("瞬移失败后应进入短暂冷却，不得连按")
+    return "WALK 加速满足全部条件才触发；贴边/距离不足/vy 大/无边界/MP 不足均不触发，失败退回并冷却"
+
+
+def teleport_config_reload() -> str:
+    """UI 热重载瞬移开关/按键：enabled/key 立即生效且不重建导航器。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg(enabled=False, key="e"))
+    if nav.teleport_available:
+        raise AssertionError("enabled=false 时瞬移应不可用")
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    blocked = nav.update(_world(200.0, 300.0, plat_id=0), _DT)
+    if not blocked.replan or blocked.reason != "teleport_unavailable":
+        raise AssertionError(f"关闭态应回退重规划: {blocked}")
+    nav.set_teleport_config(_teleport_cfg(enabled=True, key="q"))
+    if not nav.teleport_available:
+        raise AssertionError("热重载 enabled=true 后瞬移应可用")
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    fired = nav.update(_world(200.0, 300.0, plat_id=0), _DT)
+    if fired.reason != "teleport" or fired.keys != ("right", "q"):
+        raise AssertionError(f"热重载后应按新按键发瞬移: {fired}")
+    return "热重载瞬移开关/按键立即生效（right+q）"
+
+
 _TESTS = (
     ("actions", actions_contract),
+    ("teleport_action", teleport_action_contract),
+    ("teleport_reload", teleport_config_reload),
+    ("teleport_step", teleport_step_success),
+    ("teleport_failed", teleport_confirm_timeout),
+    ("teleport_unavailable", teleport_unavailable_replans),
+    ("teleport_reset", teleport_reset_clears_transient),
+    ("walk_teleport", walk_teleport_accel),
     ("static_align", static_edge_alignment),
     ("static_brake", static_edge_brakes_first),
     ("static_eff_x", static_align_uses_eff_x),

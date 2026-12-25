@@ -126,6 +126,111 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     return params
 
 
+# 可选的法师瞬移配置：physics_profile.json 的 teleport 段；缺省=关闭。
+_TELEPORT_KEYS = (
+    "enabled",
+    "key",
+    "horizontal_dist_px",
+    "vertical_enabled",
+    "vertical_up_dist_px",
+    "vertical_down_dist_px",
+    "min_mp_pct",
+    "cooldown_sec",
+    "press_sec",
+    "confirm_sec",
+    "min_confirm_dist_px",
+    "edge_penalty_px",
+    "walk_accel_enabled",
+    "walk_min_dist_px",
+    "walk_edge_margin_px",
+)
+
+
+def disabled_teleport_params() -> dict:
+    return {
+        "enabled": False,
+        "key": "",
+        "horizontal_dist_px": 0.0,
+        "vertical_enabled": False,
+        "vertical_up_dist_px": 0.0,
+        "vertical_down_dist_px": 0.0,
+        "stand_max_vy_px": 0.0,
+        "min_mp_pct": 0.0,
+        "cooldown_sec": 0.0,
+        "press_sec": 0.0,
+        "confirm_sec": 0.0,
+        "min_confirm_dist_px": 0.0,
+        "edge_penalty_px": 0.0,
+        "walk_accel_enabled": False,
+        "walk_min_dist_px": 0.0,
+        "walk_edge_margin_px": 0.0,
+    }
+
+
+def load_teleport_params(
+    path: Path | str | None = None, *, section: dict | None = None
+) -> dict:
+    """读取可选 ``teleport`` 段；缺失返回 disabled（老配置/夹具行为不变）。"""
+    if section is None:
+        target = Path(path) if path is not None else DEFAULT_PROFILE_PATH
+        profile = json.loads(target.read_text(encoding="utf-8"))
+        raw = profile.get("teleport")
+    else:
+        raw = section
+    if raw is None:
+        return disabled_teleport_params()
+    if not isinstance(raw, dict):
+        raise ValueError("physics_profile.teleport 必须是对象")
+    missing = [key for key in _TELEPORT_KEYS if key not in raw]
+    if missing:
+        raise ValueError(f"teleport 缺少字段: {missing}")
+    params = {
+        "enabled": bool(raw["enabled"]),
+        "key": str(raw["key"]).strip().lower(),
+        "horizontal_dist_px": float(raw["horizontal_dist_px"]),
+        "vertical_enabled": bool(raw["vertical_enabled"]),
+        "vertical_up_dist_px": float(raw["vertical_up_dist_px"]),
+        "vertical_down_dist_px": float(raw["vertical_down_dist_px"]),
+        # 站稳判定阈值：旧配置缺该可选字段时沿用文档默认 40px/s。
+        "stand_max_vy_px": float(raw.get("stand_max_vy_px", 40.0)),
+        "min_mp_pct": float(raw["min_mp_pct"]),
+        "cooldown_sec": float(raw["cooldown_sec"]),
+        "press_sec": float(raw["press_sec"]),
+        "confirm_sec": float(raw["confirm_sec"]),
+        "min_confirm_dist_px": float(raw["min_confirm_dist_px"]),
+        "edge_penalty_px": float(raw["edge_penalty_px"]),
+        "walk_accel_enabled": bool(raw["walk_accel_enabled"]),
+        "walk_min_dist_px": float(raw["walk_min_dist_px"]),
+        "walk_edge_margin_px": float(raw["walk_edge_margin_px"]),
+    }
+    if params["enabled"] and not params["key"]:
+        raise ValueError("teleport.enabled=true 时 key 不能为空")
+    for key in (
+        "horizontal_dist_px",
+        "vertical_up_dist_px",
+        "vertical_down_dist_px",
+        "stand_max_vy_px",
+        "min_mp_pct",
+        "cooldown_sec",
+        "press_sec",
+        "confirm_sec",
+        "min_confirm_dist_px",
+        "edge_penalty_px",
+        "walk_min_dist_px",
+        "walk_edge_margin_px",
+    ):
+        if params[key] < 0:
+            raise ValueError(f"teleport.{key} 不得为负")
+    if params["enabled"] and params["walk_accel_enabled"] and (
+        params["walk_min_dist_px"]
+        <= params["horizontal_dist_px"] + params["walk_edge_margin_px"]
+    ):
+        raise ValueError(
+            "teleport.walk_min_dist_px 必须大于 horizontal_dist_px + walk_edge_margin_px"
+        )
+    return params
+
+
 @dataclass(frozen=True)
 class NavResult:
     """一帧输出，供引擎 / HUD / 回放消费。"""
@@ -188,6 +293,13 @@ class _StepCtx:
     # ROPE_CHAIN 子状态机：当前第几根绳 + 阶段（entry_jump/entry_air/climb/side_jump/side_air/exit_jump/exit_air）
     chain_stage: int = 0
     chain_phase: str = "entry_jump"
+    # 瞬移确认瞬态：起始坐标、按键时长截止与位移确认窗截止（TELEPORT 步骤 / WALK 加速共用）。
+    tp_x0: float | None = None
+    tp_y0: float | None = None
+    tp_until: float = 0.0
+    tp_confirm_until: float = 0.0
+    walk_tp_active: bool = False
+    walk_tp_dir: int = 0
 
 
 class Navigator:
@@ -199,12 +311,19 @@ class Navigator:
         params: dict | None = None,
         profile_path: Path | str | None = None,
         submit=None,
+        *,
+        teleport: dict | None = None,
+        valid_keys: frozenset[str] | None = None,
     ) -> None:
         self._params = dict(params) if params is not None else load_navigator_params(profile_path)
         missing = [key for key in _REQUIRED_KEYS if key not in self._params]
         if missing:
             raise ValueError(f"navigator 缺少字段: {missing}")
-        self._p = {key: float(value) for key, value in self._params.items()}
+        self._p = {
+            key: float(value)
+            for key, value in self._params.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        }
         self._p.setdefault("climb_disembark_sec", 0.3)
         self._p.setdefault("edge_settle_sec", 0.0)
         self._p.setdefault("landing_wait_sec", 1.5)
@@ -213,7 +332,21 @@ class Navigator:
         self._p.setdefault("inertia_jump_lead_px", 10.0)
         self._p.setdefault("edge_jump_lead_px", 14.0)
         self._p.setdefault("runup_guard_px", 8.0)
-        self._actions = actions if actions is not None else CharacterActions(self._p["key_ttl_sec"])
+        if teleport is None and isinstance(params, dict) and isinstance(params.get("teleport"), dict):
+            teleport = params["teleport"]
+        self._teleport = (
+            load_teleport_params(section=teleport)
+            if teleport is not None
+            else load_teleport_params(profile_path)
+        )
+        self._teleport_enabled = bool(self._teleport["enabled"])
+        self._teleport_available = self._teleport_enabled
+        self._teleport_cooldown_until = 0.0
+        self._actions = (
+            actions
+            if actions is not None
+            else CharacterActions(self._p["key_ttl_sec"], valid_keys=valid_keys)
+        )
         self._submit = submit
         self._now = 0.0
         self._plan: RoutePlan | None = None
@@ -227,6 +360,21 @@ class Navigator:
     def set_platform_bounds(self, provider) -> None:
         """注入平台边界查询；None 表示不启用贴边落点判断。"""
         self._platform_bounds = provider
+
+    def set_teleport_available(self, available: bool) -> None:
+        """运行时瞬移可用开关（总开关/蓝量由组合根判定后注入）。"""
+        self._teleport_available = bool(available) and self._teleport_enabled
+
+    def set_teleport_config(self, section: dict) -> None:
+        """UI 热重载瞬移开关/按键：更新配置与可用基态，清冷却让新设置立即生效。"""
+        self._teleport = load_teleport_params(section=section)
+        self._teleport_enabled = bool(self._teleport["enabled"])
+        self._teleport_available = self._teleport_enabled
+        self._teleport_cooldown_until = 0.0
+
+    @property
+    def teleport_available(self) -> bool:
+        return self._teleport_available and self._teleport_enabled
 
     # ---- 对外状态 -------------------------------------------------------
 
@@ -244,6 +392,11 @@ class Navigator:
 
     def current_step(self) -> RouteStep | None:
         return None if self._ctx is None else self._ctx.step
+
+    def launch_in_progress(self) -> bool:
+        """当前步骤是否已发出起跳/抓绳/攀爬动作（按键已下发、感知可能尚未反映离台）。"""
+        ctx = self._ctx
+        return ctx is not None and bool(ctx.jumped or ctx.grabbed)
 
     def result(self) -> NavResult:
         return self._last
@@ -267,6 +420,7 @@ class Navigator:
         self._last = NavResult(IDLE, (), 0, 0)
         self._now = 0.0
         self._jump_block_until = 0.0
+        self._teleport_cooldown_until = 0.0
 
     def block_jumps_until(self, deadline: float) -> None:
         """Combat 出招后调用：deadline 之前禁止起跳/抓绳（攻击后摇会吞掉起跳键）。"""
@@ -290,6 +444,8 @@ class Navigator:
         self._ctx = None
         self._last = NavResult(IDLE, (), 0, 0)
         self._now = max(self._now, float(now))
+        # 清瞬移确认窗/起始坐标（随 ctx 丢弃）与瞬移冷却，交还后重新对齐。
+        self._teleport_cooldown_until = 0.0
 
     def _make_ctx(self, plan: RoutePlan, index: int) -> _StepCtx:
         ctx = _StepCtx(step=plan.steps[index], index=index, total=len(plan.steps))
@@ -308,6 +464,10 @@ class Navigator:
             return self._last
 
         ctx.elapsed += dt
+
+        # 瞬移步骤可用性门禁：总开关关闭或 MP 不足（runtime 注入）立即 REPLAN 回退普通边。
+        if ctx.step.action == "TELEPORT" and not self._teleport_usable():
+            return self._replan(ctx, "teleport_unavailable")
 
         # 0) 站错平台保护：ALIGN / 刚起步（尚未离台）时若观测到的平台已经不是这一步的源平台，
         #    说明被打飞/击退落在别层，继续按旧步骤走会直接横穿当前平台掉下去（P13 被击退到
@@ -392,14 +552,21 @@ class Navigator:
 
     def _tick_align(self, world: WorldState, ctx: _StepCtx) -> NavResult:
         step = ctx.step
-        # 攻击后摇中不起跳/不抓绳：原地等后摇结束（走路/对齐动作不受影响）。
+        # 攻击后摇中不起跳/不抓绳/不瞬移：原地等后摇结束（走路/对齐动作不受影响）。
         if (
             ctx.phase != EXEC
-            and step.action in ("JUMP", "ROPE_GRAB", "ROPE_CHAIN")
+            and step.action in ("JUMP", "ROPE_GRAB", "ROPE_CHAIN", "TELEPORT")
             and not ctx.jumped
             and self._now < self._jump_block_until
         ):
-            return self._emit(ctx, ALIGN, self._actions.release(), "jump_recover_wait")
+            reason = "teleport_recover_wait" if step.action == "TELEPORT" else "jump_recover_wait"
+            return self._emit(ctx, ALIGN, self._actions.release(), reason)
+        if (
+            step.action == "TELEPORT"
+            and not ctx.jumped
+            and self._now < self._teleport_cooldown_until
+        ):
+            return self._emit(ctx, ALIGN, self._actions.release(), "teleport_cooldown_wait")
         # WALK 是「沿平台走到目标 x」，没有起跳点，不该先对齐再走。
         # 之前它会把 ALIGN 目标设成 edge 的 src_x（也就是身后），于是角色在起跳点
         # 附近左右点按、来回震荡，实测 4.6s 只挪了 30px。
@@ -529,7 +696,7 @@ class Navigator:
 
         CLIMB/CLIMB_DOWN 必须对绳轴、DOWN_JUMP 在 ALIGN 里单独处理，都不走这里。
         """
-        if step.action not in ("JUMP", "ROPE_GRAB", "ROPE_CHAIN") or step.takeoff_range is None:
+        if step.action not in ("JUMP", "ROPE_GRAB", "ROPE_CHAIN", "TELEPORT") or step.takeoff_range is None:
             return None
         low, high = step.takeoff_range
         width = high - low
@@ -731,6 +898,9 @@ class Navigator:
         if action == "ROPE_CHAIN":
             return self._tick_rope_chain(world, ctx)
 
+        if action == "TELEPORT":
+            return self._tick_teleport(world, ctx)
+
         if action in ("CLIMB", "CLIMB_DOWN"):
             # 到顶/到底必须真正站上目标平台；还挂在绳上时继续按上/下，
             # 不能只凭 y 接近台面就松手（实测会挂在绳顶不动、反复重规划）。
@@ -788,8 +958,12 @@ class Navigator:
 
         if action == "WALK":
             if abs(world.wx - step.dst_x) <= arrive:
+                self._clear_walk_teleport(ctx)
                 self._enter(ctx, SETTLE)
                 return self._tick_settle(world, ctx)
+            tp = self._tick_walk_teleport(world, ctx, step)
+            if tp is not None:
+                return tp
             # 用当前位置相对目标的真实方向走：前一步落点可能与计划 dst_x 有偏差
             # （例如宽 takeoff_range 的下跳/惯性跳），沿用计划方向会背向目标走。
             step_dir = _sign(step.dst_x - world.wx) or direction
@@ -873,6 +1047,165 @@ class Navigator:
         ):
             return True
         return float(world.vy) <= -self._p["align_vx_stop_px"]
+
+    # ---- 瞬移（跨平台 TELEPORT 步骤 / WALK 长距离加速） -------------------
+
+    def _teleport_usable(self) -> bool:
+        return bool(self._teleport_enabled and self._teleport_available)
+
+    def _teleport_ready(self) -> bool:
+        return self._teleport_usable() and self._now >= self._teleport_cooldown_until
+
+    @staticmethod
+    def _clear_walk_teleport(ctx: _StepCtx) -> None:
+        ctx.walk_tp_active = False
+        ctx.walk_tp_dir = 0
+        ctx.tp_x0 = None
+        ctx.tp_y0 = None
+        ctx.tp_until = 0.0
+        ctx.tp_confirm_until = 0.0
+
+    def _teleport_axes(self, step: RouteStep) -> tuple[int, int]:
+        """解析瞬移方向：(水平 direction ±1, 垂直 vertical -1 上 / +1 下)。"""
+        dx = float(step.dst_x) - float(step.src_x)
+        if abs(dx) > 1e-6:
+            return _sign(dx), 0
+        dy = float(step.dst_y) - float(step.src_y)
+        if dy > 1e-6:
+            return 0, 1
+        if dy < -1e-6:
+            return 0, -1
+        return 0, 0
+
+    def _tick_teleport(self, world: WorldState, ctx: _StepCtx) -> NavResult:
+        """跨平台 TELEPORT 边：按压方向+瞬移键 ``press_sec``，随后进 CRESTING 等位移确认。"""
+        step = ctx.step
+        direction, vertical = self._teleport_axes(step)
+        key = str(self._teleport["key"])
+        if not ctx.jumped:
+            if not self._teleport_usable():
+                return self._replan(ctx, "teleport_unavailable")
+            if self._now < self._jump_block_until:
+                return self._emit(ctx, EXEC, self._actions.release(), "teleport_recover_wait")
+            if self._now < self._teleport_cooldown_until:
+                return self._emit(ctx, EXEC, self._actions.release(), "teleport_cooldown_wait")
+            ctx.jumped = True
+            ctx.tp_x0 = float(world.wx)
+            ctx.tp_y0 = float(world.wy)
+            press = float(self._teleport["press_sec"])
+            confirm = float(self._teleport["confirm_sec"])
+            ctx.tp_until = self._now + press
+            ctx.tp_confirm_until = self._now + press + confirm
+            self._teleport_cooldown_until = self._now + float(self._teleport["cooldown_sec"])
+            return self._emit(
+                ctx,
+                EXEC,
+                self._actions.teleport(key, direction=direction, vertical=vertical),
+                "teleport",
+            )
+        if self._now < ctx.tp_until:
+            return self._emit(
+                ctx,
+                EXEC,
+                self._actions.teleport(key, direction=direction, vertical=vertical),
+                "teleport_hold",
+            )
+        self._enter(ctx, CRESTING)
+        return self._tick_cresting(world, ctx)
+
+    def _tick_teleport_cresting(self, world: WorldState, ctx: _StepCtx) -> NavResult:
+        """CRESTING：按 min_confirm_dist_px 判位移确认；落到 dst 进 SETTLE，超时/落错平台重规划。"""
+        step = ctx.step
+        min_dist = float(self._teleport["min_confirm_dist_px"])
+        x0 = float(ctx.tp_x0) if ctx.tp_x0 is not None else float(step.src_x)
+        y0 = float(ctx.tp_y0) if ctx.tp_y0 is not None else float(step.src_y)
+        moved = (
+            abs(float(world.wx) - x0) >= min_dist
+            or abs(float(world.wy) - y0) >= min_dist
+        )
+        if moved and world.plat_id == step.dst_plat_id:
+            self._enter(ctx, SETTLE)
+            return self._tick_settle(world, ctx)
+        if moved and world.plat_id is not None and world.plat_id != step.dst_plat_id:
+            return self._replan(ctx, "teleport_missed")
+        if not moved and self._now >= ctx.tp_confirm_until:
+            # 确认窗超时仍未位移：被击退/后摇吞键/蓝空/卡墙，交回上层重规划回退普通边。
+            return self._replan(ctx, "teleport_failed")
+        return self._emit(ctx, CRESTING, self._actions.release(), "teleport_confirm_wait")
+
+    def _tick_walk_teleport(
+        self, world: WorldState, ctx: _StepCtx, step: RouteStep
+    ) -> NavResult | None:
+        """同平台 WALK 长距离瞬移加速；返回 None 表示本帧继续普通行走。"""
+        tp = self._teleport
+        if ctx.walk_tp_active:
+            x0 = float(ctx.tp_x0) if ctx.tp_x0 is not None else float(world.wx)
+            y0 = float(ctx.tp_y0) if ctx.tp_y0 is not None else float(world.wy)
+            direction = ctx.walk_tp_dir or _sign(float(step.dst_x) - float(world.wx))
+            key = str(tp["key"])
+            if self._now < ctx.tp_until:
+                return self._emit(
+                    ctx, EXEC, self._actions.teleport(key, direction=direction), "teleport_hold"
+                )
+            moved = (
+                abs(float(world.wx) - x0) >= float(tp["min_confirm_dist_px"])
+                or abs(float(world.wy) - y0) >= float(tp["min_confirm_dist_px"])
+            )
+            if moved:
+                self._clear_walk_teleport(ctx)
+                step_dir = _sign(float(step.dst_x) - float(world.wx)) or direction
+                return self._emit(ctx, EXEC, self._actions.walk(step_dir), "walk")
+            if self._now >= ctx.tp_confirm_until:
+                # 瞬移未生效：立刻退回普通 WALK 并进入短暂冷却，避免连按。
+                self._clear_walk_teleport(ctx)
+                self._teleport_cooldown_until = max(
+                    self._teleport_cooldown_until,
+                    self._now + float(tp["cooldown_sec"]),
+                )
+                step_dir = _sign(float(step.dst_x) - float(world.wx)) or direction
+                return self._emit(ctx, EXEC, self._actions.walk(step_dir), "walk")
+            return self._emit(ctx, EXEC, self._actions.release(), "teleport_confirm_wait")
+        if not tp["walk_accel_enabled"] or not self._teleport_ready():
+            return None
+        if self._now < self._jump_block_until:
+            return None
+        if world.plat_id is None or world.rope_id is not None:
+            return None
+        if abs(float(world.vy)) > float(tp["stand_max_vy_px"]):
+            return None
+        remaining = float(step.dst_x) - float(world.wx)
+        if abs(remaining) < float(tp["walk_min_dist_px"]):
+            return None
+        direction = _sign(remaining)
+        if direction == 0:
+            return None
+        bounds = (
+            self._platform_bounds(world.plat_id)
+            if self._platform_bounds is not None
+            else None
+        )
+        if bounds is None:
+            return None
+        try:
+            lo, hi = float(bounds[0]), float(bounds[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        end_x = float(world.wx) + direction * float(tp["horizontal_dist_px"])
+        margin = float(tp["walk_edge_margin_px"])
+        if end_x < lo + margin or end_x > hi - margin:
+            return None
+        ctx.walk_tp_active = True
+        ctx.walk_tp_dir = direction
+        ctx.tp_x0 = float(world.wx)
+        ctx.tp_y0 = float(world.wy)
+        press = float(tp["press_sec"])
+        confirm = float(tp["confirm_sec"])
+        ctx.tp_until = self._now + press
+        ctx.tp_confirm_until = self._now + press + confirm
+        self._teleport_cooldown_until = self._now + float(tp["cooldown_sec"])
+        return self._emit(
+            ctx, EXEC, self._actions.teleport(str(tp["key"]), direction=direction), "teleport"
+        )
 
     def _tick_down_jump(self, world: WorldState, ctx: _StepCtx) -> NavResult:
         """``↓ + 跳`` 下跳：先单独按住 ↓，再叠跳；离台后立刻松 ↓。"""
@@ -1224,6 +1557,8 @@ class Navigator:
 
     def _tick_cresting(self, world: WorldState, ctx: _StepCtx) -> NavResult:
         step = ctx.step
+        if step.action == "TELEPORT":
+            return self._tick_teleport_cresting(world, ctx)
         # 跳抓后进入 CRESTING 继续扫抓：这里也要认绳，否则会一直按上挂在绳上不爬。
         if step.action == "ROPE_GRAB" and world.rope_id is not None and world.rope_id == step.rope_id:
             ctx.grabbed = True

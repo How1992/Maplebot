@@ -43,7 +43,8 @@
       "CLIMB",
       "CLIMB_DOWN",
       "ROPE_GRAB",
-      "ROPE_CHAIN"
+      "ROPE_CHAIN",
+      "TELEPORT"
     ]
   }
 }

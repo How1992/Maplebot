@@ -517,6 +517,27 @@ def release_keeps_cooldown() -> str:
     return "交还 Patrol 后技能冷却仍生效，冷却内不重复出招"
 
 
+def release_keeps_cast_lock() -> str:
+    """交还 Patrol 不得清前摇锁与最近出招时刻（单帧抖动后仍按硬直窗处理）。"""
+    brain = _brain()
+    target = _monster(100.0)
+    first = brain.update(_world([target]), 1.0)
+    if not first.is_combat or first.combat is None or first.combat.skill != "normal":
+        raise AssertionError(f"首帧应放 normal: {first}")
+    # 硬直窗内（1.05 < 1.3）被 nav_busy 抖动交还 Patrol
+    preempted = brain.update(_world([target]), 1.05, nav_busy=True)
+    if preempted.owner != "Patrol" or preempted.handover_from != "Combat":
+        raise AssertionError(f"nav_busy 应让位 Patrol: {preempted}")
+    if not brain.combat.is_cast_locked(1.05):
+        raise AssertionError("交还 Patrol 不得清前摇锁")
+    back = brain.update(_world([target]), 1.1)
+    if back.owner != "Combat" or back.reason != "combat:cast_lock":
+        raise AssertionError(f"硬直窗内回到 Combat 应仍处硬直锁: {back}")
+    if back.combat is None or back.combat.request is not None:
+        raise AssertionError(f"硬直窗内不得提交按键: {back}")
+    return "交还 Patrol 保留前摇锁，硬直窗内回到 Combat 仍锁键"
+
+
 def release_keeps_chase_abort() -> str:
     """追怪预算耗尽后的中止冷却不因交还 Patrol 被清空（否则下一帧又贴墙抽搐）。"""
     brain = _brain()
@@ -591,7 +612,43 @@ def aoe_stand_turn_facing() -> str:
         raise AssertionError(f"转身朝左应能覆盖 3 只: {stand}")
     if abs(stand.x - 600.0) > 1e-6:
         raise AssertionError(f"最优站位应是原地转身（x=600），实际 {stand.x}")
-    return f"原地转身覆盖 {stand.count} 只（x={stand.x:.0f}）"
+    if stand.facing != "left":
+        raise AssertionError(f"最优站位应携带朝向 left: {stand}")
+    return f"原地转身覆盖 {stand.count} 只（x={stand.x:.0f}, facing={stand.facing}）"
+
+
+def aoe_turn_to_best_facing() -> str:
+    """非对称 AoE 框：到站后最优朝向与当前朝向不一致时先转身再出招。"""
+    profile = _profile()
+    profile["combat"]["skills"] = [
+        {
+            "name": "aoe",
+            "key": "x",
+            "mode": "aoe_only",
+            "reach_x_px": 200.0,
+            "behind_x_px": 40.0,
+            "reach_y_up_px": 120.0,
+            "reach_y_down_px": 90.0,
+            "cast_lock_ms": 300.0,
+            "cooldown_ms": 0.0,
+            "priority": 10,
+            "aoe_min_targets": 2,
+        }
+    ]
+    combat = _combat(profile=profile)
+    targets = [_monster(-150.0, track_id=1), _monster(20.0, track_id=2)]
+    turn = combat.update(_world(targets), 1.0)
+    if not turn.active or turn.reason != "aoe_turn_left":
+        raise AssertionError(f"到站后应转身朝左覆盖 2 只: {turn}")
+    if turn.request is None or tuple(turn.request.keys) != ("left",):
+        raise AssertionError(f"转身键应为 left: {turn.request}")
+    turned = [dict(item, facing="left", side="front") for item in targets]
+    cast = combat.update(_world(turned), 1.1)
+    if not cast.active or cast.reason != "cast:aoe" or cast.request is None:
+        raise AssertionError(f"朝向对齐后应直接放 AoE（不再朝最近目标反向转身）: {cast}")
+    if tuple(cast.request.keys) != ("x",):
+        raise AssertionError(f"AoE 键位错误: {cast.request}")
+    return "到站转身 left；对齐后直接 cast:aoe"
 
 
 def aoe_reposition_when_threshold_unmet() -> str:
@@ -826,10 +883,12 @@ _OFFLINE_TESTS = (
     ("combat_reset", combat_reset_clears_state),
     ("cast_locked_expire", cast_locked_expires),
     ("release_cooldown", release_keeps_cooldown),
+    ("release_cast_lock", release_keeps_cast_lock),
     ("release_abort", release_keeps_chase_abort),
     ("chase_aligned", chase_aligned_holds_still),
     ("aoe_bounds", aoe_stand_bounds),
     ("aoe_turn", aoe_stand_turn_facing),
+    ("aoe_turn_at_stand", aoe_turn_to_best_facing),
     ("aoe_pending", aoe_reposition_when_threshold_unmet),
     ("aoe_bounds_guard", aoe_reposition_bounds_guard),
     ("config", config_loads),

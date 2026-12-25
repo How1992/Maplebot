@@ -3,71 +3,159 @@
 分层约定：
 - 调色板负责 Fusion 绘制的基础控件（SpinBox 箭头、下拉箭头、菜单等）；
 - QSS 负责卡片 / Tab / 表格 / 按钮 / 输入框 / 滚动条等外观细节；
-- ``COLORS`` + ``color()`` 是唯一配色入口，其余 UI 文件不再硬编码色值；
+- 颜色令牌与 ``color()`` 是唯一配色入口，其余 UI 文件不再硬编码色值；
 - 应用级只应用一次，HUD、配置面板、回放窗口共用同一套配色。
 
-卡片约定（QSS 无法给容器加内边距，由构建代码负责）：
-- ``QFrame#card``：卡片底色 + 1px 边框 + 10px 圆角；
-- ``QLabel#cardTitle``：区块标题（左侧 3px 强调竖条）；
-- ``QLabel#cardHint``：11px 弱化说明；
-- ``QWidget#row``：透明行容器（避免子控件继承全局底色盖住卡片）。
+视觉层级（由深到浅）：``bg`` → ``surface`` → ``card`` → ``elevated``；
+卡片靠微弱底色层级 + 低对比 1px 细线区分，不再满屏亮框。
 """
 
 from __future__ import annotations
 
 from PySide6 import QtGui, QtWidgets
 
-# ---- 颜色令牌 ---------------------------------------------------------------
-BG = "#0e1116"
-SURFACE = "#0b1016"
-SURFACE_ALT = "#101821"
-SURFACE_RAISED = "#18212c"
-CARD = "#121922"
-CARD_BORDER = "#212c39"
-BORDER = "#26303c"
-BORDER_STRONG = "#2d3a49"
+# ---- 颜色令牌：背景分层 -----------------------------------------------------
+BG = "#0d1116"
+SURFACE = "#111821"
+SURFACE_ALT = "#0f151d"
+SURFACE_RAISED = "#1a2432"
+CARD = "#141c26"
+ELEVATED = "#1c2735"
+CANVAS_BG = "#11151a"
+
+# ---- 颜色令牌：边框 ---------------------------------------------------------
+CARD_BORDER = "#202b38"
+BORDER_SUBTLE = "#1c2632"
+BORDER = "#242f3d"
+BORDER_STRONG = "#2e3c4d"
+
+# ---- 颜色令牌：文字三级 -----------------------------------------------------
+TEXT_STRONG = "#eff4fa"
 TEXT = "#d8e0ea"
-TEXT_STRONG = "#eef4fa"
 MUTED = "#8fa0b3"
+DISABLED = "#5c6a7a"
+
+# ---- 颜色令牌：状态色 -------------------------------------------------------
 ACCENT = "#4d9fff"
 SUCCESS = "#3fbf7f"
 WARNING = "#ffb347"
 DANGER = "#ff6b6b"
-DISABLED = "#5c6a7a"
-THEME_VERSION = "maplebot-dark-v2"
+BORDER_FOCUS = ACCENT
+WHITE = "#ffffff"
+
+# 半透明底色（徽章 / Tag / 横幅）：QSS 与 setStyleSheet 都直接可用。
+ACCENT_SOFT = "rgba(77, 159, 255, 0.16)"
+SUCCESS_SOFT = "rgba(63, 191, 127, 0.16)"
+WARNING_SOFT = "rgba(255, 179, 71, 0.16)"
+DANGER_SOFT = "rgba(255, 107, 107, 0.15)"
+MUTED_SOFT = "rgba(143, 160, 179, 0.14)"
+
+THEME_VERSION = "maplebot-dark-v3"
+
+# ---- 字体栈 -----------------------------------------------------------------
+FONT_FAMILY_UI = '"Microsoft YaHei UI", "Segoe UI"'
+FONT_FAMILY_MONO = '"JetBrains Mono", "Cascadia Mono", "Consolas"'
 
 # ---- 尺寸令牌 ---------------------------------------------------------------
 SPACE_XS = 4
 SPACE_SM = 8
 SPACE_MD = 12
-SPACE_LG = 16
+SPACE_LG = 14
+SPACE_XL = 18
 RADIUS_SM = 6
 RADIUS_MD = 8
 RADIUS_LG = 10
 FONT_SMALL = 11
 FONT_BASE = 12
 FONT_TITLE = 13
-CONTROL_HEIGHT = 28
-TABLE_ROW_HEIGHT = 28
-TABLE_HEADER_HEIGHT = 30
+CONTROL_HEIGHT = 30
+TABLE_ROW_HEIGHT = 30
+TABLE_HEADER_HEIGHT = 32
+HEADER_HEIGHT = 50
+
+# ---- 画布 / 业务语义色（集中收口，值保持与既有预览配色一致） ----------------
+PLATFORM = "#4f7ea8"
+PLATFORM_CURRENT = "#ffb347"
+DECOR = "#5a6572"
+ROPE = "#3fbf7f"
+ROPE_CURRENT = "#7cfc9a"
+PLAYER = "#ffd23f"
+VELOCITY = "#ff7043"
+EFF_X = "#b06bff"
+
+EDGE_COLORS = {
+    "WALK": "#9aa7b4",
+    "JUMP": "#ff9f43",
+    "DROP": "#4da3ff",
+    "DOWN_JUMP": "#ff5c8a",
+    "CLIMB": "#3fbf7f",
+    "CLIMB_DOWN": "#2f8f6b",
+    "ROPE_GRAB": "#c56bff",
+    "ROPE_CHAIN": "#ff7ad9",
+    "TELEPORT": "#c084fc",
+}
+MONSTER_USABLE = "#3fbf7f"
+MONSTER_BRIDGED = "#8a97a6"
+MONSTER_BLOCKED = "#c05a5a"
+YOLO_PLAYER = "#ffd23f"
+CV_PLAYER = "#4dd0e1"
+CV_FEET = "#ff4d4f"
+CV_FEATURE = "#ff70ff"
+CV_NAMETAG = "#ff9f43"
+CV_ESTIMATE = "#ffb428"
+MINIMAP_BOX = "#3cf028"
+MINIMAP_DOT = "#ffff00"
+ATTACK_RANGE = "#6ea8ff"
+
+# 掌权层配色：Safety 红 / Event 黄 / Combat 橙 / Patrol 绿 / Override 青。
+OWNER_COLORS = {
+    "Safety": "#ff4d4f",
+    "Event": "#ffd23f",
+    "Combat": "#ff9f43",
+    "Patrol": "#3fbf7f",
+    "Override": "#4dd0e1",
+    "Emergency": "#ff4d4f",
+    "Idle": "#4da3ff",
+}
+
+# 连接状态配色：在线/已连接=绿、监听中=橙、未启用=灰、失败=红。
+LINK_LEVEL_COLORS = {
+    "ok": SUCCESS,
+    "warn": "#ffb347",
+    "off": "#8a97a6",
+    "error": DANGER,
+}
 
 COLORS = {
+    # 背景分层
     "bg": BG,
     "surface": SURFACE,
     "surface_alt": SURFACE_ALT,
     "surface_raised": SURFACE_RAISED,
+    "elevated": ELEVATED,
     "card": CARD,
+    "canvas_bg": CANVAS_BG,
+    # 边框
     "card_border": CARD_BORDER,
+    "border_subtle": BORDER_SUBTLE,
     "border": BORDER,
     "border_strong": BORDER_STRONG,
+    "border_focus": BORDER_FOCUS,
+    # 文字
     "text": TEXT,
     "text_strong": TEXT_STRONG,
     "muted": MUTED,
-    "accent": ACCENT,
-    "success": SUCCESS,
-    "warning": WARNING,
-    "danger": DANGER,
     "disabled": DISABLED,
+    # 状态
+    "accent": ACCENT,
+    "accent_soft": ACCENT_SOFT,
+    "success": SUCCESS,
+    "success_soft": SUCCESS_SOFT,
+    "warning": WARNING,
+    "warning_soft": WARNING_SOFT,
+    "danger": DANGER,
+    "danger_soft": DANGER_SOFT,
+    "muted_soft": MUTED_SOFT,
 }
 
 
@@ -76,11 +164,23 @@ def color(name: str, default: str = TEXT) -> str:
     return COLORS.get(str(name), default)
 
 
+def soft_rgba(hex_color: str, alpha: float) -> str:
+    """把 #rrggbb 颜色转成半透明 ``rgba(r,g,b,a)``，用于徽章/Tag 底色。"""
+    value = str(hex_color or "").lstrip("#")
+    if len(value) != 6:
+        value = TEXT.lstrip("#")
+    try:
+        r, g, b = (int(value[index : index + 2], 16) for index in (0, 2, 4))
+    except ValueError:
+        r, g, b = 216, 224, 234
+    return f"rgba({r}, {g}, {b}, {max(0.0, min(1.0, float(alpha))):.2f})"
+
+
 QSS = f"""
 QWidget {{
     background-color: {BG};
     color: {TEXT};
-    font-family: "Microsoft YaHei UI";
+    font-family: {FONT_FAMILY_UI};
     font-size: 12px;
 }}
 QMainWindow, QDialog {{
@@ -90,40 +190,174 @@ QLabel {{
     background: transparent;
     color: {TEXT};
 }}
+QLabel#mono, QLabel#bottomLabel, QTextEdit#logView {{
+    font-family: {FONT_FAMILY_MONO};
+}}
+
+/* ---- 全局顶栏 / 底栏 ------------------------------------------------- */
+QFrame#headerBar {{
+    background: {SURFACE};
+    border: none;
+    border-bottom: 1px solid {BORDER_SUBTLE};
+}}
+QFrame#headerBar QLabel {{
+    background: transparent;
+}}
+QLabel#brand {{
+    color: {TEXT_STRONG};
+    font-weight: 700;
+    font-size: 14px;
+    padding-right: 4px;
+}}
+QLabel#pill {{
+    background: {ELEVATED};
+    color: {TEXT};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: 10px;
+    padding: 3px 9px;
+    font-size: 11px;
+}}
+QLabel#pillAccent {{
+    background: {ACCENT_SOFT};
+    color: {TEXT_STRONG};
+    border: 1px solid {ACCENT};
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-weight: 600;
+}}
+QLabel#summary {{
+    color: {MUTED};
+    font-size: 11px;
+}}
+QLabel#pauseReason {{
+    color: {MUTED};
+    font-size: 11px;
+    padding: 2px 0;
+}}
+QLabel#staleBanner {{
+    color: #ff9a9a;
+    background: {DANGER_SOFT};
+    border: 1px solid rgba(255, 107, 107, 0.38);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QWidget#banner {{
+    background: transparent;
+}}
+QFrame#bottomBar {{
+    background: {SURFACE};
+    border: none;
+    border-top: 1px solid {BORDER_SUBTLE};
+}}
+QFrame#bottomBar QLabel {{
+    background: transparent;
+}}
+QWidget#row {{
+    background: transparent;
+}}
+QWidget#fieldCell {{
+    background: transparent;
+}}
+QLabel#fieldLabel {{
+    color: {MUTED};
+    font-size: 11px;
+}}
 
 /* ---- 卡片 ---------------------------------------------------------- */
 QFrame#card {{
     background: {CARD};
-    border: 1px solid {CARD_BORDER};
+    border: 1px solid {BORDER_SUBTLE};
     border-radius: {RADIUS_LG}px;
+}}
+QFrame#subPanel {{
+    background: {SURFACE_ALT};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: {RADIUS_MD}px;
+}}
+QFrame#saveBar {{
+    background: transparent;
+    border: none;
+    border-top: 1px solid {BORDER_SUBTLE};
 }}
 QLabel#cardTitle {{
     color: {TEXT_STRONG};
     font-weight: 600;
-    border-left: 3px solid {ACCENT};
+    border-left: 2px solid {ACCENT};
     padding-left: {SPACE_SM}px;
     background: transparent;
+}}
+QToolButton#collapseHeader {{
+    background: transparent;
+    border: none;
+    color: {TEXT_STRONG};
+    font-weight: 600;
+    text-align: left;
+    padding: 0px;
+}}
+QToolButton#collapseHeader:hover {{
+    color: {ACCENT};
 }}
 QLabel#cardHint {{
     color: {MUTED};
     font-size: {FONT_SMALL}px;
     background: transparent;
 }}
-QWidget#row {{
-    background: transparent;
+QLabel#tagInstant {{
+    color: {SUCCESS};
+    background: {SUCCESS_SOFT};
+    border: 1px solid rgba(63, 191, 127, 0.35);
+    border-radius: 8px;
+    padding: 1px 7px;
+    font-size: 10px;
+}}
+QLabel#tagRestart {{
+    color: {WARNING};
+    background: {WARNING_SOFT};
+    border: 1px solid rgba(255, 179, 71, 0.35);
+    border-radius: 8px;
+    padding: 1px 7px;
+    font-size: 10px;
 }}
 QFrame#hline {{
-    background: {BORDER};
+    background: {BORDER_SUBTLE};
     border: none;
     max-height: 1px;
 }}
 
-/* ---- Tab：下划线指示，去掉拥挤的胶囊感 ----------------------------- */
+/* ---- Tab：主视图分段切换器 ------------------------------------------ */
 QTabWidget::pane {{
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_SUBTLE};
     border-radius: {RADIUS_LG}px;
-    background: #10151c;
+    background: #10161e;
     top: 0;
+}}
+QTabWidget#mainTabs::pane {{
+    border: none;
+    border-radius: 0px;
+    background: transparent;
+}}
+QTabWidget#mainTabs QTabBar {{
+    background: transparent;
+}}
+QTabWidget#mainTabs QTabBar::tab {{
+    background: {CARD};
+    color: {MUTED};
+    padding: 6px 16px;
+    margin: 2px 6px 6px 0px;
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: {RADIUS_MD}px;
+}}
+QTabWidget#mainTabs QTabBar::tab:hover {{
+    color: {TEXT};
+    border-color: {BORDER_STRONG};
+}}
+QTabWidget#mainTabs QTabBar::tab:selected {{
+    background: {ACCENT_SOFT};
+    color: {TEXT_STRONG};
+    border: 1px solid {ACCENT};
+    font-weight: 600;
 }}
 QTabBar::tab {{
     background: transparent;
@@ -141,73 +375,99 @@ QTabBar::tab:selected {{
     border-bottom: 2px solid {ACCENT};
     font-weight: 600;
 }}
+QTabWidget#panelTabs::pane, QTabWidget#subTabs::pane {{
+    border: none;
+    background: transparent;
+}}
 QTabWidget#panelTabs QTabBar::tab {{
-    padding: 7px 6px;
+    padding: 8px 4px;
     font-size: 12px;
+    margin-right: 0px;
+}}
+QTabWidget#subTabs QTabBar::tab {{
+    padding: 6px 10px;
+    font-size: 11px;
 }}
 
-/* ---- 按钮 ---------------------------------------------------------- */
+/* ---- 按钮：Primary / Secondary / Ghost / Danger --------------------- */
 QPushButton {{
-    background: #1a232e;
+    background: {ELEVATED};
     color: {TEXT};
-    border: 1px solid {BORDER_STRONG};
+    border: 1px solid {BORDER};
     border-radius: 7px;
-    padding: 6px 14px;
-    min-height: 20px;
+    padding: 0px 12px;
+    min-height: 30px;
 }}
 QPushButton:hover {{
-    background: #223040;
-    border-color: #3d5470;
+    background: #223044;
+    border-color: {BORDER_STRONG};
 }}
 QPushButton:pressed {{
-    background: #141d27;
+    background: #16202c;
 }}
 QPushButton:disabled {{
     color: {DISABLED};
-    background: #131920;
-    border-color: #222b35;
-}}
-QPushButton#danger {{
-    background: #8f2f2f;
-    border-color: #b44646;
-    color: #ffffff;
-    font-weight: 600;
-}}
-QPushButton#danger:hover {{
-    background: #a83a3a;
+    background: #121821;
+    border-color: {BORDER_SUBTLE};
 }}
 QPushButton#primary {{
-    background: #1f6f4a;
+    background: #1f7a52;
     border-color: #2f9f6a;
     color: #eafff5;
     font-weight: 600;
 }}
 QPushButton#primary:hover {{
-    background: #25845a;
+    background: #258a5e;
+    border-color: #3fb37a;
+}}
+QPushButton#primary:pressed {{
+    background: #186342;
 }}
 QPushButton#primary:disabled {{
-    background: #131920;
-    border-color: #222b35;
+    background: #121821;
+    border-color: {BORDER_SUBTLE};
     color: {DISABLED};
+}}
+QPushButton#secondary {{
+    background: transparent;
+    border: 1px solid {BORDER_STRONG};
+    color: {TEXT};
+}}
+QPushButton#secondary:hover {{
+    background: {ELEVATED};
+    border-color: {BORDER_FOCUS};
 }}
 QPushButton#ghost {{
     background: transparent;
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_SUBTLE};
     color: {MUTED};
 }}
 QPushButton#ghost:hover {{
-    background: #161f29;
+    background: {ELEVATED};
     border-color: {BORDER_STRONG};
     color: {TEXT};
 }}
+QPushButton#danger {{
+    background: #b23a3a;
+    border-color: #c94a4a;
+    color: #ffffff;
+    font-weight: 600;
+}}
+QPushButton#danger:hover {{
+    background: #c44444;
+    border-color: #dc5a5a;
+}}
+QPushButton#danger:pressed {{
+    background: #933030;
+}}
 QPushButton#ghostDanger {{
     background: transparent;
-    border: 1px solid #5a2b2b;
+    border: 1px solid rgba(255, 107, 107, 0.42);
     color: #ff8a8a;
 }}
 QPushButton#ghostDanger:hover {{
-    background: #2a1a1a;
-    border-color: #8f3a3a;
+    background: {DANGER_SOFT};
+    border-color: {DANGER};
     color: #ffb0b0;
 }}
 
@@ -215,7 +475,7 @@ QPushButton#ghostDanger:hover {{
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     background: {SURFACE};
     color: {TEXT_STRONG};
-    border: 1px solid {BORDER_STRONG};
+    border: 1px solid {BORDER};
     border-radius: {RADIUS_SM}px;
     padding: 4px 8px;
     min-height: 20px;
@@ -227,14 +487,14 @@ QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
 }}
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{
     color: {DISABLED};
-    background: #121820;
+    background: #11171f;
 }}
 QComboBox::drop-down {{
     border: none;
     width: 18px;
 }}
 QComboBox QAbstractItemView {{
-    background: #151d26;
+    background: {SURFACE_RAISED};
     color: {TEXT};
     border: 1px solid {BORDER_STRONG};
     selection-background-color: #223040;
@@ -266,10 +526,10 @@ QTableWidget, QTableView, QListWidget, QTreeWidget {{
     background: {SURFACE};
     alternate-background-color: {SURFACE_ALT};
     color: {TEXT};
-    gridline-color: #222c37;
-    border: 1px solid {BORDER};
+    gridline-color: {BORDER_SUBTLE};
+    border: 1px solid {BORDER_SUBTLE};
     border-radius: {RADIUS_MD}px;
-    selection-background-color: #24405f;
+    selection-background-color: #21405f;
     selection-color: #ffffff;
     outline: none;
 }}
@@ -277,20 +537,20 @@ QTableWidget::item, QListWidget::item {{
     padding: 4px 6px;
 }}
 QHeaderView::section {{
-    background: #141c25;
+    background: {CARD};
     color: #9fb0c0;
     border: none;
-    border-right: 1px solid #222c37;
-    border-bottom: 1px solid {BORDER};
+    border-right: 1px solid {BORDER_SUBTLE};
+    border-bottom: 1px solid {BORDER_SUBTLE};
     padding: 7px 8px;
     font-weight: 600;
 }}
 QTableCornerButton::section {{
-    background: #141c25;
+    background: {CARD};
     border: none;
 }}
 QListWidget::item:selected, QTableWidget::item:selected {{
-    background: #24405f;
+    background: #21405f;
     color: #ffffff;
 }}
 
@@ -333,10 +593,10 @@ QScrollBar::add-page, QScrollBar::sub-page {{
     background: transparent;
 }}
 QSplitter::handle {{
-    background: #0b0f14;
+    background: {BG};
 }}
 QSplitter::handle:horizontal {{
-    width: 5px;
+    width: 6px;
 }}
 QSlider::groove:horizontal {{
     height: 4px;
@@ -354,7 +614,7 @@ QSlider::handle:horizontal {{
     background: {TEXT};
 }}
 QProgressBar {{
-    border: 1px solid {BORDER_STRONG};
+    border: 1px solid {BORDER};
     border-radius: 5px;
     background: {SURFACE};
     color: {TEXT};
@@ -366,7 +626,7 @@ QProgressBar::chunk {{
     border-radius: 4px;
 }}
 QMenu {{
-    background: #151d26;
+    background: {SURFACE_RAISED};
     color: {TEXT};
     border: 1px solid {BORDER_STRONG};
     border-radius: 7px;
@@ -388,7 +648,7 @@ QMenu::separator {{
 QToolTip {{
     background: {SURFACE_RAISED};
     color: {TEXT_STRONG};
-    border: 1px solid #3d5470;
+    border: 1px solid {BORDER_STRONG};
     padding: 4px 6px;
 }}
 """
@@ -403,11 +663,11 @@ def _build_palette() -> QtGui.QPalette:
     palette.setColor(QtGui.QPalette.ToolTipBase, QtGui.QColor(SURFACE_RAISED))
     palette.setColor(QtGui.QPalette.ToolTipText, QtGui.QColor(TEXT_STRONG))
     palette.setColor(QtGui.QPalette.Text, QtGui.QColor(TEXT))
-    palette.setColor(QtGui.QPalette.Button, QtGui.QColor("#1a232e"))
+    palette.setColor(QtGui.QPalette.Button, QtGui.QColor(ELEVATED))
     palette.setColor(QtGui.QPalette.ButtonText, QtGui.QColor(TEXT))
-    palette.setColor(QtGui.QPalette.BrightText, QtGui.QColor("#ffffff"))
+    palette.setColor(QtGui.QPalette.BrightText, QtGui.QColor(WHITE))
     palette.setColor(QtGui.QPalette.Highlight, QtGui.QColor(ACCENT))
-    palette.setColor(QtGui.QPalette.HighlightedText, QtGui.QColor("#ffffff"))
+    palette.setColor(QtGui.QPalette.HighlightedText, QtGui.QColor(WHITE))
     palette.setColor(QtGui.QPalette.Link, QtGui.QColor(ACCENT))
     palette.setColor(QtGui.QPalette.PlaceholderText, QtGui.QColor(MUTED))
     for role in (

@@ -750,6 +750,7 @@ def action_coverage() -> str:
         mc.ACTION_CLIMB_DOWN,
         mc.ACTION_ROPE_GRAB,
         mc.ACTION_ROPE_CHAIN,
+        mc.ACTION_TELEPORT,
     }
     if set(_EDGE_COLORS) != actions:
         raise AssertionError(f"HUD 颜色表与动作集合不一致: {set(_EDGE_COLORS) ^ actions}")

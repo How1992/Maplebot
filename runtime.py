@@ -46,11 +46,19 @@ from contracts import COMBAT, EVENT, NAV, SAFETY, KeyRequest, WorldState
 from input.arbiter import CommandArbiter
 from input.hotkey import EmergencyHotkey
 from input.input_service import InputService
+from input.keymap import CANONICAL_KEYS, normalize_keys
 from input.transport import FocusLostError
 from logbus import configure_logging, get_bus
 from motion.character_actions import CharacterActions
 from motion.knockback import KnockbackGuard, load_knockback_params
-from motion.navigator import CRESTING, EXEC, NavResult, Navigator
+from motion.navigator import (
+    CRESTING,
+    EXEC,
+    NavResult,
+    Navigator,
+    disabled_teleport_params,
+    load_teleport_params,
+)
 from perception.shm_output import ShmFramePublisher
 from planner.path_planner import PathPlanner
 from ui_tools.commands import CommandInbox, UICommand
@@ -85,7 +93,7 @@ _SOFT_PAUSE_REASONS = (
 # 寻路空中/爬绳步骤：EXEC/CRESTING 期间禁止 Combat 抢控制权（蓝图 T4.5：
 # 仅当站稳、非起跳瞬间、非挂绳中才抢；绝不在寻路跳跃空中插队放技能）。
 # DROP 的地面走边阶段由 _nav_busy_for 单独放行。
-_NAV_BUSY_ACTIONS = frozenset({"JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN"})
+_NAV_BUSY_ACTIONS = frozenset({"JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN", "TELEPORT"})
 # 这些导航结果说明角色已被下达/正在执行起跳、下跳、抓绳按键：此时即使是贴地帧也
 # 不能让 Combat 插队（会覆盖按键导致起跳失效横走出台）。
 # 惯性助跑的前段仍允许 Combat 先手清怪，但贴近起跳窗的最后一段由
@@ -95,17 +103,28 @@ _AIRBORNE_ACTION_REASONS = frozenset(
     {
         "jump",
         "jump_hold",
+        "jump_confirm_wait",
         "stuck_jump",
         "stuck_jump_wait",
         "guard_block",
+        "down_hold",
         "down_jump",
         "down_jump_hold",
         "grab_jump",
         "grab_jump_hold",
+        "grab_confirm_wait",
         "grab_air",
         "grab_back",
         "climb",
         "climb_to_anchor",
+        "climb_jump_hold",
+        "climb_jump_wait",
+        "climb_disembark",
+        "crest_air",
+        "crest_climb",
+        "teleport",
+        "teleport_hold",
+        "teleport_confirm_wait",
     }
 )
 
@@ -140,6 +159,9 @@ class _IdleCombat:
     last_skill = ""
     cast_locked = False
 
+    def is_cast_locked(self, now: float) -> bool:
+        return False
+
     def update(self, world: WorldState, now: float, dt: float = 0.0) -> CombatDecision:
         return CombatDecision(False, None, "combat_disabled")
 
@@ -148,6 +170,9 @@ class _IdleCombat:
 
     def cooldown_remaining(self, now: float) -> dict[str, float]:
         return {}
+
+    def reach_box(self) -> dict | None:
+        return None
 
 
 class BotRuntime:
@@ -255,9 +280,16 @@ class BotRuntime:
         self._waypoint_path = (
             Path(waypoint_path) if waypoint_path is not None else DEFAULT_WAYPOINT_PATH
         )
-        actions = CharacterActions(profile_path=self._profile_path)
+        self.teleport_error = ""
+        self._teleport_params = self._load_teleport_config(self._profile_path)
+        self._teleport_available = False
+        actions = CharacterActions(profile_path=self._profile_path, valid_keys=CANONICAL_KEYS)
         self._navigator = navigator if navigator is not None else Navigator(
-            actions=actions, profile_path=self._profile_path, submit=self._arbiter.submit
+            actions=actions,
+            profile_path=self._profile_path,
+            submit=self._arbiter.submit,
+            teleport=self._teleport_params,
+            valid_keys=CANONICAL_KEYS,
         )
         self._patrol = patrol if patrol is not None else Patrol(profile_path=self._profile_path)
         self._explicit_waypoints = patrol is not None
@@ -926,6 +958,8 @@ class BotRuntime:
             self._cancel_calibration()
         elif kind == "reload_physics":
             self._reload_physics()
+        elif kind == "reload_teleport":
+            self._reload_teleport()
         elif kind == "reload_cv":
             self._reload_cv()
         elif kind == "reload_buff":
@@ -1286,6 +1320,56 @@ class BotRuntime:
         session.cancel("已取消标定")
         self._finish_calibration()
 
+    def _load_teleport_config(self, path: Path) -> dict:
+        """读取可选 teleport 配置并用 input.keymap 唯一事实源校验键名；失败优雅降级关闭。"""
+        self.teleport_error = ""
+        try:
+            params = load_teleport_params(path)
+        except Exception as exc:
+            self.teleport_error = f"{type(exc).__name__}: {exc}"
+            _LOG.warn("teleport", f"teleport 配置无效，已关闭瞬移：{self.teleport_error}")
+            return disabled_teleport_params()
+        key = str(params.get("key") or "").strip().lower()
+        if key:
+            try:
+                canonical = next(iter(normalize_keys([key])))
+            except ValueError as exc:
+                self.teleport_error = str(exc)
+                _LOG.warn("teleport", f"teleport.key 非法，已关闭瞬移：{exc}")
+                params = dict(params)
+                params["enabled"] = False
+                params["key"] = ""
+                return params
+            params = dict(params)
+            params["key"] = canonical
+        return params
+
+    def _update_teleport_availability(self, world: WorldState) -> None:
+        """按总开关与状态栏 MP 每帧更新 planner/navigator 的瞬移可用开关。
+
+        状态栏不可用/被遮挡时按配置降级（不因拿不到 MP 就永久禁用）；蓝量达标恢复启用。
+        """
+        params = self._teleport_params
+        available = bool(params.get("enabled")) and not self.teleport_error
+        if available:
+            bar = getattr(world, "status_bar", None)
+            usable_bar = (
+                bar is not None
+                and bool(getattr(bar, "available", False))
+                and not bool(getattr(bar, "occluded", False))
+            )
+            mp = getattr(bar, "mp_pct", None) if usable_bar else None
+            if mp is not None:
+                available = float(mp) >= float(params.get("min_mp_pct", 0.0))
+        self._teleport_available = available
+        setter = getattr(self._navigator, "set_teleport_available", None)
+        if callable(setter):
+            setter(available)
+        if self._planner is not None:
+            planner_setter = getattr(self._planner, "set_teleport_available", None)
+            if callable(planner_setter):
+                planner_setter(available)
+
     def _reload_physics(self) -> None:
         """应用新 physics_profile：全量重建运动/物理组件，保持暂停并等待用户恢复。"""
         if self._buff_active:
@@ -1309,12 +1393,16 @@ class BotRuntime:
         if not self._paused:
             self.pause("physics_reload")
         waypoints = list(getattr(self, "_map_waypoints", ()) or self._patrol.waypoints)
-        actions = CharacterActions(profile_path=self._profile_path)
+        self._teleport_params = self._load_teleport_config(self._profile_path)
+        actions = CharacterActions(profile_path=self._profile_path, valid_keys=CANONICAL_KEYS)
         navigator = Navigator(
             actions=actions,
             profile_path=self._profile_path,
             submit=self._arbiter.submit,
+            teleport=self._teleport_params,
+            valid_keys=CANONICAL_KEYS,
         )
+        navigator.set_teleport_available(self._teleport_available)
         patrol = Patrol(profile_path=self._profile_path)
         patrol.set_waypoints(waypoints)
         patrol.reset()
@@ -1332,6 +1420,32 @@ class BotRuntime:
         if self._brain is not None:
             self._brain.reset()
         self.command_log.append("reload_physics")
+
+    def _reload_teleport(self) -> None:
+        """仅热重载法师瞬移开关/按键：不暂停，不重建感知与状态估计。"""
+        if self._mode == "single" and self._base_physics_path is not None:
+            from mode_profile import materialize_effective_profile
+
+            self._profile_path = materialize_effective_profile(
+                self._mode,
+                base_path=self._base_physics_path,
+                config_dir=self._config_dir,
+            )
+        self._teleport_params = self._load_teleport_config(self._profile_path)
+        nav_config_setter = getattr(self._navigator, "set_teleport_config", None)
+        if callable(nav_config_setter):
+            try:
+                nav_config_setter(self._teleport_params)
+            except ValueError as exc:
+                self.teleport_error = str(exc)
+        available = bool(self._teleport_params.get("enabled")) and not self.teleport_error
+        self._teleport_available = available
+        nav_setter = getattr(self._navigator, "set_teleport_available", None)
+        if callable(nav_setter):
+            nav_setter(available)
+        # teleport_enabled 进入编译签名：清空 planner，下一次规划按新开关加载/重编译地图。
+        self._planner = None
+        self.command_log.append("reload_teleport")
 
     def _reload_cv(self) -> None:
         """标定已保存：热加载 CV 人物模板（只换感知模板，不动运动/战斗状态）。"""
@@ -1375,7 +1489,9 @@ class BotRuntime:
                     and getattr(self._arbiter, "override_owner", "") == "manual"
                 )
                 if manual_preview:
-                    # 预览页人工接管：已切换后台窗口消息注入，HUD 保持前台即可，不抢焦点。
+                    # 单机预览页人工接管：ManualController 接管时已切回前台 SendInput 并
+                    # 聚焦游戏窗口（set_background_input(False) + ensure_focus），
+                    # 这里不重复抢焦点，也不按失焦规则软停手（否则会打断人机接管）。
                     pass
                 elif self._arbiter.lease_active:
                     if not self._input.focus_ok():
@@ -1434,6 +1550,15 @@ class BotRuntime:
         if step is None:
             return True
         if step.action == "ROPE_CHAIN":
+            return False
+        # 已发出起跳/抓绳/攀爬动作（ctx.jumped / ctx.grabbed）后，即使感知还没反映
+        # 离台/挂绳，也绝不允许 Combat 插队覆盖按键（比枚举 reason 字符串更彻底）。
+        navigator = self._navigator
+        if (
+            step.action in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB")
+            and getattr(navigator, "state", "") == EXEC
+            and getattr(navigator, "launch_in_progress", lambda: False)()
+        ):
             return False
         if step.action not in ("JUMP", "ROPE_GRAB") or step.is_static:
             return True
@@ -1533,13 +1658,18 @@ class BotRuntime:
             if self._knockback is not None:
                 self._knockback.reset()
         self._sync_map(snapshot.map_id)
+        self._update_teleport_availability(world)
 
-        # T6.3 击退检测：突变且不在合法跳跃/爬绳步骤中 → 进入恢复守卫。
+        # T6.3 击退检测：突变且不在合法跳跃/爬绳/瞬移步骤中 → 进入恢复守卫。
         step = self._navigator.current_step()
+        nav_reason = self._navigator.result().reason
         # ALIGN 阶段人还站在平台上（哪怕步骤是 JUMP/ROPE_GRAB），此时的速度突变就是
         # 被怪击退，也要照常触发守卫；否则会被打飞后继续执行旧步骤（P13→P14 事故）。
+        # WALK 内的瞬移加速同样按 TELEPORT 忽略，避免 150px 位移误触发守卫。
         if self._navigator.state == "ALIGN":
             step_action = "WALK"
+        elif nav_reason in ("teleport", "teleport_hold", "teleport_confirm_wait"):
+            step_action = "TELEPORT"
         else:
             step_action = "" if step is None else step.action
         if not self._knockback_hold and self._knockback is not None:
@@ -1594,7 +1724,10 @@ class BotRuntime:
         # 路途遇怪优先打怪：只要角色确实站在平台上（不在空中/绳上），且导航没有正在
         # 执行起跳/下跳/抓绳按键（避免出招空键吞掉跳键），就放开 Combat 抢权。
         # 这样 WALK/对齐/助跑/站桩等任何寻路途中遇到怪，都会先打完再继续走。
-        nav_result_reason = self._navigator.result().reason
+        nav_result_reason = nav_reason
+        # 瞬移按键/确认窗（含 WALK 加速）即使步骤是 WALK，也绝不允许 Combat 抢权打断。
+        if nav_result_reason in _AIRBORNE_ACTION_REASONS:
+            nav_busy = True
         if (
             nav_busy
             and world.plat_id is not None
@@ -2019,6 +2152,9 @@ class BotRuntime:
                 setter(load_edge_blacklist(map_id, self._edge_blacklist_path))
             except (OSError, ValueError):
                 pass
+        teleport_setter = getattr(planner, "set_teleport_available", None)
+        if callable(teleport_setter):
+            teleport_setter(self._teleport_available)
         return planner
 
     def _planner_for(self, map_id: int) -> PathPlanner | None:
