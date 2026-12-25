@@ -1369,6 +1369,11 @@ class BotRuntime:
             planner_setter = getattr(self._planner, "set_teleport_available", None)
             if callable(planner_setter):
                 planner_setter(available)
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        combat_setter = getattr(combat, "set_teleport_available", None)
+        if callable(combat_setter):
+            combat_setter(available)
 
     def _reload_physics(self) -> None:
         """应用新 physics_profile：全量重建运动/物理组件，保持暂停并等待用户恢复。"""
@@ -1410,6 +1415,8 @@ class BotRuntime:
         self._patrol = patrol
         self._map_waypoints = list(waypoints)
         self._planner = None
+        # 新 Navigator 必须重新注入平台边界与瞬移配置，否则 WALK 瞬移加速/越界过滤失效。
+        self._install_combat_bounds()
         self._last_patrol_index = -1
         self._route_failures = 0
         self._last_ts = None
@@ -1443,6 +1450,7 @@ class BotRuntime:
         nav_setter = getattr(self._navigator, "set_teleport_available", None)
         if callable(nav_setter):
             nav_setter(available)
+        self._apply_teleport_to_combat()
         # teleport_enabled 进入编译签名：清空 planner，下一次规划按新开关加载/重编译地图。
         self._planner = None
         self.command_log.append("reload_teleport")
@@ -1666,9 +1674,14 @@ class BotRuntime:
         # ALIGN 阶段人还站在平台上（哪怕步骤是 JUMP/ROPE_GRAB），此时的速度突变就是
         # 被怪击退，也要照常触发守卫；否则会被打飞后继续执行旧步骤（P13→P14 事故）。
         # WALK 内的瞬移加速同样按 TELEPORT 忽略，避免 150px 位移误触发守卫。
+        combat_reason = str(
+            getattr(getattr(self._brain, "combat", None), "last_reason", "") or ""
+        )
         if self._navigator.state == "ALIGN":
             step_action = "WALK"
-        elif nav_reason in ("teleport", "teleport_hold", "teleport_confirm_wait"):
+        elif nav_reason in ("teleport", "teleport_hold", "teleport_confirm_wait") or combat_reason.startswith(
+            "combat:teleport"
+        ):
             step_action = "TELEPORT"
         else:
             step_action = "" if step is None else step.action
@@ -2280,12 +2293,7 @@ class BotRuntime:
         )
 
     def _install_combat_bounds(self) -> None:
-        """把当前平台横向边界查询注入 Combat（过滤相邻平台的怪，防止追怪摔落）。"""
-        brain = self._brain
-        combat = getattr(brain, "combat", None) if brain is not None else None
-        setter = getattr(combat, "set_platform_bounds", None)
-        if not callable(setter):
-            return
+        """把当前平台横向边界查询注入 Combat 与 Navigator（过滤越界怪/瞬移落点检查）。"""
         engine = self._engine
 
         def bounds(plat_id: int):
@@ -2301,10 +2309,28 @@ class BotRuntime:
                 return None
             return (platform.x_min, platform.x_max)
 
-        setter(bounds)
+        brain = self._brain
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        setter = getattr(combat, "set_platform_bounds", None)
+        if callable(setter):
+            setter(bounds)
         nav_setter = getattr(self._navigator, "set_platform_bounds", None)
         if callable(nav_setter):
             nav_setter(bounds)
+        self._apply_teleport_to_combat()
+
+    def _apply_teleport_to_combat(self) -> None:
+        """把瞬移配置/可用性同步给 Combat（打怪位移加速用）。"""
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        if combat is None:
+            return
+        config_setter = getattr(combat, "set_teleport_config", None)
+        if callable(config_setter):
+            config_setter(self._teleport_params)
+        available_setter = getattr(combat, "set_teleport_available", None)
+        if callable(available_setter):
+            available_setter(self._teleport_available)
 
     def _navigator_ttl(self) -> float:
         try:

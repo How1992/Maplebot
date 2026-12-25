@@ -180,6 +180,16 @@ class Combat:
         self._turn_block_until = 0.0
         self._last_skill = ""
         self.last_reason = ""
+        # 法师瞬移（打怪位移加速）：配置/可用性由组合根注入；缺省关闭。
+        self._teleport_cfg: dict = {}
+        self._teleport_enabled = False
+        self._teleport_available = False
+        self._teleport_cooldown_until = 0.0
+        self._teleport_active = False
+        self._teleport_until = 0.0
+        self._teleport_confirm_until = 0.0
+        self._teleport_x0 = 0.0
+        self._teleport_dir = 0
 
     # ---- 只读状态 -------------------------------------------------------
 
@@ -190,6 +200,44 @@ class Combat:
     def set_platform_bounds(self, provider) -> None:
         """注入当前平台边界查询；None 表示关闭同平台过滤（兼容单测）。"""
         self._platform_bounds = provider
+
+    def set_teleport_config(self, params: dict | None) -> None:
+        """注入法师瞬移配置（与 Navigator 同一份 teleport 段）；缺字段/None 关闭。"""
+        required = (
+            "enabled",
+            "key",
+            "horizontal_dist_px",
+            "min_confirm_dist_px",
+            "press_sec",
+            "confirm_sec",
+            "cooldown_sec",
+            "walk_edge_margin_px",
+        )
+        if not isinstance(params, dict) or any(key not in params for key in required):
+            self._teleport_cfg = {}
+            self._teleport_enabled = False
+            self._teleport_available = False
+            self._clear_teleport_active()
+            return
+        cfg = {
+            "enabled": bool(params["enabled"]),
+            "key": str(params["key"]).strip().lower(),
+            "horizontal_dist_px": max(0.0, float(params["horizontal_dist_px"])),
+            "min_confirm_dist_px": max(0.0, float(params["min_confirm_dist_px"])),
+            "press_sec": max(0.0, float(params["press_sec"])),
+            "confirm_sec": max(0.0, float(params["confirm_sec"])),
+            "cooldown_sec": max(0.0, float(params["cooldown_sec"])),
+            "walk_edge_margin_px": max(0.0, float(params["walk_edge_margin_px"])),
+        }
+        self._teleport_cfg = cfg
+        self._teleport_enabled = bool(cfg["enabled"] and cfg["key"])
+        self._teleport_available = self._teleport_enabled
+        self._clear_teleport_active()
+        self._teleport_cooldown_until = 0.0
+
+    def set_teleport_available(self, available: bool) -> None:
+        """运行时可用开关（总开关/MP 不足时关闭；由组合根每帧注入）。"""
+        self._teleport_available = bool(available) and self._teleport_enabled
 
     @property
     def last_skill(self) -> str:
@@ -248,6 +296,8 @@ class Combat:
         self._turn_block_until = 0.0
         self._last_skill = ""
         self._cooldowns.clear()
+        self._clear_teleport_active()
+        self._teleport_cooldown_until = 0.0
         self.last_reason = ""
 
     def release_control(self) -> None:
@@ -267,6 +317,8 @@ class Combat:
         self._chase_hold_until = 0.0
         self._aoe_until = 0.0
         self._turn_started_at = 0.0
+        # 瞬移确认窗属瞬态清掉；瞬移冷却按物理冷却保留（与技能冷却一致）。
+        self._clear_teleport_active()
 
     # ---- 每帧决策 -------------------------------------------------------
 
@@ -275,6 +327,10 @@ class Combat:
         # 前摇锁到期即清零，避免只读属性 cast_locked 在首次出招后永远为 True。
         if self._cast_lock_until > 0.0 and now >= self._cast_lock_until:
             self._cast_lock_until = 0.0
+        # 0.5) 法师瞬移按压/位移确认窗：期间保持掌权，不重复连按也不被其它动作打断。
+        tp_wait = self._tick_teleport_confirm(world, now)
+        if tp_wait is not None:
+            return tp_wait
         # 1) 站姿门禁：空中 / 挂绳 / 起跳瞬间一律不出招。
         if not self._grounded(world):
             self._clear_target()
@@ -565,6 +621,9 @@ class Combat:
             # 正上方/正下方（水平偏移在死区内）：不硬按某个方向原地蹭，
             # 保持掌权原地等目标移动，由上面的追击预算兜底防永久停摆。
             return self._decision(True, None, "chase_aligned", target=chosen)
+        tp = self._teleport_toward(world, chosen.dx, now, target=chosen)
+        if tp is not None:
+            return tp
         key = KEY_RIGHT if chosen.dx > 0 else KEY_LEFT
         request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
         return self._decision(True, request, "chase", target=chosen)
@@ -714,6 +773,11 @@ class Combat:
             self._aoe_until = 0.0
             self._aoe_abort_until = now + self._p["aoe_reposition_cooldown_sec"]
             return None, stand
+        tp = self._teleport_toward(
+            world, delta, now, skill=choice.skill.name, aoe_stand_x=stand.x
+        )
+        if tp is not None:
+            return tp, stand
         key = KEY_RIGHT if delta > 0 else KEY_LEFT
         request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
         return (
@@ -722,6 +786,103 @@ class Combat:
             ),
             stand,
         )
+
+    # ---- 法师瞬移（打怪位移加速） ---------------------------------------
+
+    def _clear_teleport_active(self) -> None:
+        self._teleport_active = False
+        self._teleport_until = 0.0
+        self._teleport_confirm_until = 0.0
+        self._teleport_x0 = 0.0
+        self._teleport_dir = 0
+
+    def _teleport_toward(
+        self,
+        world: WorldState,
+        dx: float,
+        now: float,
+        *,
+        target: MonsterTarget | None = None,
+        skill: str = "",
+        aoe_stand_x: float | None = None,
+    ) -> CombatDecision | None:
+        """追怪 / AoE 走位距离足够远时，用一次水平瞬移替代逐帧走路。
+
+        条件：瞬移已启用且当前可用（总开关/MP）、不在冷却、水平距离 ≥
+        ``horizontal_dist_px - min_confirm_dist_px``、瞬移终点在当前平台安全边距内。
+        任一不满足（或拿不到平台边界）返回 None，回退原来的方向键走路。
+        """
+        cfg = self._teleport_cfg
+        if not cfg or not self._teleport_enabled or not self._teleport_available:
+            return None
+        if now < self._teleport_cooldown_until:
+            return None
+        distance = abs(float(dx))
+        dist_px = float(cfg["horizontal_dist_px"])
+        if dist_px <= 0.0:
+            return None
+        if distance < max(0.0, dist_px - float(cfg["min_confirm_dist_px"])):
+            return None
+        direction = 1 if dx > 0 else -1
+        bounds = self._current_platform_bounds(world)
+        if bounds is None:
+            return None
+        lo, hi = bounds
+        wx = float(world.wx)
+        if not (lo <= wx <= hi):
+            return None
+        end_x = wx + direction * dist_px
+        margin = float(cfg["walk_edge_margin_px"])
+        if end_x < lo + margin or end_x > hi - margin:
+            return None
+        self._teleport_active = True
+        self._teleport_dir = direction
+        self._teleport_x0 = wx
+        self._teleport_until = now + float(cfg["press_sec"])
+        self._teleport_confirm_until = now + float(cfg["press_sec"]) + float(cfg["confirm_sec"])
+        self._teleport_cooldown_until = now + float(cfg["cooldown_sec"])
+        key = KEY_RIGHT if direction > 0 else KEY_LEFT
+        request = KeyRequest(
+            keys=(key, str(cfg["key"])), priority=COMBAT, ttl=self._p["key_ttl_sec"]
+        )
+        return self._decision(
+            True,
+            request,
+            "combat:teleport",
+            target=target,
+            skill=skill,
+            aoe_stand_x=aoe_stand_x,
+        )
+
+    def _tick_teleport_confirm(
+        self, world: WorldState, now: float
+    ) -> CombatDecision | None:
+        """处理瞬移按压与位移确认窗；返回 None 表示可以继续正常决策。"""
+        if not self._teleport_active:
+            return None
+        cfg = self._teleport_cfg
+        if not cfg or not self._teleport_enabled or not self._teleport_available:
+            self._clear_teleport_active()
+            return None
+        key = KEY_RIGHT if self._teleport_dir > 0 else KEY_LEFT
+        if now < self._teleport_until:
+            request = KeyRequest(
+                keys=(key, str(cfg["key"])), priority=COMBAT, ttl=self._p["key_ttl_sec"]
+            )
+            return self._decision(True, request, "combat:teleport_hold")
+        min_dist = float(cfg["min_confirm_dist_px"])
+        moved = abs(float(world.wx) - self._teleport_x0) >= min_dist
+        if moved:
+            self._clear_teleport_active()
+            return None
+        if now >= self._teleport_confirm_until:
+            # 瞬移未生效（受击/后摇/蓝空/卡墙）：进入冷却并回退普通走位。
+            self._clear_teleport_active()
+            self._teleport_cooldown_until = max(
+                self._teleport_cooldown_until, now + float(cfg["cooldown_sec"])
+            )
+            return None
+        return self._decision(True, None, "combat:teleport_confirm_wait")
 
     # ---- 输出 -----------------------------------------------------------
 

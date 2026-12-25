@@ -857,7 +857,107 @@ def chase_filters_and_sticky() -> str:
     return "楼上怪不追；方向粘滞 0.35s 内不翻转，之后才改追更近的目标"
 
 
+def combat_teleport() -> str:
+    """法师打怪位移加速：追怪/AoE 走位远距离用瞬移；冷却/贴边/未启用回退，超时进冷却。"""
+    from dataclasses import replace as _replace
+
+    bounds_box = [(0.0, 2000.0)]
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
+    far = _monster(300.0, track_id=7)
+    tp_cfg = {
+        "enabled": True,
+        "key": "e",
+        "horizontal_dist_px": 150.0,
+        "min_confirm_dist_px": 40.0,
+        "press_sec": 0.05,
+        "confirm_sec": 0.25,
+        "cooldown_sec": 0.6,
+        "walk_edge_margin_px": 30.0,
+    }
+    walk = combat.update(_world([far]), 1.0)
+    if walk.reason != "chase" or walk.request is None or tuple(walk.request.keys) != ("right",):
+        raise AssertionError(f"未启用瞬移时应普通追怪: {walk}")
+    combat.set_teleport_config(tp_cfg)
+    combat.set_teleport_available(True)
+    tp = combat.update(_world([far]), 1.1)
+    if tp.reason != "combat:teleport" or tp.request is None:
+        raise AssertionError(f"远距离追怪应触发瞬移: {tp}")
+    if tuple(tp.request.keys) != ("right", "e") or tp.request.priority != COMBAT:
+        raise AssertionError(f"瞬移键集合/优先级错误: {tp.request}")
+    hold = combat.update(_world([far]), 1.11)
+    if hold.reason != "combat:teleport_hold" or hold.request is None:
+        raise AssertionError(f"按压窗内应保持瞬移键: {hold}")
+    wait = combat.update(_world([far]), 1.2)
+    if wait.reason != "combat:teleport_confirm_wait" or wait.request is not None:
+        raise AssertionError(f"确认窗应松键等待: {wait}")
+    moved_world = _replace(_world([far]), wx=1130.0, eff_x=1130.0)
+    moved = combat.update(moved_world, 1.16)
+    if moved.reason != "chase" or moved.request is None or tuple(moved.request.keys) != ("right",):
+        raise AssertionError(f"位移确认后应清瞬移态并回退普通走位(冷却中): {moved}")
+    again = combat.update(_world([far]), 1.75)
+    if again.reason != "combat:teleport":
+        raise AssertionError(f"冷却结束后远距离应可再次瞬移: {again}")
+
+    # 贴边保护：瞬移终点距平台边缘不足 walk_edge_margin_px → 不瞬移，回退走路。
+    edge = _combat()
+    edge.set_platform_bounds(lambda plat_id: (0.0, 860.0) if plat_id == 1 else None)
+    edge.set_teleport_config(tp_cfg)
+    edge.set_teleport_available(True)
+    near_edge = _monster(-300.0, track_id=8)
+    edge_res = edge.update(_world([near_edge]), 1.0)
+    if edge_res.reason != "chase" or edge_res.request is None or tuple(edge_res.request.keys) != ("left",):
+        raise AssertionError(f"贴边时不得瞬移: {edge_res}")
+
+    # MP 不足/不可用：回退普通追怪。
+    disabled = _combat()
+    disabled.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
+    disabled.set_teleport_config(tp_cfg)
+    disabled.set_teleport_available(False)
+    dis = disabled.update(_world([far]), 1.0)
+    if dis.reason != "chase" or dis.request is None or tuple(dis.request.keys) != ("right",):
+        raise AssertionError(f"瞬移不可用时应普通追怪: {dis}")
+
+    # 确认窗超时未位移：进冷却并回退走路，不连按。
+    timeout = _combat()
+    timeout.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
+    timeout.set_teleport_config(tp_cfg)
+    timeout.set_teleport_available(True)
+    launched = timeout.update(_world([far]), 2.0)
+    if launched.reason != "combat:teleport":
+        raise AssertionError("应先触发瞬移")
+    fallback = None
+    for now in (2.11, 2.2, 2.31):
+        frame = timeout.update(_world([far]), now)
+        if frame.reason == "chase":
+            fallback = frame
+            break
+    if fallback is None or fallback.request is None or tuple(fallback.request.keys) != ("right",):
+        raise AssertionError(f"瞬移超时应回退普通追怪: {fallback}")
+    cooling = timeout.update(_world([far]), 2.35)
+    if cooling.reason != "chase":
+        raise AssertionError(f"瞬移失败后应进冷却不连按: {cooling}")
+
+    # AoE 走位：最优站位在瞬移距离外 → 用瞬移接近。
+    aoe = _combat()
+    aoe.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
+    aoe.set_teleport_config(tp_cfg)
+    aoe.set_teleport_available(True)
+    targets = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    aoe_res = aoe.update(_world(targets), 1.0)
+    if aoe_res.reason != "combat:teleport" or aoe_res.skill != "aoe":
+        raise AssertionError(f"AoE 远距离走位应触发瞬移: {aoe_res}")
+    if aoe_res.aoe_stand_x is None or abs(aoe_res.aoe_stand_x - 750.0) > 1e-6:
+        raise AssertionError(f"AoE 瞬移目标站位错误: {aoe_res.aoe_stand_x}")
+    return "追怪/AoE 远距离瞬移；按压/确认/冷却/贴边/不可用/超时回退全部正确"
+
+
 _OFFLINE_TESTS = (
+    ("combat_teleport", combat_teleport),
     ("safety", safety_overrides_all),
     ("event", event_overrides_combat),
     ("combat", combat_overrides_patrol),

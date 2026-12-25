@@ -547,6 +547,13 @@ def runtime_teleport_reload() -> str:
         path = Path(name) / "physics_profile.json"
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         nav = Navigator(params=load_navigator_params(), teleport=load_teleport_params())
+        combat_calls: list[tuple] = []
+        fake_combat = SimpleNamespace(
+            set_teleport_config=lambda params: combat_calls.append(
+                ("cfg", bool(params.get("enabled")), params.get("key"))
+            ),
+            set_teleport_available=lambda value: combat_calls.append(("avail", bool(value))),
+        )
         stub = SimpleNamespace(
             _mode="dual",
             _base_physics_path=None,
@@ -557,19 +564,23 @@ def runtime_teleport_reload() -> str:
             _teleport_available=False,
             _navigator=nav,
             _planner=SimpleNamespace(),
+            _brain=SimpleNamespace(combat=fake_combat),
             command_log=[],
         )
         stub._load_teleport_config = lambda target: BotRuntime._load_teleport_config(stub, target)
+        stub._apply_teleport_to_combat = lambda: BotRuntime._apply_teleport_to_combat(stub)
         BotRuntime._reload_teleport(stub)
         if not stub._teleport_params.get("enabled") or stub._teleport_params.get("key") != "q":
             raise AssertionError(f"reload_teleport 未载入新配置: {stub._teleport_params}")
         if not stub._teleport_available or not nav.teleport_available:
             raise AssertionError("reload_teleport 后瞬移应立即可用")
+        if ("cfg", True, "q") not in combat_calls or ("avail", True) not in combat_calls:
+            raise AssertionError(f"reload_teleport 未同步 Combat 瞬移配置: {combat_calls}")
         if stub._planner is not None:
             raise AssertionError("reload_teleport 必须清空 planner（teleport_enabled 进入编译签名）")
         if "reload_teleport" not in stub.command_log:
             raise AssertionError("reload_teleport 未记录指令日志")
-    return "reload_teleport 热重载 enabled/key 并清 planner 触发重编译"
+    return "reload_teleport 热重载 enabled/key、同步 Combat 并清 planner 触发重编译"
 
 
 def runtime_plans_and_sends_keys() -> str:
