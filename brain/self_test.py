@@ -1,0 +1,1124 @@
+"""T3.5 Patrol + 运行时主循环 + F12 急停单元测试：不依赖游戏与硬件。
+
+在项目根目录运行：
+    P:\\trae\\Maplebot\\.venv\\Scripts\\python.exe -m brain.self_test
+"""
+
+from __future__ import annotations
+
+import ast
+import sys
+import tempfile
+
+from dataclasses import replace
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from brain.brain import BrainDecision
+from brain.patrol import Patrol, Waypoint, load_patrol_params
+from contracts import COMBAT, NAV, OVERRIDE, KeyRequest, ObservationPacket, RoutePlan, RouteStep, UIStateSnapshot, WorldState
+from input.arbiter import CommandArbiter
+from input.hotkey import EmergencyHotkey
+from input.input_service import InputService
+from input.transport import Transport
+from motion.navigator import Navigator, load_navigator_params
+from planner.map_compiler import CompiledMap, compile_map, load_compiler_params
+from planner.path_planner import PathPlanner, edge_key
+from runtime import BotRuntime
+
+_FORBIDDEN_IMPORTS = {"input", "perception", "planner", "motion", "cv2", "numpy", "ctypes", "serial"}
+
+
+def _world(x: float, y: float = 300.0, plat_id: int | None = 0, vx: float = 0.0) -> WorldState:
+    return WorldState(
+        wx=x, wy=y, vx=vx, vy=0.0, eff_x=x, plat_id=plat_id, rope_id=None
+    )
+
+
+def _params(**overrides) -> dict:
+    base = load_patrol_params()
+    base.update(overrides)
+    return base
+
+
+class _RecorderTransport(Transport):
+    """记录所有下发的键位集合，用于验证「急停后不粘键」。"""
+
+    def __init__(self) -> None:
+        self.history: list[frozenset[str]] = []
+        self.pressed: frozenset[str] = frozenset()
+        self.abs_moves: list[tuple[int, int]] = []
+        self.clicks: list[tuple[str, int]] = []
+
+    def keyboard(self, keys) -> None:
+        self.pressed = frozenset(keys)
+        self.history.append(self.pressed)
+
+    def mouse_move(self, dx: int, dy: int) -> None:
+        pass
+
+    def mouse_move_abs(self, x: int, y: int) -> None:
+        self.abs_moves.append((int(x), int(y)))
+
+    def click(self, button: str = "left", count: int = 1) -> None:
+        self.clicks.append((str(button), int(count)))
+
+    def key_up_all(self) -> None:
+        self.pressed = frozenset()
+        self.history.append(frozenset())
+
+    def close(self) -> None:
+        self.key_up_all()
+
+
+class _FakeEngine:
+    """只实现 BotRuntime 用到的最小接口。"""
+
+    def __init__(self) -> None:
+        self.hooks = []
+        self.snapshot: UIStateSnapshot | None = None
+        self.map_id: int | None = 1
+
+    def add_tick_hook(self, hook) -> None:
+        self.hooks.append(hook)
+
+    def latest_snapshot(self) -> UIStateSnapshot | None:
+        return self.snapshot
+
+    def pulse(self) -> None:
+        for hook in self.hooks:
+            hook(ObservationPacket(ts=0.0, raw_wx=None, raw_wy=None), None)
+
+
+class _FakeAlerts:
+    def __init__(self, match) -> None:
+        self._match = match
+
+    def match_of(self, name: str):
+        return self._match
+
+
+class _FakeFrame:
+    shape = (768, 1366, 3)
+    size = 768 * 1366 * 3
+
+
+class _FakeSafety:
+    lie_autoclick = {
+        "enabled": True,
+        "alert": "lie_detector_done",
+        "button_offset": (257, 129),
+        "screen_size": (1920, 1080),
+        "frame_origin": (277, 167),
+        "button": "left",
+        "click_count": 1,
+        "click_cooldown_sec": 1.0,
+        "max_clicks": 2,
+    }
+
+    def reset(self) -> None:
+        pass
+
+
+def _snapshot(world: WorldState, ready: bool = True, map_id: int = 1) -> UIStateSnapshot:
+    return UIStateSnapshot(
+        ts=0.0,
+        control_owner="Patrol",
+        pressed_keys=(),
+        world=world,
+        route=None,
+        nav_state="IDLE",
+        perf={},
+        alerts=(),
+        map_id=map_id,
+        ready=ready,
+    )
+
+
+def _simple_compiled(map_id: int = 1) -> CompiledMap:
+    payload = {
+        "map_id": map_id,
+        "name": "patrol-fixture",
+        "footholds": [
+            {"x1": 0, "y1": 300, "x2": 1200, "y2": 300},
+        ],
+        "ladders": [],
+    }
+    return compile_map(payload, load_compiler_params(), map_id)
+
+
+def _two_tier_compiled(map_id: int = 1) -> CompiledMap:
+    """上层只能 DROP 到下层、下层无法返回：两个强连通分量。"""
+    payload = {
+        "map_id": map_id,
+        "name": "two-tier-fixture",
+        "footholds": [
+            {"x1": 0, "y1": 100, "x2": 400, "y2": 100},
+            {"x1": 0, "y1": 400, "x2": 800, "y2": 400},
+        ],
+        "ladders": [],
+    }
+    return compile_map(payload, load_compiler_params(), map_id)
+
+
+# ---------------------------------------------------------------------------
+# Patrol
+# ---------------------------------------------------------------------------
+
+
+def patrol_arrive_debounce() -> str:
+    """站进热区要连续停留满 arrive_hold_sec 才算到达，中途离开要重新计时。"""
+    params = _params()
+    hold = params["arrive_hold_sec"]
+    patrol = Patrol([Waypoint(x=100.0, plat_id=0), Waypoint(x=400.0, plat_id=0)], params=params)
+
+    decision = patrol.update(_world(100.0), now=0.0)
+    if decision.arrived:
+        raise AssertionError("刚进热区不能算到达")
+    decision = patrol.update(_world(100.0), now=hold * 0.5)
+    if decision.arrived:
+        raise AssertionError(f"停留不足 {hold:g}s 不能算到达")
+    patrol.update(_world(150.0), now=hold * 0.6)  # 离开热区
+    decision = patrol.update(_world(100.0), now=hold * 0.7)
+    if decision.arrived:
+        raise AssertionError("中途离开后必须重新计时")
+    decision = patrol.update(_world(100.0), now=hold * 0.7 + hold + 0.01)
+    if not decision.arrived:
+        raise AssertionError(f"连续停留满 {hold:g}s 应判到达")
+    if patrol.index != 1:
+        raise AssertionError(f"到达后应推进到下一个航点，实际 index={patrol.index}")
+    return f"0.6s 不算到达、离开重置、满 {hold:g}s 后到达并推进到 index=1"
+
+
+def patrol_platform_sticky() -> str:
+    """平台粘滞：x 进热区但 plat_id 不对（从上层掠过）不算到达。"""
+    params = _params()
+    hold = params["arrive_hold_sec"]
+    patrol = Patrol([Waypoint(x=100.0, plat_id=5)], params=params)
+    for step in range(10):
+        decision = patrol.update(_world(100.0, y=100.0, plat_id=9), now=step * 0.2)
+        if decision.arrived:
+            raise AssertionError("平台不对时不得判到达")
+    if patrol.index != 0:
+        raise AssertionError("不应推进航点")
+    decision = patrol.update(_world(100.0, y=100.0, plat_id=5), now=5.0)
+    patrol.update(_world(100.0, y=100.0, plat_id=5), now=5.0 + hold + 0.01)
+    final = patrol.update(_world(100.0, y=100.0, plat_id=5), now=5.0 + hold + 0.02)
+    if not (decision.reason == "dwell" or final.arrived):
+        raise AssertionError("换到正确平台后应开始计时并到达")
+    return "错平台 2s 不判到达；换到 P5 后正常计时到达"
+
+
+def patrol_skip_unreachable() -> str:
+    """不可达跳过：推进一个航点并立刻返回新航点；连续跳过达上限时标记 exhausted。"""
+    params = _params(max_consecutive_skip=2)
+    patrol = Patrol(
+        [Waypoint(x=100.0, plat_id=0), Waypoint(x=200.0, plat_id=1), Waypoint(x=300.0, plat_id=2)],
+        params=params,
+    )
+    decision = patrol.skip_unreachable()
+    if not decision.skipped or decision.index != 1 or decision.waypoint.x != 200.0:
+        raise AssertionError(f"跳过应立刻返回下一个航点，实际 {decision}")
+    if decision.exhausted:
+        raise AssertionError("只跳 1 次不应 exhausted")
+    decision = patrol.skip_unreachable()
+    if not decision.exhausted:
+        raise AssertionError("连续跳过达上限应 exhausted")
+    patrol.update(_world(0.0), now=0.0)
+    decision = patrol.skip_unreachable()
+    if decision.waypoint is None:
+        raise AssertionError("轮转后仍应给出航点")
+    return "跳过 1 次返回新航点、达上限标记 exhausted"
+
+
+# ---------------------------------------------------------------------------
+# 运行时主循环
+# ---------------------------------------------------------------------------
+
+
+def runtime_unreachable_does_not_override() -> str:
+    """不可达时必须「跳一个航点后立刻 return」，不能被空路线再跳一次。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    # 第 0 个航点指向不存在的 P99 → 规划必然为空
+    patrol = Patrol(
+        [Waypoint(x=100.0, plat_id=99), Waypoint(x=400.0, plat_id=0), Waypoint(x=700.0, plat_id=0)],
+        params=_params(),
+    )
+    compiled = _simple_compiled()
+
+    def factory(map_id: int) -> PathPlanner:
+        return PathPlanner(compiled)
+
+    runtime = BotRuntime(
+        engine, service, patrol=patrol, planner_factory=factory, enable_hotkey=False
+    )
+    runtime.start()
+    engine.snapshot = _snapshot(_world(10.0))
+    engine.pulse()
+    if runtime.paused:
+        raise AssertionError("单次不可达不应暂停引擎")
+    if patrol.index != 1:
+        raise AssertionError(f"应只跳过 1 个航点，实际 index={patrol.index}")
+    if runtime.navigator.plan is not None:
+        raise AssertionError("不可达时不应留下空路线")
+    runtime.stop()
+    return f"不可达 → 跳 1 个航点（index={patrol.index}）并立刻返回，空路线未覆盖"
+
+
+class _HandoverBrain:
+    """先 Combat 掌权、再交还 Patrol 的假 Brain：验证交还当帧清掉旧层残留。"""
+
+    handover_resets_nav = True
+    buff = None
+
+    def __init__(self) -> None:
+        self.owner = "Combat"
+        self.calls = 0
+
+    def reset(self) -> None:
+        pass
+
+    def update(self, world, now, dt=0.0, *, nav_state="", nav_busy=False):
+        self.calls += 1
+        if self.calls == 1:
+            self.owner = "Combat"
+            return BrainDecision(
+                owner="Combat",
+                request=KeyRequest((), COMBAT, 0.2),
+                reason="combat:cast_lock",
+            )
+        self.owner = "Patrol"
+        return BrainDecision(
+            owner="Patrol",
+            request=None,
+            reason="patrol",
+            handover_from="Combat" if self.calls == 2 else None,
+        )
+
+
+def runtime_handover_clears_stale_layer() -> str:
+    """Combat 交还 Patrol 的当帧必须清掉 COMBAT 残留请求，NAV 立即下发。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+    brain = _HandoverBrain()
+    runtime = BotRuntime(
+        engine, service, patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        brain=brain,
+        enable_hotkey=False, enable_safety=False, enable_event=False,
+        enable_buff=False, enable_watchdog=False,
+        clock=lambda: 100.0,
+    )
+    runtime._combat_trace_reason = "combat:cast_lock"  # noqa: SLF001 - 跳过 trace 写盘
+    runtime._combat_trace_at = 100.0  # noqa: SLF001
+    runtime.start()
+    engine.snapshot = _snapshot(_world(100.0))
+    engine.pulse()
+    if transport.pressed:
+        raise AssertionError(f"Combat 空键应保持全松，实际 {transport.pressed}")
+    if brain.calls != 1:
+        raise AssertionError(f"第 1 帧应由 Combat 掌权，实际 calls={brain.calls}")
+    engine.pulse()
+    if "right" not in transport.pressed:
+        raise AssertionError(
+            f"交还 Patrol 当帧 NAV 应立即可用（不能等 COMBAT TTL 过期），实际 {transport.pressed}"
+        )
+    runtime.stop()
+    return "Combat→Patrol 交还当帧清掉 COMBAT 残留，NAV 立即下发"
+
+
+class _MidAirPlanner:
+    """空中没有起点时返回空路线（no_start），落地后返回一条 WALK。"""
+
+    map_id = 1
+
+    def __init__(self) -> None:
+        self.reason = "no_start"
+
+    def stats(self) -> dict:
+        return {"reason": self.reason}
+
+    def set_disabled_edges(self, keys) -> None:
+        pass
+
+    def note_failure(self, step) -> None:
+        pass
+
+    def note_success(self, step) -> None:
+        pass
+
+    def plan_to_plat(self, world: WorldState, plat_id: int, x: float | None = None):
+        if world.plat_id is None:
+            self.reason = "no_start"
+            return RoutePlan(steps=[])
+        self.reason = "ok"
+        dst_x = world.wx if x is None else float(x)
+        step = RouteStep(
+            action="WALK",
+            src_plat_id=world.plat_id,
+            dst_plat_id=world.plat_id,
+            src_x=world.wx,
+            src_y=world.wy,
+            dst_x=dst_x,
+            dst_y=world.wy,
+            is_static=True,
+            cost=abs(dst_x - world.wx),
+        )
+        return RoutePlan(steps=[step])
+
+    def plan(self, world: WorldState, target):
+        return self.plan_to_plat(world, world.plat_id or 0, target[0])
+
+
+def runtime_midair_no_start_waits() -> str:
+    """空中 no_start 是瞬态：不能连续跳过航点导致 patrol_exhausted 软停手。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+    planner = _MidAirPlanner()
+    runtime = BotRuntime(
+        engine, service, patrol=patrol,
+        planner_factory=lambda map_id: planner,
+        enable_hotkey=False, enable_combat=False, enable_safety=False,
+        enable_event=False, enable_buff=False, enable_watchdog=False,
+    )
+    runtime.start()
+    # 空中（起跳/下跳/被击退下落）：plat_id 与 rope_id 都为空，规划器 no_start。
+    engine.snapshot = _snapshot(_world(100.0, plat_id=None))
+    for _ in range(6):
+        engine.pulse()
+    if runtime.paused:
+        raise AssertionError(f"空中 no_start 不应软停手: {runtime.last_pause_reason}")
+    if patrol.index != 0 or patrol.exhausted:
+        raise AssertionError(f"空中 no_start 不应跳过航点: index={patrol.index}")
+    # 落地到平台后恢复规划并下发 WALK 键。
+    engine.snapshot = _snapshot(_world(100.0, plat_id=0))
+    engine.pulse()
+    if runtime.navigator.plan is None:
+        raise AssertionError("落地后应重新规划出路线")
+    if "right" not in transport.pressed:
+        raise AssertionError(f"落地后应向右走，实际 {transport.pressed}")
+    runtime.stop()
+    return "空中 no_start 连续等待不跳航点/不软停；落地后恢复规划"
+
+
+def runtime_drop_walk_keeps_combat() -> str:
+    """DROP 走到平台边缘是地面行走，不得按空中动作屏蔽 Combat（P16→P11 沿途不打怪回归）。"""
+    from runtime import _nav_busy_for
+
+    if _nav_busy_for("DROP", "EXEC"):
+        raise AssertionError("DROP 走边缘(EXEC)是地面行走，不应屏蔽 Combat")
+    if not _nav_busy_for("DROP", "CRESTING"):
+        raise AssertionError("DROP 离台下落(CRESTING)应屏蔽 Combat")
+    if not _nav_busy_for("JUMP", "EXEC") or not _nav_busy_for("ROPE_GRAB", "CRESTING"):
+        raise AssertionError("起跳/抓绳空中阶段应屏蔽 Combat")
+    if _nav_busy_for("WALK", "EXEC") or _nav_busy_for("DROP", "SETTLE"):
+        raise AssertionError("普通行走/落地 SETTLE 不应屏蔽 Combat")
+    return "DROP 走边(EXEC)允许 Combat；离台/跳跃/抓绳空中阶段屏蔽 Combat"
+
+
+def runtime_plans_and_sends_keys() -> str:
+    """可达时：规划 → Navigator 发 NAV 键 → 仲裁器下发到 Transport。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+    compiled = _simple_compiled()
+    runtime = BotRuntime(
+        engine, service, patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(compiled), enable_hotkey=False,
+    )
+    runtime.start()
+    engine.snapshot = _snapshot(_world(100.0))
+    engine.pulse()
+    if runtime.navigator.plan is None:
+        raise AssertionError("应已生成路线")
+    if not any("right" in item for item in transport.history):
+        raise AssertionError(f"应向右走，实际下发 {transport.history}")
+    runtime.stop()
+    return f"规划 {len(runtime.navigator.plan.steps)} 步并下发 right"
+
+
+def runtime_startup_standby() -> str:
+    """启动默认待命：不跑巡逻/打怪、不发键，但外部接管仍可申请租约。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+    compiled = _simple_compiled()
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(compiled),
+        enable_hotkey=False,
+        auto_start=False,
+    )
+    runtime.start()
+    if not runtime.paused or runtime.last_pause_reason != "startup":
+        raise AssertionError("启动应进入待命暂停态")
+    if runtime.arbiter.paused:
+        raise AssertionError("待命不得冻结仲裁器，否则外部接管无法申请租约")
+    if runtime.control_state()[0] != "Idle":
+        raise AssertionError(f"待命掌权者应为 Idle: {runtime.control_state()}")
+    engine.snapshot = _snapshot(_world(100.0))
+    engine.pulse()
+    if any(transport.history):
+        raise AssertionError(f"待命期间不得下发任何按键: {transport.history}")
+    runtime.arbiter.acquire_override(1.0)
+    if not runtime.arbiter.override_mouse_move(1, 1):
+        raise AssertionError("待命期间外部接管应可用")
+    runtime.arbiter.release_override()
+    runtime.resume()
+    if runtime.paused:
+        raise AssertionError("resume 后应解除待命")
+    engine.pulse()
+    if not any("right" in item for item in transport.history):
+        raise AssertionError(f"恢复后应开始巡逻: {transport.history}")
+    runtime.stop()
+    return "启动待命不发键、仲裁器未冻结、外部接管可用；resume 后开始巡逻"
+
+
+def runtime_lie_detector_autoclick() -> str:
+    """测谎完成弹窗：命中位置 → 仲裁器绝对点击；节流、上限与清除复位。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    runtime = BotRuntime(
+        engine,
+        InputService(transport),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        enable_hotkey=False,
+        enable_combat=False,
+        enable_safety=False,
+        enable_buff=False,
+    )
+    runtime._safety = _FakeSafety()  # noqa: SLF001 - 只测自动点击分支
+    engine.alerts = _FakeAlerts((100, 100, 280, 145))
+    engine.latest_frame = lambda: _FakeFrame()
+    world = replace(_world(100.0), alerts=("lie_detector_done",))
+    expected_x = round((277 + 100 + 257) / (1920 - 1) * 4095)
+    expected_y = round((167 + 100 + 129) / (1080 - 1) * 4095)
+    runtime._maybe_autoclick_lie_detector(world, 10.0)  # noqa: SLF001
+    if transport.abs_moves != [(expected_x, expected_y)] or transport.clicks != [("left", 1)]:
+        raise AssertionError(
+            f"自动点击坐标/按钮错误: {transport.abs_moves} {transport.clicks}"
+        )
+    runtime._maybe_autoclick_lie_detector(world, 10.5)  # noqa: SLF001
+    if len(transport.clicks) != 1:
+        raise AssertionError("冷却期内不应重复点击")
+    runtime._maybe_autoclick_lie_detector(world, 11.1)  # noqa: SLF001
+    runtime._maybe_autoclick_lie_detector(world, 12.2)  # noqa: SLF001
+    if len(transport.clicks) != 2 or not runtime._lie_click_exhausted:  # noqa: SLF001
+        raise AssertionError(f"达到上限后应停止点击: clicks={len(transport.clicks)}")
+    runtime._maybe_autoclick_lie_detector(replace(world, alerts=()), 13.0)  # noqa: SLF001
+    if runtime._lie_click_count or runtime._lie_click_exhausted:  # noqa: SLF001
+        raise AssertionError("弹窗消失后计数未复位")
+    runtime._maybe_autoclick_lie_detector(world, 14.0)  # noqa: SLF001
+    if len(transport.clicks) != 3:
+        raise AssertionError("下一次弹窗应重新允许点击")
+    runtime.stop()
+    return "命中位置->绝对点击、1s 冷却、2 次上限、弹窗消失复位"
+
+
+def runtime_lie_autoclick_dynamic_origin() -> str:
+    """自动定位窗口后，测谎自动点击必须用动态 origin 计算屏幕绝对坐标。"""
+    engine = _FakeEngine()
+    engine.capture_geometry = lambda: {
+        "frame_size": (1366, 768),
+        "screen_size": (1920, 1080),
+        "frame_origin": (281, 128),
+        "auto_detect": True,
+        "locked": True,
+    }
+    transport = _RecorderTransport()
+    runtime = BotRuntime(
+        engine,
+        InputService(transport),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        enable_hotkey=False,
+        enable_combat=False,
+        enable_safety=False,
+        enable_buff=False,
+    )
+    runtime._safety = _FakeSafety()  # noqa: SLF001
+    engine.alerts = _FakeAlerts((100, 100, 280, 145))
+    engine.latest_frame = lambda: _FakeFrame()
+    world = replace(_world(100.0), alerts=("lie_detector_done",))
+    expected_x = round((281 + 100 + 257) / (1920 - 1) * 4095)
+    expected_y = round((128 + 100 + 129) / (1080 - 1) * 4095)
+    if runtime.capture_geometry() != engine.capture_geometry():
+        raise AssertionError("BotRuntime.capture_geometry 未委托采集几何")
+    runtime._maybe_autoclick_lie_detector(world, 10.0)  # noqa: SLF001
+    if transport.abs_moves != [(expected_x, expected_y)] or transport.clicks != [("left", 1)]:
+        raise AssertionError(
+            f"动态 origin 下自动点击坐标错误: {transport.abs_moves} 期望 {(expected_x, expected_y)}"
+        )
+    runtime.stop()
+    return "动态 origin 下测谎自动点击坐标正确"
+
+
+def runtime_standby_allows_override() -> str:
+    """运行中切待命：不发键、不冻结仲裁器，Gpctrk2 可立即申请租约接管。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+    compiled = _simple_compiled()
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(compiled),
+        enable_hotkey=False,
+    )
+    runtime.start()
+    engine.snapshot = _snapshot(_world(100.0))
+    engine.pulse()
+    runtime.standby()
+    if not runtime.paused or runtime.last_pause_reason != "standby":
+        raise AssertionError("standby 未进入待命态")
+    if runtime.arbiter.paused:
+        raise AssertionError("待命不得冻结仲裁器，否则 Gpctrk2 的 start 会被 paused 拒绝")
+    if runtime.control_state()[0] != "Idle":
+        raise AssertionError(f"待命掌权者应为 Idle: {runtime.control_state()}")
+    before = len(transport.history)
+    engine.pulse()
+    if any(transport.history[before:]):
+        raise AssertionError("待命期间不得下发任何按键")
+    runtime.arbiter.acquire_override(1.0)
+    if not runtime.arbiter.override_mouse_move(1, 1):
+        raise AssertionError("待命期间外部接管应可用")
+    runtime.arbiter.submit(KeyRequest(("right",), OVERRIDE, 0.3))
+    engine.pulse()
+    if transport.pressed != frozenset({"right"}):
+        raise AssertionError(f"待命期间外部接管键盘未下发: {transport.pressed}")
+    runtime.arbiter.release_override()
+    engine.pulse()
+    if transport.pressed:
+        raise AssertionError(f"释放租约后应全松: {sorted(transport.pressed)}")
+    runtime.resume()
+    engine.pulse()
+    if not any("right" in item for item in transport.history):
+        raise AssertionError(f"恢复后应开始巡逻: {transport.history}")
+    runtime.stop()
+    return "待命不发键、仲裁器未冻结、外部可接管（键鼠均下发）；恢复后开始巡逻"
+
+
+def runtime_multi_scc_scopes_to_reachable() -> str:
+    """多强连通地图：从下层开始时自动裁剪到可达航点，不再连续跳过误软停手。"""
+    compiled = _two_tier_compiled()
+    upper = Waypoint(x=200.0, plat_id=0)
+    lower_a = Waypoint(x=200.0, plat_id=1)
+    lower_b = Waypoint(x=600.0, plat_id=1)
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    patrol = Patrol([upper, lower_a, lower_b], params=_params())
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(compiled),
+        enable_hotkey=False,
+    )
+    runtime.start()
+    engine.snapshot = _snapshot(_world(300.0, y=400.0, plat_id=1))
+    engine.pulse()
+    if runtime.paused:
+        raise AssertionError(f"下层存在可达航点不应软停手: {runtime.last_pause_reason}")
+    if tuple(patrol.waypoints) != (lower_a, lower_b):
+        raise AssertionError(f"应裁剪到下层可达航点: {patrol.waypoints}")
+    if runtime.navigator.plan is None:
+        raise AssertionError("裁剪后应立即规划到可达航点")
+    runtime.stop()
+
+    # 站在上层且当前航点可达：保持全部航点不裁剪。
+    engine2 = _FakeEngine()
+    patrol2 = Patrol([upper, lower_a, lower_b], params=_params())
+    runtime2 = BotRuntime(
+        engine2,
+        InputService(_RecorderTransport()),
+        patrol=patrol2,
+        planner_factory=lambda map_id: PathPlanner(compiled),
+        enable_hotkey=False,
+    )
+    runtime2.start()
+    engine2.snapshot = _snapshot(_world(100.0, y=100.0, plat_id=0))
+    engine2.pulse()
+    if tuple(patrol2.waypoints) != (upper, lower_a, lower_b):
+        raise AssertionError(f"当前航点可达时不应裁剪: {patrol2.waypoints}")
+    runtime2.stop()
+    return "下层开始 → 裁剪为 2 个可达航点并立即规划；上层当前点可达 → 不裁剪"
+
+
+def runtime_soft_stop_allows_override() -> str:
+    """航点全部不可达：软停手不冻结仲裁器，Gpctrk2 可 start 接管，租约结束自动恢复。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    # 三个航点都指向不存在的平台 → 连续跳过 3 次后 exhausted（模拟弹窗遮挡小地图）
+    patrol = Patrol(
+        [
+            Waypoint(x=100.0, plat_id=99),
+            Waypoint(x=200.0, plat_id=98),
+            Waypoint(x=300.0, plat_id=97),
+        ],
+        params=_params(),
+    )
+    compiled = _simple_compiled()
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(compiled),
+        enable_hotkey=False,
+    )
+    runtime.start()
+    engine.snapshot = _snapshot(_world(10.0))
+    try:
+        for _ in range(4):
+            engine.pulse()
+        if not runtime.paused or runtime.last_pause_reason != "patrol_exhausted":
+            raise AssertionError(
+                f"应软停手 patrol_exhausted: paused={runtime.paused} "
+                f"reason={runtime.last_pause_reason}"
+            )
+        if runtime.arbiter.paused:
+            raise AssertionError("软停手不得冻结仲裁器，否则 Gpctrk2 start 会被 paused 拒绝")
+        if runtime.control_state()[0] != "Idle":
+            raise AssertionError(f"软停手掌权者应为 Idle: {runtime.control_state()}")
+        # 模拟 Gpctrk2 start：外部租约期间键鼠都必须下发
+        runtime.arbiter.acquire_override(1.0)
+        runtime.arbiter.submit(KeyRequest(("right",), OVERRIDE, 0.3))
+        engine.pulse()
+        if transport.pressed != frozenset({"right"}):
+            raise AssertionError(f"软停手期间外部接管键盘未下发: {transport.pressed}")
+        if not runtime.arbiter.override_mouse_move_abs(1000, 1000):
+            raise AssertionError("软停手期间外部接管鼠标应可用")
+        runtime.arbiter.release_override()
+        engine.pulse()
+        if runtime.paused:
+            raise AssertionError("外部接管结束后应自动恢复运行")
+    finally:
+        runtime.stop()
+    return "航点不可达软停手：不冻结仲裁器、外部键鼠可接管、结束后自动恢复"
+
+
+def runtime_emergency_releases_all() -> str:
+    """F12 急停：全松键 + 进入暂停 + 清路线，暂停期间不再发包。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+    compiled = _simple_compiled()
+    hotkey = EmergencyHotkey(lambda: None, dry_run=True)
+    runtime = BotRuntime(
+        engine, service, patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(compiled), hotkey=hotkey,
+    )
+    hotkey._callback = runtime.emergency_stop  # noqa: SLF001 - 模拟系统热键回调
+    runtime.start()
+    engine.snapshot = _snapshot(_world(100.0))
+    engine.pulse()
+    if "right" not in transport.pressed:
+        raise AssertionError("急停前应正在按住方向键")
+    hotkey.trigger()  # 等价于用户按 F12
+    if transport.pressed:
+        raise AssertionError(f"急停后仍粘键: {sorted(transport.pressed)}")
+    if not runtime.paused or not runtime.arbiter.paused:
+        raise AssertionError("急停后应进入暂停态")
+    if runtime.navigator.plan is not None:
+        raise AssertionError("急停后应清空路线，避免恢复时按旧路线走")
+    before = len(transport.history)
+    engine.pulse()
+    engine.pulse()
+    if len(transport.history) != before:
+        raise AssertionError("暂停期间不得再下发任何按键")
+    runtime.resume()
+    if runtime.paused:
+        raise AssertionError("resume 后应解除暂停")
+    runtime.stop()
+    return f"F12 全松键（history={len(transport.history)}）、暂停期间零发包、resume 可恢复"
+
+
+def runtime_missing_compiled_map() -> str:
+    """地图没有编译产物时不得崩溃，只记录错误并停手。"""
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+
+    def factory(map_id: int):
+        raise FileNotFoundError("no compiled")
+
+    runtime = BotRuntime(engine, service, patrol=patrol, planner_factory=factory, enable_hotkey=False)
+    runtime.start()
+    engine.snapshot = _snapshot(_world(100.0))
+    engine.pulse()
+    if "planner" not in runtime.last_error:
+        raise AssertionError(f"应记录规划器错误，实际 {runtime.last_error!r}")
+    if runtime.navigator.plan is not None:
+        raise AssertionError("规划失败不应有路线")
+    runtime.stop()
+    return f"缺产物 → last_error={runtime.last_error.split(':')[0]}"
+
+
+def runtime_records_jsonl() -> str:
+    """主循环每帧写环形缓冲，可导出 .jsonl 供回放。"""
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+    compiled = _simple_compiled()
+    runtime = BotRuntime(
+        engine, service, patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(compiled), enable_hotkey=False,
+    )
+    runtime.start()
+    engine.snapshot = _snapshot(_world(100.0))
+    for _ in range(5):
+        engine.pulse()
+    if len(runtime.recorder) == 0:
+        raise AssertionError("主循环应写入环形缓冲")
+    with tempfile.TemporaryDirectory() as folder:
+        path = runtime.export_replay(Path(folder) / "scene.jsonl")
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(lines) != len(runtime.recorder):
+        raise AssertionError(f"导出帧数不一致 {len(lines)} vs {len(runtime.recorder)}")
+    runtime.stop()
+    return f"{len(lines)} 帧导出成功"
+
+
+def patrol_config_driven() -> str:
+    """航点与阈值都来自配置；缺字段直接报错。"""
+    import json
+
+    params = load_patrol_params()
+    for key in ("arrive_radius_px", "arrive_hold_sec", "plat_y_tolerance_px", "max_consecutive_skip"):
+        if key not in params:
+            raise AssertionError(f"缺字段 {key}")
+    if Patrol([Waypoint(x=1.0)]).current is None:
+        raise AssertionError("航点未生效")
+
+    with tempfile.TemporaryDirectory() as folder:
+        broken = Path(folder) / "p.json"
+        broken.write_text(json.dumps({"patrol": {"arrive_radius_px": 1}}), encoding="utf-8")
+        try:
+            load_patrol_params(broken)
+        except ValueError as exc:
+            if "patrol" not in str(exc):
+                raise AssertionError(f"缺字段应点名 patrol: {exc}")
+        else:
+            raise AssertionError("缺字段必须报错")
+    return f"阈值来自配置（hold={params['arrive_hold_sec']:g}s），缺字段直接报错"
+
+
+def waypoints_by_map() -> str:
+    """航点按 map_id 独立配置；未配置/文件缺失都返回空表而不是抛异常。"""
+    import json
+
+    from brain.patrol import load_waypoints
+
+    default = load_waypoints(104040000)
+    if len(default) < 2:
+        raise AssertionError(f"104040000 应配置航点，实际 {len(default)} 个")
+    plats = {item.plat_id for item in default}
+    if len(plats) < 2:
+        raise AssertionError(f"应包含跨层航点（多个平台），实际 {plats}")
+    if load_waypoints(999999999):
+        raise AssertionError("未配置的地图应返回空表")
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "waypoints.json"
+        path.write_text(
+            json.dumps({"maps": {"7": {"waypoints": [{"x": 10, "plat_id": 3}, {"x": 20}]}}}),
+            encoding="utf-8",
+        )
+        got = load_waypoints(7, path)
+        if [item.plat_id for item in got] != [3, None]:
+            raise AssertionError(f"按 map_id 读取失败: {got}")
+        if load_waypoints(8, path):
+            raise AssertionError("另一张图不应串用航点")
+        if load_waypoints(7, Path(folder) / "missing.json"):
+            raise AssertionError("文件缺失应返回空表")
+
+        # patrol 用 map_id 直接装配
+        patrol = Patrol(map_id=7, waypoint_path=path)
+        if len(patrol.waypoints) != 2:
+            raise AssertionError("Patrol(map_id=...) 未按图装配航点")
+    return f"104040000 有 {len(default)} 个航点（平台 {sorted(plats)}），未配置/缺失均返回空表"
+
+
+def runtime_map_switch_waypoints() -> str:
+    """换图后自动加载该图航点，不沿用上一张图。"""
+    import json
+
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    compiled = _simple_compiled(1)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "waypoints.json"
+        path.write_text(
+            json.dumps({"maps": {
+                "1": {"waypoints": [{"x": 100, "plat_id": 0}]},
+                "2": {"waypoints": [{"x": 200, "plat_id": 0}, {"x": 300, "plat_id": 0}]},
+            }}),
+            encoding="utf-8",
+        )
+        runtime = BotRuntime(
+            engine, service,
+            patrol=Patrol(map_id=1, waypoint_path=path),
+            planner_factory=lambda map_id: PathPlanner(compiled),
+            waypoint_path=path,
+            enable_hotkey=False,
+        )
+        runtime.start()
+        engine.snapshot = _snapshot(_world(10.0), map_id=1)
+        engine.pulse()
+        if len(runtime.patrol.waypoints) != 1:
+            raise AssertionError(f"地图 1 应有 1 个航点，实际 {len(runtime.patrol.waypoints)}")
+        engine.snapshot = _snapshot(_world(10.0), map_id=2)
+        engine.pulse()
+        if len(runtime.patrol.waypoints) != 2:
+            raise AssertionError(f"换到地图 2 后应有 2 个航点，实际 {len(runtime.patrol.waypoints)}")
+        if runtime.patrol.index != 0:
+            raise AssertionError("换图后航点索引应归零")
+        runtime.stop()
+    return "地图 1 → 1 个航点；切到地图 2 → 2 个航点且索引归零"
+
+
+def runtime_route_failure_skips_waypoint() -> str:
+    """同一航点反复重规划要能自愈：回写失败边 + 超限跳过，不能死循环。"""
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    patrol = Patrol(
+        [Waypoint(x=100.0, plat_id=0), Waypoint(x=400.0, plat_id=0)], params=_params()
+    )
+    compiled = _simple_compiled()
+    planner = PathPlanner(compiled)
+    clock = [0.0]
+    # 缩短单步超时，让「失败→重规划」在测试里几秒内跑完
+    fast_nav = Navigator(params={**load_navigator_params(), "step_timeout_sec": 0.4})
+    runtime = BotRuntime(
+        engine, service, patrol=patrol,
+        planner_factory=lambda map_id: planner,
+        navigator=fast_nav,
+        clock=lambda: clock[0],
+        enable_hotkey=False,
+    )
+    runtime.start()
+    engine.snapshot = _snapshot(_world(10.0))
+    for _ in range(400):
+        clock[0] += 1.0 / 60.0
+        engine.pulse()  # 角色永远不动 → 单步超时 → 反复 REPLAN
+        if patrol.index != 0:
+            break
+    if patrol.index == 0:
+        raise AssertionError("同一航点持续失败后应跳过")
+    if not runtime.last_error:
+        raise AssertionError("应记录 route_failed")
+    runtime.stop()
+    return f"持续失败后跳到航点 {patrol.index}（len(penalties)={len(planner.penalties())}）"
+
+
+def runtime_clears_penalty_on_finish() -> str:
+    """路线走完（最后一步）也必须清零失败边，否则成功过的边会一直被加权。"""
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    planner = PathPlanner(_simple_compiled())
+    patrol = Patrol([Waypoint(x=200.0, plat_id=0)], params=_params())
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: planner,
+        enable_hotkey=False,
+    )
+    runtime.start()
+    engine.snapshot = _snapshot(_world(100.0))
+    engine.pulse()
+    step = runtime.navigator.current_step()
+    if step is None:
+        raise AssertionError("应规划出一步")
+    planner.note_failure(step)  # 模拟上一次尝试失败过
+    if planner.penalties().get(edge_key(step)) != 1:
+        raise AssertionError(f"失败计数未记录: {planner.penalties()}")
+    for x in (140.0, 180.0, 195.0, 200.0, 200.0, 200.0, 200.0):
+        engine.snapshot = _snapshot(_world(x))
+        engine.pulse()
+    if planner.penalties():
+        raise AssertionError(f"最后一步走完也应清零失败边: {planner.penalties()}")
+    runtime.stop()
+    return "单步路线完成 → note_success 清零失败边"
+
+
+def navigator_clears_plan_on_finish() -> str:
+    """路线走完后必须清空 plan，否则 runtime 会永久停在 IDLE 不再规划。"""
+    nav = Navigator(params=load_navigator_params())
+    step = RouteStep(
+        action="WALK", src_plat_id=0, dst_plat_id=0, src_x=0.0, src_y=300.0,
+        dst_x=20.0, dst_y=300.0, is_static=True, cost=20.0,
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    x = 0.0
+    for _ in range(600):
+        x = min(20.0, x + 2.0)
+        result = nav.update(_world(x), 1.0 / 60.0)
+        if result.finished:
+            break
+    if not result.finished:
+        raise AssertionError("应当走完")
+    if nav.plan is not None:
+        raise AssertionError("finished 后 plan 必须清空，否则主循环不会重新规划")
+    if nav.update(_world(x), 1.0 / 60.0).state != "IDLE":
+        raise AssertionError("无路线时应为 IDLE")
+    return "走完后 plan=None、状态 IDLE，主循环可重新规划"
+
+
+def navigator_walk_skips_align() -> str:
+    """WALK 步不该先对齐（会对齐到身后的 src_x 导致原地左右震荡）。"""
+    nav = Navigator(params=load_navigator_params())
+    step = RouteStep(
+        action="WALK", src_plat_id=0, dst_plat_id=0, src_x=1428.0, src_y=215.0,
+        dst_x=1200.0, dst_y=215.0, is_static=True, cost=228.0,
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    result = nav.update(_world(1402.0, 215.0), 1.0 / 60.0)
+    if result.state != "EXEC":
+        raise AssertionError(f"WALK 应直接进 EXEC，实际 {result.state} {result.keys}")
+    if "left" not in result.keys:
+        raise AssertionError(f"应向左走向 dst_x，实际 {result.keys}")
+    return "WALK 首帧即 EXEC 并朝 dst_x 走"
+
+
+def navigator_walk_stall_replans() -> str:
+    """WALK 卡住（怪物挡路 / 人物倒地）不许靠跳自救，必须迅速交回上层换路。"""
+    params = load_navigator_params()
+    nav = Navigator(params=params)
+    step = RouteStep(
+        action="WALK", src_plat_id=0, dst_plat_id=0, src_x=0.0, src_y=215.0,
+        dst_x=200.0, dst_y=215.0, is_static=True, cost=200.0,
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    jumped = False
+    result = None
+    elapsed = 0.0
+    while elapsed < params["walk_stall_sec"] + 0.5:
+        result = nav.update(_world(10.0), 1.0 / 60.0)  # 位置恒定：卡住
+        elapsed += 1.0 / 60.0
+        if "alt" in result.keys:
+            jumped = True
+        if result.replan:
+            break
+    if jumped:
+        raise AssertionError("WALK 卡住时不应按跳跃键（现场表现就是原地傻跳）")
+    if result is None or not result.replan:
+        raise AssertionError(f"{params['walk_stall_sec']}s 无进展应 REPLAN，实际 {result}")
+    if result.reason != "walk_stalled":
+        raise AssertionError(f"重规划原因应为 walk_stalled，实际 {result.reason}")
+    return f"WALK 停住 {params['walk_stall_sec']}s → walk_stalled，全程不跳"
+
+
+def hotkey_dry_run() -> str:
+    """dry_run 下 trigger() 等价于按 F12；注册失败/被占用要能上报组合与告警。"""
+    hits = []
+    hotkey = EmergencyHotkey(lambda: hits.append(1), dry_run=True)
+    hotkey.start()  # dry_run 不启线程
+    hotkey.trigger()
+    hotkey.trigger()
+    hotkey.stop()
+    if len(hits) != 2 or hotkey.trigger_count != 2:
+        raise AssertionError("回调次数不符")
+    if hotkey.running:
+        raise AssertionError("dry_run 不应启动监听线程")
+    if hotkey.combination != "":
+        raise AssertionError("未注册时组合应为空")
+
+    # 上层必须能看到热键告警：F12 被占用时急停靠 Ctrl+F12 或 UI 按钮。
+    hotkey.warning = "F12 已被其它程序占用"
+    hotkey._registered = True  # noqa: SLF001
+    hotkey._modifiers = 0x0002  # noqa: SLF001
+    if hotkey.combination != "Ctrl+F12":
+        raise AssertionError(f"组合描述错误: {hotkey.combination}")
+    return "trigger 两次回调两次；未注册时组合为空；Ctrl+F12 组合与告警可上报"
+
+
+def module_purity() -> str:
+    """brain 核心不得 import 硬件/截图/其他层。"""
+    root = Path(__file__).resolve().parent
+    problems: list[str] = []
+    checked = 0
+    for path in sorted(root.glob("*.py")):
+        if path.name.endswith("self_test.py"):
+            continue
+        checked += 1
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] in _FORBIDDEN_IMPORTS:
+                        problems.append(f"{path.name}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.split(".")[0] in _FORBIDDEN_IMPORTS:
+                    problems.append(f"{path.name}: from {node.module}")
+    if problems:
+        raise AssertionError("; ".join(problems))
+    return f"modules={checked}，无硬件/截图/跨层依赖"
+
+
+_TESTS = (
+    ("patrol_debounce", patrol_arrive_debounce),
+    ("patrol_sticky", patrol_platform_sticky),
+    ("patrol_skip", patrol_skip_unreachable),
+    ("runtime_unreachable", runtime_unreachable_does_not_override),
+    ("runtime_multi_scc", runtime_multi_scc_scopes_to_reachable),
+    ("runtime_handover", runtime_handover_clears_stale_layer),
+    ("runtime_midair", runtime_midair_no_start_waits),
+    ("runtime_drop_combat", runtime_drop_walk_keeps_combat),
+    ("runtime_keys", runtime_plans_and_sends_keys),
+    ("runtime_startup", runtime_startup_standby),
+    ("runtime_standby", runtime_standby_allows_override),
+    ("runtime_soft_stop", runtime_soft_stop_allows_override),
+    ("runtime_lie_autoclick", runtime_lie_detector_autoclick),
+    ("runtime_lie_autoclick_dynamic", runtime_lie_autoclick_dynamic_origin),
+    ("runtime_emergency", runtime_emergency_releases_all),
+    ("runtime_no_map", runtime_missing_compiled_map),
+    ("runtime_record", runtime_records_jsonl),
+    ("runtime_route_fail", runtime_route_failure_skips_waypoint),
+    ("nav_finish", navigator_clears_plan_on_finish),
+    ("nav_walk", navigator_walk_skips_align),
+    ("nav_walk_stall", navigator_walk_stall_replans),
+    ("penalty_clear", runtime_clears_penalty_on_finish),
+    ("patrol_config", patrol_config_driven),
+    ("waypoints_by_map", waypoints_by_map),
+    ("runtime_map_switch", runtime_map_switch_waypoints),
+    ("hotkey", hotkey_dry_run),
+    ("purity", module_purity),
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="T3.5 Patrol 与主循环单元测试")
+    parser.add_argument("--only", choices=[name for name, _ in _TESTS], default=None)
+    args = parser.parse_args(argv)
+
+    failures = 0
+    for name, test in _TESTS:
+        if args.only and name != args.only:
+            continue
+        try:
+            print(f"[PASS] {name}: {test()}")
+        except Exception as exc:
+            failures += 1
+            print(f"[FAIL] {name}: {type(exc).__name__}: {exc}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,67 @@
+{
+  "_comment": "T6.1 手动禁用的危险边（按 map_id）。键 = [动作, 源平台, 目标平台, 绳梯]；UI 保存后由 reload_edge_blacklist 热生效。",
+  "maps": {
+    "105050000": [
+      [
+        "ROPE_GRAB",
+        5,
+        11,
+        6
+      ],
+      [
+        "JUMP",
+        5,
+        6,
+        null
+      ],
+      [
+        "JUMP",
+        12,
+        13,
+        null
+      ],
+      [
+        "DROP",
+        12,
+        13,
+        null
+      ],
+      [
+        "CLIMB_DOWN",
+        5,
+        9,
+        1
+      ],
+      [
+        "CLIMB_DOWN",
+        9,
+        11,
+        4
+      ],
+      [
+        "DROP",
+        9,
+        11,
+        null
+      ],
+      [
+        "JUMP",
+        9,
+        11,
+        null
+      ],
+      [
+        "CLIMB",
+        11,
+        6,
+        6
+      ],
+      [
+        "CLIMB_DOWN",
+        12,
+        13,
+        8
+      ]
+    ]
+  }
+}

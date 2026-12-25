@@ -1,0 +1,80 @@
+{
+  "char_w": 51,
+  "char_h": 72,
+  "feature_w": 29,
+  "feature_h": 22,
+  "offset_from_feet_y": 41,
+  "offset_from_center_x": 4.0,
+  "calibrated_facing": "right",
+  "feature_shape": "polygon",
+  "feature_polygon_right": [
+    [
+      14,
+      0
+    ],
+    [
+      2,
+      1
+    ],
+    [
+      0,
+      12
+    ],
+    [
+      5,
+      20
+    ],
+    [
+      16,
+      21
+    ],
+    [
+      25,
+      21
+    ],
+    [
+      28,
+      11
+    ],
+    [
+      24,
+      2
+    ]
+  ],
+  "feature_polygon_left": [
+    [
+      14,
+      0
+    ],
+    [
+      26,
+      1
+    ],
+    [
+      28,
+      12
+    ],
+    [
+      23,
+      20
+    ],
+    [
+      12,
+      21
+    ],
+    [
+      3,
+      21
+    ],
+    [
+      0,
+      11
+    ],
+    [
+      4,
+      2
+    ]
+  ],
+  "feature_mask_pixels": 528,
+  "created_at": "2026-12-21T19:21:50"
+}

@@ -1,0 +1,8 @@
+{
+  "_comment": "方案A：刷怪点 → 平台猎区 → 巡逻航点（planner.spawn_waypoints 读取）。阈值变更后需重新生成 config/waypoints.json。",
+  "cluster_gap_px": 220.0,
+  "max_zone_width_px": 360.0,
+  "waypoint_edge_margin_px": 32.0,
+  "snap_y_tolerance_px": 28.0,
+  "max_waypoints_per_map": 60
+}

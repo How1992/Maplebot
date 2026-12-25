@@ -1,0 +1,18 @@
+{
+  "device_index": 0,
+  "backend": "dshow",
+  "width": 1920,
+  "height": 1080,
+  "fps": 60,
+  "roi": [
+    277,
+    167,
+    1366,
+    768
+  ],
+  "auto_detect_window": true,
+  "window_size": [
+    1366,
+    768
+  ]
+}

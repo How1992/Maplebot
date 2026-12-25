@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "assets": {
+    "player_nametag.png": {
+      "kind": "screenshot",
+      "client_size": [
+        1366,
+        768
+      ],
+      "scale_rule": "height",
+      "pixel_scale": 1.0,
+      "original": "player_nametag__source_1366x768_00818119d9d6.png",
+      "sha256": "00818119d9d6e35d02657cba464cfa37f5785de4b2ea00702099e9eb47d12e03"
+    },
+    "player_body.png": {
+      "kind": "screenshot",
+      "client_size": [
+        1366,
+        768
+      ],
+      "scale_rule": "height",
+      "pixel_scale": 1.0,
+      "original": "player_body__source_1366x768_f7b8b7d7d9ac.png",
+      "sha256": "f7b8b7d7d9aceb3ad672b5f8bf53dbc3a15d6ad8099b3c01b2881c3e038c80e2",
+      "geometry_sha256": "bfdb468fee6335e7befc6d0c3a65cb16fc633ffa9fb8416140b59cf7c03660cd"
+    },
+    "player_feature_right.png": {
+      "kind": "screenshot",
+      "client_size": [
+        1366,
+        768
+      ],
+      "scale_rule": "height",
+      "pixel_scale": 1.0,
+      "original": "player_feature_right__source_1366x768_d044642fa81b.png",
+      "sha256": "d044642fa81b1d6da393abcbc4e20ed5f30871770a6765ae5f62d4963a78ae6a",
+      "geometry_sha256": "bfdb468fee6335e7befc6d0c3a65cb16fc633ffa9fb8416140b59cf7c03660cd"
+    },
+    "player_feature_left.png": {
+      "kind": "screenshot",
+      "client_size": [
+        1366,
+        768
+      ],
+      "scale_rule": "height",
+      "pixel_scale": 1.0,
+      "original": "player_feature_left__source_1366x768_36bcdd072cd1.png",
+      "sha256": "36bcdd072cd1c33fecb06ea5fd2dd805660804b1beccbf45a268099a00ded4c3",
+      "geometry_sha256": "bfdb468fee6335e7befc6d0c3a65cb16fc633ffa9fb8416140b59cf7c03660cd"
+    },
+    "player_feature_mask_right.png": {
+      "kind": "screenshot",
+      "client_size": [
+        1366,
+        768
+      ],
+      "scale_rule": "height",
+      "pixel_scale": 1.0,
+      "original": "player_feature_mask_right__source_1366x768_29031314ff0a.png",
+      "sha256": "29031314ff0ae5f520cfcd4351abbc421f5ef3209458a849d33db9f421526a6f",
+      "geometry_sha256": "bfdb468fee6335e7befc6d0c3a65cb16fc633ffa9fb8416140b59cf7c03660cd"
+    },
+    "player_feature_mask_left.png": {
+      "kind": "screenshot",
+      "client_size": [
+        1366,
+        768
+      ],
+      "scale_rule": "height",
+      "pixel_scale": 1.0,
+      "original": "player_feature_mask_left__source_1366x768_efb94fac52f0.png",
+      "sha256": "efb94fac52f0acd3174565513760db59033d39a88de5b319426816b916ea97fa",
+      "geometry_sha256": "bfdb468fee6335e7befc6d0c3a65cb16fc633ffa9fb8416140b59cf7c03660cd"
+    }
+  }
+}

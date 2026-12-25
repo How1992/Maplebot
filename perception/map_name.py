@@ -1,0 +1,326 @@
+"""第 1 层地图名 OCR 适配层（T2.2）：调用 vendor ``map_resolver.py``，输出 map_id。
+
+实现参考 ``player_localization_standalone_withguide/player_localization_lab/auto_map.py``：
+
+- 视觉线程只做 4Hz 的标题区域签名哨兵（``stable_title_signature``）：标题蓝底文字带
+  发生可见变化（切图/弹窗遮挡结束）才立即触发复识别，稳定的已确认地图不反复烧 OCR；
+- 只把 ``title_bounds`` 检测出的紧凑小地图标题裁剪交给 OCR（resolver 内部
+  ``map_title_bounds`` 置为恒等），避免把整帧或小地图画布送进 OCR，也避免主线程
+  与后台线程共享采集缓冲；
+- 候选 MapID 连续命中 ``confirm_hits`` 次才提交；OCR 失败/乱码只清候选，不清已确认
+  地图，避免 HUD 地图绑定闪断；
+- 1x 原图未命中时按需调用 vendor 的高精度兜底（3x 放大 + 白字提纯）：源码默认优先
+  OneOCR（二进制资源不随源码分发，缺失时回退 RapidOCR），RapidOCR 在 12~14px
+  点阵标题上容易把“蚂蚁洞Ⅰ”读成“妈蚊润I”，白字提纯可稳定救回。
+
+线程约束：``request`` 在视觉线程 60Hz 调用，只做轻量裁剪/签名比较；阻塞 OCR 在
+``map-name-ocr`` 后台线程执行；OCR 引擎本身仍由 vendor 跑在独立子进程中。
+"""
+
+from __future__ import annotations
+
+import tempfile
+import threading
+import time
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# 用户已解码的地图表（名称/别名 → MapID）；缺失时退回 config 下的同名表。
+_DEFAULT_LOCAL_MAPS = _PROJECT_ROOT / "data" / "client" / "local_maps.json"
+_FALLBACK_LOCAL_MAPS = _PROJECT_ROOT / "config" / "local_maps.json"
+_DEFAULT_CUSTOM_MOBS = _PROJECT_ROOT / "config" / "custom_map_mobs.json"
+_ASSET_CACHE = Path(tempfile.gettempdir()) / "maplebot-asset-cache"
+_TITLE_CHECK_SEC = 0.25
+_TITLE_CHANGE_THRESHOLD = 4.0
+
+
+def title_bounds(frame: np.ndarray) -> tuple[int, int, int, int]:
+    """参考源码 ``auto_map.title_bounds``：只框小地图标题蓝条，不含滚动地图画布。"""
+    h, w = frame.shape[:2]
+    sample = frame[: min(h, 180), : min(w, 600)]
+    if sample.size == 0:
+        return 0, 0, min(w, 520), min(h, 140)
+    hsv = cv2.cvtColor(sample, cv2.COLOR_BGR2HSV)
+    blue = cv2.inRange(
+        hsv, np.array([85, 20, 85], np.uint8), np.array([115, 155, 245], np.uint8)
+    )
+    blue = cv2.morphologyEx(blue, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(blue, 8)
+    candidates = []
+    for x, y, bw, bh, area in stats[1:]:
+        # 与源码一致：紧凑蓝底标题条（两行标题约 2.08:1）才作为标题区域。
+        if (
+            x <= 30 and y <= 45 and 120 <= bw <= 550 and 30 <= bh <= 140
+            and 2.3 <= bw / bh <= 10 and area >= bw * bh * 0.45
+            and x + bw < sample.shape[1] and y + bh < sample.shape[0]
+        ):
+            candidates.append((int(area), int(x), int(y), int(bw), int(bh)))
+    if candidates:
+        _, x, y, bw, bh = max(candidates)
+        return max(0, x - 2), max(0, y - 2), min(w, x + bw + 2), min(h, y + bh + 2)
+    return 0, 0, min(w, 520), min(h, 140)
+
+
+class MapNameAdapter:
+    """小地图标题 OCR → 地图名 → map_id（后台线程）。"""
+
+    def __init__(
+        self,
+        local_maps_file: str | None = None,
+        ocr_roi: dict | None = None,
+        interval: float = 1.0,
+        confirmed_interval: float = 10.0,
+        confirm_hits: int = 2,
+        precision_cooldown: float = 30.0,
+    ) -> None:
+        from vendor import ensure_paths
+
+        ensure_paths()
+        from src.vision.asset_downloader import AssetDownloader
+        from src.vision.map_resolver import MapResolver
+        from src.vision.map_title_review import stable_title_signature
+
+        self._title_bounds = title_bounds
+        self._stable_title_signature = stable_title_signature
+        self._resolver = MapResolver(
+            # 只用本地 WZ/本地地图表；输出目录放系统临时目录，避免写入 vendor 源码树。
+            downloader=AssetDownloader(output_dir=str(_ASSET_CACHE), allow_online=False),
+            ocr_roi=ocr_roi,
+            local_maps_file=str(
+                local_maps_file
+                or (_DEFAULT_LOCAL_MAPS if _DEFAULT_LOCAL_MAPS.is_file() else _FALLBACK_LOCAL_MAPS)
+            ),
+            custom_mobs_file=str(_DEFAULT_CUSTOM_MOBS),
+        )
+        # 与参考源码一致：后续 OCR 只接收标题栏裁剪，resolver 内不再二次找框。
+        self._resolver.map_title_bounds = (
+            lambda image: (0, 0, int(image.shape[1]), int(image.shape[0]))
+        )
+        self._interval = float(interval)
+        self._confirmed_interval = float(confirmed_interval)
+        if self._interval <= 0.0 or self._confirmed_interval <= 0.0:
+            raise ValueError("map_name interval / confirmed_interval 必须为正")
+        self._confirm_hits = max(1, int(confirm_hits))
+        self._precision_cooldown = float(precision_cooldown)
+
+        self._lock = threading.RLock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._pending: tuple[np.ndarray, int] | None = None
+        self._latest_crop: np.ndarray | None = None
+        self._title_epoch = 0
+        self._check_at = 0.0
+        self._next_at = 0.0
+        self._last_signature: np.ndarray | None = None
+        self._last_bounds = (0, 0, 0, 0)
+        self._inflight = False
+        self._thread: threading.Thread | None = None
+
+        self._map_id: int | None = None
+        self._map_name = ""
+        self._candidate_id: int | None = None
+        self._candidate_hits = 0
+        self._precision_at = 0.0
+        self._failures = 0
+        self.unmatched_name = ""
+        self.last_ocr_ms = 0.0
+        self.last_error = ""
+
+    # ---- 对外状态 -------------------------------------------------------
+
+    @property
+    def map_id(self) -> int | None:
+        with self._lock:
+            return self._map_id
+
+    @property
+    def map_name(self) -> str:
+        with self._lock:
+            return self._map_name
+
+    @property
+    def ocr_backend(self) -> str:
+        engine = getattr(self._resolver, "ocr", None)
+        return str(getattr(engine, "backend_name", "pending"))
+
+    # ---- 生命周期 -------------------------------------------------------
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="map-name-ocr", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    def close(self) -> None:
+        self.stop()
+        self._resolver.close_ocr()
+
+    def request(self, frame: np.ndarray) -> None:
+        """视觉线程入口：4Hz 标题签名哨兵 + 到点提交最新标题裁剪（latest-wins）。"""
+        if frame is None or frame.size == 0:
+            return
+        now = time.perf_counter()
+        if now - self._check_at >= _TITLE_CHECK_SEC or self._last_signature is None:
+            self._check_at = now
+            bounds = self._title_bounds(frame)
+            h, w = frame.shape[:2]
+            x1 = max(0, min(int(bounds[0]), w - 1))
+            y1 = max(0, min(int(bounds[1]), h - 1))
+            x2 = max(x1 + 1, min(int(bounds[2]), w))
+            y2 = max(y1 + 1, min(int(bounds[3]), h))
+            # 裁剪成独立小块：视觉线程与后台 OCR 线程不再共享采集帧缓冲。
+            crop = np.array(frame[y1:y2, x1:x2], copy=True)
+            try:
+                signature = self._stable_title_signature(crop)
+            except Exception:
+                signature = None
+            changed = self._last_signature is None
+            if not changed and signature is not None and self._last_signature is not None:
+                if signature.shape != self._last_signature.shape:
+                    changed = True
+                else:
+                    diff = np.abs(
+                        signature.astype(np.float32) - self._last_signature.astype(np.float32)
+                    )
+                    changed = float(np.mean(diff)) > _TITLE_CHANGE_THRESHOLD
+            if changed:
+                if self._last_signature is not None:
+                    # 标题区域可见变化（切图/弹窗遮挡结束）：作废旧候选并尽快复识别。
+                    with self._lock:
+                        self._candidate_id = None
+                        self._candidate_hits = 0
+                    self._title_epoch += 1
+                    self._failures = 0
+                    self._precision_at = 0.0
+                    self._next_at = (
+                        min(self._next_at, now + 0.35)
+                        if self._next_at > 0.0
+                        else now + 0.35
+                    )
+                if signature is not None:
+                    self._last_signature = signature.copy()
+            self._last_bounds = (x1, y1, x2, y2)
+            self._latest_crop = crop
+        if self._latest_crop is None or self._inflight or now < self._next_at:
+            return
+        with self._lock:
+            if self._pending is not None:
+                return
+            self._pending = (self._latest_crop, self._title_epoch)
+            self._latest_crop = None
+        self._inflight = True
+        self._next_at = now + max(0.2, self._interval)
+        self._wake.set()
+
+    # ---- 后台线程 -------------------------------------------------------
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            item = self._take()
+            if item is None:
+                self._wake.wait(0.05)
+                self._wake.clear()
+                continue
+            crop, epoch = item
+            try:
+                self._recognize(crop, epoch)
+            except Exception as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"
+            finally:
+                self._inflight = False
+
+    def _take(self) -> tuple[np.ndarray, int] | None:
+        with self._lock:
+            item = self._pending
+            self._pending = None
+        return item
+
+    def _recognize(self, frame: np.ndarray, epoch: int | None = None) -> None:
+        started = time.perf_counter()
+
+        def _stale() -> bool:
+            if epoch is not None and epoch != self._title_epoch:
+                now = time.perf_counter()
+                self._next_at = min(self._next_at, now + 0.2) if self._next_at > 0.0 else now + 0.2
+                return True
+            return False
+
+        if _stale():
+            return
+        name = self._resolver.extract_map_name_from_frame(frame)
+        info = self._resolver.resolve_map_id_by_name(name) if name else None
+        if _stale():
+            return
+        if info is None and self._allow_precision():
+            refined = self._resolver._extract_map_name_timed(
+                frame, high_precision=True, pass_name="fallback3x"
+            )
+            if refined:
+                refined_info = self._resolver.resolve_map_id_by_name(refined)
+                if refined_info is not None:
+                    name, info = refined, refined_info
+        self.last_ocr_ms = (time.perf_counter() - started) * 1000.0
+        if _stale():
+            return
+        self._commit(name, info)
+
+    def _allow_precision(self) -> bool:
+        now = time.perf_counter()
+        if now < self._precision_at:
+            return False
+        self._precision_at = now + self._precision_cooldown
+        return True
+
+    def _commit(self, name: str | None, info: dict | None) -> None:
+        now = time.perf_counter()
+        if not info:
+            with self._lock:
+                self._candidate_id = None
+                self._candidate_hits = 0
+            self.unmatched_name = name or ""
+            self._failures += 1
+            # 失败退避：未识别时逐次放缓，避免弹窗遮挡/非地图画面时持续烧 OCR。
+            backoff = self._interval * (2 ** min(max(self._failures - 1, 0), 3))
+            self._next_at = now + min(3.0, backoff)
+            return
+        self.unmatched_name = ""
+        self._failures = 0
+        candidate = int(info["map_id"])
+        with self._lock:
+            current = self._map_id
+        if candidate == current:
+            with self._lock:
+                self._candidate_id = None
+                self._candidate_hits = 0
+                if not self._map_name and info.get("chinese_name"):
+                    self._map_name = str(info.get("chinese_name"))
+            self._next_at = now + self._confirmed_interval
+            return
+        with self._lock:
+            if candidate == self._candidate_id:
+                self._candidate_hits += 1
+            else:
+                self._candidate_id = candidate
+                self._candidate_hits = 1
+            hits = self._candidate_hits
+        if hits < self._confirm_hits:
+            # 候选 MapID 需要隔一帧再确认一次，避免单帧误识别导致切图。
+            self._next_at = now + min(self._interval, 0.75)
+            return
+        with self._lock:
+            self._map_id = candidate
+            self._map_name = str(info.get("chinese_name") or name or "")
+            self._candidate_id = None
+            self._candidate_hits = 0
+        self._next_at = now + self._confirmed_interval

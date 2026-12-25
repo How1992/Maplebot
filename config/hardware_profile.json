@@ -1,0 +1,12 @@
+{
+  "mode": "single",
+  "transport": "ch9329",
+  "port": "COM3",
+  "baudrate": 115200,
+  "dry_run": false,
+  "wire_delay_ms": 2.0,
+  "single_window_title": "北斗",
+  "single_window_process": "BeiDou.exe",
+  "single_window_handle": 0,
+  "_comment": "T6.1 硬件配置；串口/连接不能热插拔，修改后下次启动生效。"
+}

@@ -1,0 +1,6 @@
+{
+  "job_id": 230,
+  "job_name": "牧师",
+  "include_previous_jobs": true,
+  "buff_renew_lead_sec": 5.0
+}

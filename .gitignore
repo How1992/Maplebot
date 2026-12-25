@@ -1,0 +1,9 @@
+# Python 虚拟环境和缓存
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# 运行数据和日志
+data/
+logs/

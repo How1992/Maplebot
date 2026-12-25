@@ -1,0 +1,45 @@
+{
+  "_comment": "T6.2 物理半自动标定参数。所有阈值集中在此，代码不硬编码；修改后重启 runtime 生效。",
+  "walk": {
+    "trials": 3,
+    "min_success_trials": 2,
+    "hold_sec": 1.0,
+    "baseline_sec": 0.4,
+    "settle_sec": 0.25,
+    "tail_sec": 0.4,
+    "min_hold_sec": 0.5,
+    "min_platform_width_px": 400.0,
+    "stance_dy_max_px": 80.0,
+    "min_vx_ratio": 0.3,
+    "lag_bounds_sec": [-0.05, 0.6],
+    "baseline_max_spread_px": 3.0
+  },
+  "jump": {
+    "trials": 2,
+    "min_success_trials": 2,
+    "hold_sec": 0.06,
+    "baseline_sec": 0.4,
+    "tail_sec": 0.3,
+    "max_air_sec": 1.5,
+    "min_rise_px": 8.0,
+    "min_rise_step_ratio": 0.5,
+    "land_tolerance_px": 5.0,
+    "land_tolerance_step_ratio": 0.25,
+    "land_confirm_samples": 2,
+    "baseline_max_spread_px": 3.0,
+    "min_gravity": 500.0,
+    "max_gravity": 6000.0,
+    "min_jump_speed": 250.0,
+    "max_jump_speed": 1000.0
+  },
+  "safe_margin": {
+    "base_px": 25.0,
+    "reference_speed": 125.0,
+    "min_px": 25.0,
+    "max_px": 35.0
+  },
+  "limits": {
+    "trial_timeout_sec": 10.0,
+    "total_timeout_sec": 120.0
+  }
+}

@@ -1,0 +1,338 @@
+"""第 2 层 MOT 多目标跟踪（T4.4）：给每个怪物框稳定的 ``track_id`` 与新鲜度。
+
+为什么需要：YOLO 在受击闪白、技能特效遮挡、死亡消散期会漏检，
+直接用单帧检测会让「可攻击目标」疯狂跳变（打尸体 / 空挥 / 在两只怪间抖）。
+本层把逐帧检测串成轨迹，用 ``misses`` 与 ``obs_ts`` 表达「多久没被真实命中」。
+
+铁律（蓝图 T4.4 / 对照表 一-4、一-5、五-2）：
+
+1. **渲染连续性 ≠ 攻击判定**：掉帧时按阻尼外推维持框位（``extrapolated=True``），
+   但 ``obs_ts`` 只在**真实模型命中**时刷新，外推帧一律 ``is_fresh=False``；
+2. **失活回收双条件**：已确认轨迹超 ``recycle_buffer_sec`` 未更新即回收；
+   从未命中的新轨迹连续 ``recycle_misses`` 次漏检即回收（防误检残留）；
+3. **衰减外推**：``decay = max(decay_floor, 1 - decay_base * dt)``，速度逐帧衰减，
+   长时间漏检不会把框推出画面；
+4. **关联门限**：中心距 ≤ ``assoc_distance_px``，且（IoU ≥ ``assoc_min_iou``
+   或中心距 ≤ ``assoc_close_distance_px``）——近距离优先，避免两只怪贴脸时串轨。
+
+命名红线：本模块的轨迹类型叫 ``MobTrack``，禁止沿用参考实现的 ``TrackedMob``。
+纯 Python 无 IO，可离线单测与回放。
+"""
+
+from __future__ import annotations
+
+import json
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from contracts import ObservationPacket
+
+DEFAULT_COMBAT_PROFILE = Path(__file__).resolve().parent.parent / "config" / "combat_profile.json"
+
+_REQUIRED_KEYS = (
+    "assoc_distance_px",
+    "assoc_close_distance_px",
+    "assoc_min_iou",
+    "velocity_alpha",
+    "decay_base",
+    "decay_floor",
+    "recycle_buffer_sec",
+    "recycle_misses",
+    "new_track_grace_sec",
+)
+
+
+def load_mot_params(path: Path | str | None = None) -> dict:
+    """读取 ``combat_profile.mot`` 段；缺字段直接报错，不兜底默认值。"""
+    target = Path(path) if path is not None else DEFAULT_COMBAT_PROFILE
+    profile = json.loads(target.read_text(encoding="utf-8"))
+    section = profile.get("mot")
+    if not isinstance(section, dict):
+        raise ValueError("combat_profile 缺少 mot 段")
+    missing = [key for key in _REQUIRED_KEYS if key not in section]
+    if missing:
+        raise ValueError(f"combat_profile.mot 缺少字段: {missing}")
+    params = {key: float(section[key]) for key in _REQUIRED_KEYS}
+    if params["recycle_misses"] < 1:
+        raise ValueError("mot.recycle_misses 必须 ≥ 1")
+    if params["recycle_buffer_sec"] <= 0:
+        raise ValueError("mot.recycle_buffer_sec 必须为正")
+    return params
+
+
+@dataclass
+class MobTrack:
+    """一条怪物轨迹（内部可变；对外只输出字典快照）。"""
+
+    track_id: int
+    cls: int
+    name: str
+    score: float
+    bbox: tuple[float, float, float, float]
+    cx: float
+    cy: float
+    w: float
+    h: float
+    vx: float = 0.0
+    vy: float = 0.0
+    obs_ts: float = 0.0
+    frame_id: int = 0
+    hits: int = 0
+    misses: int = 0
+    last_ts: float = 0.0
+    bridged: bool = False
+    state: str = "live"
+
+    @property
+    def time_since_update(self) -> float:
+        return 0.0 if self.last_ts <= 0.0 else max(0.0, self._now - self.last_ts)
+
+    _now: float = field(default=0.0, repr=False)
+
+    def to_dict(self) -> dict:
+        return {
+            "track_id": self.track_id,
+            "cls": self.cls,
+            "name": self.name,
+            "score": self.score,
+            "bbox": self.bbox,
+            "cx": self.cx,
+            "cy": self.cy,
+            "w": self.w,
+            "h": self.h,
+            "vx": self.vx,
+            "vy": self.vy,
+            "obs_ts": self.obs_ts,
+            "frame_id": self.frame_id,
+            "hits": self.hits,
+            "misses": self.misses,
+            "time_since_update": self.time_since_update,
+            "bridged": self.bridged,
+            "extrapolated": self.misses > 0,
+            "state": self.state,
+        }
+
+
+class MonsterTracker:
+    """贪心关联 + 阻尼外推 + 双条件回收。``params`` 可注入（离线单测）。"""
+
+    def __init__(self, params: dict | None = None, profile_path: Path | str | None = None) -> None:
+        self._p = dict(params) if params is not None else load_mot_params(profile_path)
+        missing = [key for key in _REQUIRED_KEYS if key not in self._p]
+        if missing:
+            raise ValueError(f"combat_profile.mot 缺少字段: {missing}")
+        self._assoc = float(self._p["assoc_distance_px"])
+        self._close = float(self._p["assoc_close_distance_px"])
+        self._min_iou = float(self._p["assoc_min_iou"])
+        self._alpha = min(max(float(self._p["velocity_alpha"]), 0.0), 1.0)
+        self._decay_base = float(self._p["decay_base"])
+        self._decay_floor = float(self._p["decay_floor"])
+        self._buffer = float(self._p["recycle_buffer_sec"])
+        self._recycle_misses = int(self._p["recycle_misses"])
+        self._grace = float(self._p["new_track_grace_sec"])
+        self._tracks: list[MobTrack] = []
+        self._next_id = 1
+        self.recycled = 0
+        self.created = 0
+
+    # ---- 只读状态 -------------------------------------------------------
+
+    @property
+    def tracks(self) -> tuple[MobTrack, ...]:
+        return tuple(self._tracks)
+
+    def reset(self) -> None:
+        """切图 / 瞬移：丢弃全部轨迹，避免跨图串轨。"""
+        self._tracks.clear()
+
+    # ---- 每帧更新 -------------------------------------------------------
+
+    def update(self, packet: ObservationPacket) -> list[dict]:
+        """吃一帧检测结果，返回全部存活轨迹（含外推框）的字典快照。"""
+        ts = float(packet.ts)
+        detections = [item for item in (packet.monsters or ()) if _valid(item)]
+        for track in self._tracks:
+            self._predict(track, ts)
+
+        pairs = self._associate(detections)
+        matched_tracks: set[int] = set()
+        matched_dets: set[int] = set()
+        for track_index, det_index, _distance in pairs:
+            self._apply(self._tracks[track_index], detections[det_index], ts)
+            matched_tracks.add(track_index)
+            matched_dets.add(det_index)
+
+        for index, track in enumerate(self._tracks):
+            if index in matched_tracks:
+                continue
+            track.misses += 1
+            track._now = ts
+
+        for index, item in enumerate(detections):
+            if index in matched_dets:
+                continue
+            self._tracks.append(self._spawn(item, ts))
+
+        self._recycle(ts)
+        return [track.to_dict() for track in self._tracks]
+
+    # ---- 预测 / 更新 ----------------------------------------------------
+
+    def _predict(self, track: MobTrack, ts: float) -> None:
+        """阻尼外推：速度按 decay 衰减，长时间漏检也不会飞出画面。"""
+        track._now = ts
+        dt = ts - track.last_ts if track.last_ts > 0.0 else 0.0
+        if dt <= 0.0:
+            return
+        decay = max(self._decay_floor, 1.0 - self._decay_base * dt)
+        track.vx *= decay
+        track.vy *= decay
+        track.cx += track.vx * dt
+        track.cy += track.vy * dt
+        track.bbox = (
+            track.cx - track.w * 0.5,
+            track.cy - track.h * 0.5,
+            track.cx + track.w * 0.5,
+            track.cy + track.h * 0.5,
+        )
+
+    def _apply(self, track: MobTrack, item: dict, ts: float) -> None:
+        """关联成功：更新位置/速度/命中时间，misses 清零。"""
+        dt = ts - track.last_ts if track.last_ts > 0.0 else 0.0
+        cx = float(item["cx"])
+        cy = float(item["cy"])
+        if dt > 1e-3:
+            measured_vx = (cx - track.cx) / dt
+            measured_vy = (cy - track.cy) / dt
+            track.vx = self._alpha * measured_vx + (1.0 - self._alpha) * track.vx
+            track.vy = self._alpha * measured_vy + (1.0 - self._alpha) * track.vy
+        track.cx, track.cy = cx, cy
+        track.bbox = tuple(float(value) for value in item["bbox"])
+        track.w = float(item.get("w", track.w))
+        track.h = float(item.get("h", track.h))
+        track.score = float(item.get("score", track.score))
+        track.cls = int(item.get("cls", track.cls))
+        track.name = str(item.get("name", track.name))
+        track.bridged = bool(item.get("bridged", False))
+        track.state = str(item.get("state", "live"))
+        # 铁律 1：obs_ts 只认真实模型命中；外推帧绝不刷新。
+        track.obs_ts = float(item.get("obs_ts", ts))
+        track.frame_id = int(item.get("frame_id", 0))
+        track.hits += 1
+        track.misses = 0
+        track.last_ts = ts
+        track._now = ts
+
+    def _spawn(self, item: dict, ts: float) -> MobTrack:
+        self.created += 1
+        track = MobTrack(
+            track_id=self._next_id,
+            cls=int(item["cls"]),
+            name=str(item.get("name", "")),
+            score=float(item.get("score", 0.0)),
+            bbox=tuple(float(value) for value in item["bbox"]),
+            cx=float(item["cx"]),
+            cy=float(item["cy"]),
+            w=float(item.get("w", 0.0)),
+            h=float(item.get("h", 0.0)),
+            obs_ts=float(item.get("obs_ts", ts)),
+            frame_id=int(item.get("frame_id", 0)),
+            hits=1,
+            misses=0,
+            last_ts=ts,
+            bridged=bool(item.get("bridged", False)),
+            state=str(item.get("state", "live")),
+            _now=ts,
+        )
+        self._next_id += 1
+        return track
+
+    # ---- 关联 -----------------------------------------------------------
+
+    def _associate(self, detections: list[dict]) -> list[tuple[int, int, float]]:
+        """贪心最近优先；返回 (轨迹下标, 检测下标, 距离)。"""
+        candidates: list[tuple[float, int, int]] = []
+        for track_index, track in enumerate(self._tracks):
+            for det_index, item in enumerate(detections):
+                if track.cls != int(item["cls"]):
+                    # 类别不同不关联：不同怪种贴在一起时也不串轨。
+                    continue
+                distance = _distance(track.cx, track.cy, float(item["cx"]), float(item["cy"]))
+                if distance > self._assoc:
+                    continue
+                iou = _iou(track.bbox, tuple(float(value) for value in item["bbox"]))
+                if iou < self._min_iou and distance > self._close:
+                    continue
+                candidates.append((distance, track_index, det_index))
+        candidates.sort()
+        used_tracks: set[int] = set()
+        used_dets: set[int] = set()
+        pairs: list[tuple[int, int, float]] = []
+        for distance, track_index, det_index in candidates:
+            if track_index in used_tracks or det_index in used_dets:
+                continue
+            used_tracks.add(track_index)
+            used_dets.add(det_index)
+            pairs.append((track_index, det_index, distance))
+        return pairs
+
+    # ---- 回收 -----------------------------------------------------------
+
+    def _recycle(self, ts: float) -> None:
+        """双条件回收。
+
+        - 已确认轨迹（``hits >= 2``）：只要 ``recycle_buffer_sec`` 内有更新就保留，
+          给受击闪白/特效遮挡留足容忍；
+        - 只命中过一次的新框：需同时满足「连续漏检 ≥ ``recycle_misses``」与
+          「距首次命中已过 ``new_track_grace_sec``」才回收——前者防误检残留，
+          后者保证 50ms 级别的闪白不会把真怪删掉。
+        """
+        alive: list[MobTrack] = []
+        for track in self._tracks:
+            age = ts - track.last_ts
+            if track.hits >= 2:
+                if age > self._buffer:
+                    self.recycled += 1
+                    continue
+            elif track.misses >= self._recycle_misses and age > self._grace:
+                self.recycled += 1
+                continue
+            alive.append(track)
+        self._tracks = alive
+
+
+def _valid(item: dict) -> bool:
+    try:
+        return (
+            item.get("bbox") is not None
+            and len(item["bbox"]) == 4
+            and float(item.get("score", 0.0)) >= 0.0
+            and item.get("cx") is not None
+            and item.get("cy") is not None
+        )
+    except (KeyError, TypeError, ValueError, IndexError):
+        return False
+
+
+def _distance(x1: float, y1: float, x2: float, y2: float) -> float:
+    dx = x2 - x1
+    dy = y2 - y1
+    return (dx * dx + dy * dy) ** 0.5
+
+
+def _iou(
+    first: tuple[float, float, float, float],
+    second: tuple[float, float, float, float],
+) -> float:
+    x1 = max(first[0], second[0])
+    y1 = max(first[1], second[1])
+    x2 = min(first[2], second[2])
+    y2 = min(first[3], second[3])
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, first[2] - first[0]) * max(0.0, first[3] - first[1])
+    area_b = max(0.0, second[2] - second[0]) * max(0.0, second[3] - second[1])
+    union = area_a + area_b - inter
+    return inter / union if union > 1e-6 else 0.0

@@ -1,0 +1,37 @@
+{
+  "enabled": false,
+  "key_ttl_sec": 0.2,
+  "ttl_pad_sec": 0.02,
+  "red_dot": {
+    "enabled": false,
+    "radius_x_px": 120.0,
+    "radius_y_px": 90.0,
+    "trigger_sec": 0.2,
+    "pause_sec": 2.0,
+    "cooldown_sec": 5.0,
+    "action": "pause"
+  },
+  "rune": {
+    "enabled": false,
+    "trigger_radius_x_px": 90.0,
+    "trigger_radius_y_px": 80.0,
+    "confirm_frames": 2,
+    "key": "up",
+    "hold_sec": 0.08,
+    "cooldown_sec": 60.0
+  },
+  "drops": {
+    "enabled": false,
+    "valuable_class_ids": [],
+    "valuable_names": [],
+    "min_score": 0.35,
+    "max_age_sec": 0.5,
+    "radius_x_px": 80.0,
+    "radius_y_above_px": 70.0,
+    "radius_y_below_px": 40.0,
+    "confirm_frames": 2,
+    "pickup_key": "z",
+    "hold_sec": 0.06,
+    "cooldown_sec": 0.8
+  }
+}

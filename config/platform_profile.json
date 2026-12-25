@@ -1,0 +1,15 @@
+{
+  "edge_tolerance_px": 16,
+  "y_tolerance_px": 20,
+  "slope_x_slack_px": 8,
+  "debounce_frames": 2,
+  "rope_x_tolerance_px": 10,
+  "rope_detect_x_tolerance_px": 16,
+  "rope_y_tolerance_px": 15,
+  "rope_top_platform_px": 18,
+  "rope_grab_reach_px": 26,
+  "rope_debounce_frames": 2,
+  "foothold_merge_gap_px": 20,
+  "foothold_merge_dy_px": 12,
+  "min_foothold_width_px": 2
+}

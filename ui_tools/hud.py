@@ -1,0 +1,2566 @@
+"""T2.6 最小拓扑 HUD（PySide6）+ T3.1 编译产物叠加层。
+
+只读消费 ``UIStateSnapshot``（10~15Hz）与只读 ``PlatformMap``：
+- 平台线段 + plat_id 标签，当前锁定平台高亮；
+- 绳梯竖线 + rope_id；
+- 角色点、速度矢量、eff_x 延迟补偿线；
+- plat_id / rope_id 同时为 None 时红色边框与提示；
+- 顶栏显示 map_id / ready / measurement_step_px / 耗时。
+
+T3.1 叠加层（传入 ``compiled_provider`` 时启用）：
+- 主平台按原色绘制，被剔除的装饰物灰显（``role="decor"``）；
+- 六类有向边按动作着色 + 箭头，起跳区间画成源平台上的粗线段；
+- 左上角图例显示各动作边数；底栏显示编译统计。
+- ``--offline-map-id`` 可在不启动引擎的情况下单独查看编译产物。
+- 画布支持滚轮缩放、左键拖拽平移、右键复位（只影响视图，不碰引擎）。
+
+线程约束：本文件只在 Qt 主线程跑定时器与绘制，绝不调用引擎的计算方法；
+引擎在后台线程以 60Hz 更新，HUD 每帧只取最新快照引用。
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import math
+import os
+import sys
+import time
+
+from ctypes import wintypes
+from pathlib import Path
+
+import numpy as np
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from contracts import UIStateSnapshot
+from logbus import get_bus
+from planner.map_compiler import DEFAULT_COMPILED_ROOT, CompiledMap, load_compiled
+from planner.path_planner import edge_key
+from planner.topology_cache import TopologyCache
+from ui_tools.control_panel import ControlPanel
+from ui_tools.labels import (
+    SNAPSHOT_STALE_SEC,
+    action_label,
+    facing_label,
+    link_status_parts,
+    owner_label,
+    snapshot_stale_text,
+)
+from ui_tools.theme import SPACE_MD, SPACE_SM, SPACE_XS, apply_theme, color as theme_color
+from world.platform import PlatformMap
+
+# ---- 单机人工接管：原生窗口辅助（置顶不抢焦点 / 鼠标穿透转发 / 焦点归还） ----
+_GWL_EXSTYLE = -20
+_WS_EX_LAYERED = 0x00080000
+_WS_EX_TRANSPARENT = 0x00000020
+_LWA_ALPHA = 0x00000002
+_HWND_TOPMOST = -1
+_HWND_NOTOPMOST = -2
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
+_WM_MOUSEACTIVATE = 0x0021
+_MA_NOACTIVATE = 3
+
+
+class _WinMsg(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", wintypes.WPARAM),
+        ("lParam", wintypes.LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt", wintypes.POINT),
+    ]
+
+
+def _get_exstyle(hwnd: int) -> int:
+    try:
+        user32 = ctypes.windll.user32
+        user32.GetWindowLongPtrW.argtypes = (wintypes.HWND, ctypes.c_int)
+        user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        return int(user32.GetWindowLongPtrW(int(hwnd), _GWL_EXSTYLE))
+    except Exception:
+        return 0
+
+
+def _set_window_exstyle(hwnd: int, exstyle: int) -> None:
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetWindowLongPtrW.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t)
+        user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        user32.SetWindowPos.argtypes = (
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        )
+        user32.SetWindowPos.restype = wintypes.BOOL
+        user32.SetWindowLongPtrW(int(hwnd), _GWL_EXSTYLE, ctypes.c_ssize_t(int(exstyle)))
+        user32.SetWindowPos(
+            int(hwnd), 0, 0, 0, 0, 0,
+            _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,
+        )
+    except Exception:
+        pass
+
+
+def _set_topmost(hwnd: int, topmost: bool) -> None:
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetWindowPos.argtypes = (
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        )
+        user32.SetWindowPos.restype = wintypes.BOOL
+        target = wintypes.HWND(_HWND_TOPMOST if topmost else _HWND_NOTOPMOST)
+        user32.SetWindowPos(
+            int(hwnd), target, 0, 0, 0, 0,
+            _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE,
+        )
+    except Exception:
+        pass
+
+
+def _set_layered_alpha(hwnd: int, alpha: int = 255) -> None:
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetLayeredWindowAttributes.argtypes = (
+            wintypes.HWND, wintypes.DWORD, wintypes.BYTE, wintypes.DWORD,
+        )
+        user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+        user32.SetLayeredWindowAttributes(int(hwnd), 0, int(alpha), _LWA_ALPHA)
+    except Exception:
+        pass
+
+
+def _set_cursor_screen(x: int, y: int) -> None:
+    try:
+        ctypes.windll.user32.SetCursorPos(int(x), int(y))
+    except Exception:
+        pass
+
+
+def _focus_foreground_window(hwnd: int) -> bool:
+    """安全把指定窗口切到前台（AttachThreadInput，避免模拟 Alt 导致角色误跳）。"""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        hwnd = int(hwnd)
+        if not user32.IsWindow(hwnd):
+            return False
+        if int(user32.GetForegroundWindow() or 0) == hwnd:
+            return True
+        user32.ShowWindow(hwnd, 9 if user32.IsIconic(hwnd) else 5)
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg = int(user32.GetForegroundWindow() or 0)
+        fg_tid = int(user32.GetWindowThreadProcessId(fg, None)) if fg else 0
+        target_tid = int(user32.GetWindowThreadProcessId(hwnd, None) or 0)
+        attached: list[int] = []
+        for tid in (fg_tid, target_tid):
+            if tid and tid != cur_tid and tid not in attached:
+                user32.AttachThreadInput(cur_tid, tid, True)
+                attached.append(tid)
+        try:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetFocus(hwnd)
+        finally:
+            for tid in attached:
+                user32.AttachThreadInput(cur_tid, tid, False)
+        return int(user32.GetForegroundWindow() or 0) == hwnd
+    except Exception:
+        return False
+
+
+_BG = QtGui.QColor("#11151a")
+_PLATFORM = QtGui.QColor("#4f7ea8")
+_PLATFORM_CURRENT = QtGui.QColor("#ffb347")
+_DECOR = QtGui.QColor("#5a6572")
+_ROPE = QtGui.QColor("#3fbf7f")
+_ROPE_CURRENT = QtGui.QColor("#7cfc9a")
+_PLAYER = QtGui.QColor("#ffd23f")
+_VELOCITY = QtGui.QColor("#ff7043")
+_EFF_X = QtGui.QColor("#b06bff")
+_DANGER = QtGui.QColor(theme_color("danger"))
+_TEXT = QtGui.QColor(theme_color("text"))
+_MUTED = QtGui.QColor(theme_color("muted"))
+# 画布上的状态/图例底板：半透明深色，避免文字直接压在画面或连线上。
+_OVERLAY_BG = QtGui.QColor(8, 12, 16, 168)
+_EDGE_COLORS = {
+    "WALK": QtGui.QColor("#9aa7b4"),
+    "JUMP": QtGui.QColor("#ff9f43"),
+    "DROP": QtGui.QColor("#4da3ff"),
+    "DOWN_JUMP": QtGui.QColor("#ff5c8a"),
+    "CLIMB": QtGui.QColor("#3fbf7f"),
+    "CLIMB_DOWN": QtGui.QColor("#2f8f6b"),
+    "ROPE_GRAB": QtGui.QColor("#c56bff"),
+    "ROPE_CHAIN": QtGui.QColor("#ff7ad9"),
+}
+# 视觉预览配色：可攻击判定=绿、仅桥接渲染=灰、玩家=黄、CV 脚底=青。
+_MONSTER_USABLE = QtGui.QColor("#3fbf7f")
+_MONSTER_BRIDGED = QtGui.QColor("#8a97a6")
+_MONSTER_BLOCKED = QtGui.QColor("#c05a5a")
+_YOLO_PLAYER = QtGui.QColor("#ffd23f")
+# CV 侧四件套沿用源码 web lab 的语义配色（bbox 青、FEATURE 品红、脚底十字红）：
+# 源码在 preview 里就是「一个框一个颜色 + 标签」，标定框才看得清是哪一层命中。
+_CV_PLAYER = QtGui.QColor("#4dd0e1")
+_CV_FEET = QtGui.QColor("#ff4d4f")
+_CV_FEATURE = QtGui.QColor("#ff70ff")
+_CV_NAMETAG = QtGui.QColor("#ff9f43")
+# 参考 lab 语义：只有真实匹配用原色；保留/估算（非本帧真实命中）用橙色虚线区分。
+_CV_ESTIMATE = QtGui.QColor("#ffb428")
+# 小地图内画布框 + 人物黄点：沿用源码 preview 的 BGR(40,240,60) / BGR(0,255,255)。
+_MINIMAP_BOX = QtGui.QColor("#3cf028")
+_MINIMAP_DOT = QtGui.QColor("#ffff00")
+# 攻击范围（技能判定框）：淡蓝半透明填充 + 虚线，和已有框色区分开。
+_ATTACK_RANGE = QtGui.QColor("#6ea8ff")
+_ATTACK_RANGE_FILL = QtGui.QColor(110, 168, 255, 30)
+# 掌权层配色：与《UI架构》顶栏一致（Safety 红 / Event 黄 / Combat 橙 / Patrol 绿）。
+_OWNER_COLORS = {
+    "Safety": QtGui.QColor("#ff4d4f"),
+    "Event": QtGui.QColor("#ffd23f"),
+    "Combat": QtGui.QColor("#ff9f43"),
+    "Patrol": QtGui.QColor("#3fbf7f"),
+    "Override": QtGui.QColor("#4dd0e1"),
+    "Emergency": QtGui.QColor("#ff4d4f"),
+    "Idle": QtGui.QColor("#4da3ff"),
+}
+# T7.1 连接状态配色：在线/已连接=绿、监听中=橙、未启用=灰、失败=红。
+_LINK_COLORS = {
+    "ok": "#3fbf7f",
+    "warn": "#ffb347",
+    "off": "#8a97a6",
+    "error": "#ff4d4f",
+}
+
+
+def _wrap_qimage(frame: np.ndarray | None):
+    """numpy BGR/灰度 → QImage 零拷贝包装。
+
+    返回 ``(image, logical_size, crop, owner)``：
+    - ``logical_size`` 是逻辑帧尺寸 ``(w, h)``（ROI 裁切后的尺寸）；
+    - ``crop`` 是 ``image`` 内对应的源矩形 ``(x, y, w, h)``；
+    - ``owner`` 是必须保持存活的 numpy 缓冲引用。
+
+    采集卡 ROI 是整帧 1920x1080 的切片视图（非 C 连续）；直接包裹底层的连续
+    整帧缓冲并在绘制时取子矩形，避免每帧 3MB 的 ascontiguousarray/copy 拷贝。
+    仅当底层缓冲不可用时才回退为拷贝一份连续数组。
+    """
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return None
+    if frame.dtype != np.uint8:
+        frame = frame.astype(np.uint8, copy=False)
+    if frame.ndim == 3 and frame.shape[2] == 1:
+        frame = frame[:, :, 0]
+    if frame.ndim not in (2, 3):
+        return None
+    height, width = int(frame.shape[0]), int(frame.shape[1])
+    channels = 1 if frame.ndim == 2 else int(frame.shape[2])
+    if channels not in (1, 3):
+        return None
+    fmt = QtGui.QImage.Format_Grayscale8 if channels == 1 else QtGui.QImage.Format_BGR888
+    size = (width, height)
+    if frame.strides[-1] != 1 or (frame.ndim == 3 and int(frame.strides[1]) != channels):
+        frame = np.ascontiguousarray(frame)
+    if frame.flags["C_CONTIGUOUS"]:
+        try:
+            image = QtGui.QImage(frame.data, width, height, int(frame.strides[0]), fmt)
+        except BufferError:
+            image = None
+        if image is not None and not image.isNull():
+            return image, size, (0.0, 0.0, float(width), float(height)), frame
+    else:
+        # ROI 行切片视图：包裹底层连续整帧，绘制时按 crop 取子区。
+        base = frame.base
+        try:
+            if (
+                isinstance(base, np.ndarray)
+                and base.dtype == np.uint8
+                and base.flags["C_CONTIGUOUS"]
+                and base.ndim == frame.ndim
+            ):
+                offset = int(frame.ctypes.data) - int(base.ctypes.data)
+                row_bytes = int(base.strides[0])
+                if offset >= 0 and row_bytes > 0:
+                    row_index, col_bytes = divmod(offset, row_bytes)
+                    col_index = col_bytes // channels
+                    base_h, base_w = int(base.shape[0]), int(base.shape[1])
+                    image = QtGui.QImage(base.data, base_w, base_h, row_bytes, fmt)
+                    if not image.isNull():
+                        crop = (float(col_index), float(row_index), float(width), float(height))
+                        return image, size, crop, base
+        except BufferError:
+            pass
+    contiguous = np.ascontiguousarray(frame)
+    try:
+        image = QtGui.QImage(contiguous.data, width, height, int(contiguous.strides[0]), fmt)
+    except BufferError:
+        return None
+    if image.isNull():
+        return None
+    return image, size, (0.0, 0.0, float(width), float(height)), contiguous
+
+
+def _to_qimage(frame: np.ndarray | None) -> QtGui.QImage | None:
+    """numpy BGR → QImage（零拷贝包装；调用方必须持有 frame 引用直到不再使用）。"""
+    wrapped = _wrap_qimage(frame)
+    return None if wrapped is None else wrapped[0]
+
+
+# 采集卡断流时会输出全黑帧；低于该亮度按「无效画面」处理（游戏画面极少全黑）。
+_BLANK_MEAN = 8.0
+# 黑帧时最多沿用上一张有效画面这么久，超过就如实显示黑屏并告警，避免误导。
+_BLANK_HOLD_SEC = 3.0
+# 预览叠加层保持：CV 推定（约 12.5Hz）与 YOLO 关键帧不是每帧都有玩家框，
+# 短暂缺失时沿用最近一次有效框，避免预览框高频闪烁；超过该时长仍无新结果才隐藏。
+# 预览叠加的「短暂保持」窗口：只为跨过 1~2 帧漏检，**不能久留**。
+# 之前设 3s：一旦 CV/YOLO 漏检，旧框会在原位置僵住 3 秒，等新结果回来再瞬移，
+# 看起来就像「框到处飞」。0.5s 足够防闪烁，又不会把过期位置画出来。
+_OVERLAY_HOLD_SEC = 0.5
+
+
+def _is_blank(frame: np.ndarray | None) -> bool:
+    """降采样求亮度判断全黑帧（1366x768 下开销可忽略）。"""
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return True
+    return float(frame[::16, ::16].mean()) < _BLANK_MEAN
+
+
+def _cv_player_is_estimate(cv_player: dict | None) -> bool:
+    """CV 玩家框是否属于保留/估算（非本帧真实视觉命中，仅影响预览配色）。"""
+    if not isinstance(cv_player, dict):
+        return False
+    if cv_player.get("matched") is False:
+        return True
+    source = str(cv_player.get("source") or "").lower()
+    return any(token in source for token in ("estimate", "retained", "feature_pending"))
+
+
+def _cv_player_anchor_ok(cv_player: dict | None) -> bool:
+    """CV 框能否作为攻击范围/朝向锚点（与 MonsterFusion.anchor 同口径）。
+
+    world_camera_estimate 逐帧跟随允许当锚点（除非 conflicted）；
+    retained / feature_pending / 不新鲜 / 冲突态仍拒绝。
+    """
+    if not isinstance(cv_player, dict):
+        return False
+    if cv_player.get("conflicted"):
+        return False
+    source = str(cv_player.get("source") or "").lower()
+    if source == "world_camera_estimate":
+        return True
+    if any(token in source for token in ("estimate", "retained", "feature_pending")):
+        return False
+    if cv_player.get("fresh") is False or cv_player.get("matched") is False:
+        return False
+    return True
+
+
+def _point_segment_distance(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    """点到线段距离；用于右键命中最近的编译边。"""
+    dx, dy = x2 - x1, y2 - y1
+    length_sq = dx * dx + dy * dy
+    if length_sq <= 1e-9:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / length_sq))
+    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+class TopologyCanvas(QtWidgets.QWidget):
+    """世界坐标系拓扑画布（Y 向下，与游戏世界一致）。"""
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(640, 360)
+        self._snapshot: UIStateSnapshot | None = None
+        self._topology: PlatformMap | None = None
+        self._compiled: CompiledMap | None = None
+        self.missing_platform = False
+        # T6.1 右键编辑：回调由 HudWindow 注入，画布只负责把世界坐标/边键算出来。
+        self.on_add_waypoint = None
+        self.on_delete_waypoint = None
+        self.on_toggle_edge = None
+        self.edge_disabled_predicate = None
+        # 视图缩放 / 平移（滚轮缩放、左键拖拽、右键菜单复位），只影响显示。
+        self._zoom = 1.0
+        self._pan_x = 0.0
+        self._pan_y = 0.0
+        self._drag: QtCore.QPointF | None = None
+
+    def set_state(
+        self,
+        snapshot: UIStateSnapshot | None,
+        topology: PlatformMap | None,
+        compiled: CompiledMap | None = None,
+    ) -> None:
+        self._snapshot = snapshot
+        self._topology = topology
+        self._compiled = compiled
+        world = snapshot.world if snapshot is not None else None
+        self.missing_platform = bool(
+            world is not None and world.plat_id is None and world.rope_id is None
+        )
+        self.update()
+
+    # ---- 坐标变换 -------------------------------------------------------
+
+    def _bounds(self) -> tuple[float, float, float, float]:
+        xs: list[float] = []
+        ys: list[float] = []
+        for source in (self._topology, self._compiled):
+            if source is None:
+                continue
+            for platform in source.platforms:
+                xs.extend((platform.x_min, platform.x_max))
+                ys.extend((platform.y_min, platform.y_max))
+            for rope in source.ropes:
+                xs.append(rope.x)
+                ys.extend((rope.y_top, rope.y_bottom))
+        if self._compiled is not None:
+            for edge in self._compiled.edges:
+                xs.extend((edge.src_x, edge.dst_x))
+                ys.extend((edge.src_y, edge.dst_y))
+        snapshot = self._snapshot
+        if snapshot is not None:
+            world = snapshot.world
+            if snapshot.ready or world.wx != 0.0 or world.wy != 0.0:
+                xs.extend((world.wx, world.eff_x))
+                ys.append(world.wy)
+        if not xs or not ys:
+            return -500.0, -500.0, 500.0, 500.0
+        return min(xs), min(ys), max(xs), max(ys)
+
+    def _transform(self, width: int, height: int):
+        x_min, y_min, x_max, y_max = self._bounds()
+        pad = 24.0
+        span_x = max(x_max - x_min, 1.0)
+        span_y = max(y_max - y_min, 1.0)
+        scale = min((width - 2 * pad) / span_x, (height - 2 * pad) / span_y)
+        if not math.isfinite(scale) or scale <= 0:
+            scale = 1.0
+        scale *= self._zoom
+        # 以画布中心为锚点；zoom=1 / pan=0 时与「自动撑满」完全等价。
+        offset_x = width / 2 - ((x_min + x_max) / 2 + self._pan_x) * scale
+        offset_y = height / 2 - ((y_min + y_max) / 2 + self._pan_y) * scale
+        return (
+            lambda x: offset_x + x * scale,
+            lambda y: offset_y + y * scale,
+            scale,
+        )
+
+    # ---- 交互（仅影响视图，不触碰引擎） -----------------------------------
+
+    def wheelEvent(self, event: QtGui.QWheelEvent) -> None:  # noqa: N802 - Qt 命名
+        step = 1.2 if event.angleDelta().y() > 0 else 1.0 / 1.2
+        self._zoom = min(40.0, max(1.0, self._zoom * step))
+        self.update()
+
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == QtCore.Qt.LeftButton:
+            self._drag = event.position()
+        else:
+            super().mousePressEvent(event)
+
+    def contextMenuEvent(self, event: QtGui.QContextMenuEvent) -> None:  # noqa: N802 - Qt 命名
+        """右键菜单：添加航点 / 切换禁用边 / 复位视图。"""
+        menu = QtWidgets.QMenu(self)
+        wx, wy = self._world_at(event.pos())
+        add_action = menu.addAction(f"添加航点（x={wx:.0f}, y={wy:.0f}）")
+        delete_action = menu.addAction(f"删除最近航点（x={wx:.0f}, y={wy:.0f}）")
+        edge = self._edge_at(event.pos())
+        toggle_action = None
+        if edge is not None and self.on_toggle_edge is not None:
+            disabled = False
+            if self.edge_disabled_predicate is not None:
+                try:
+                    disabled = bool(self.edge_disabled_predicate(edge))
+                except Exception:
+                    disabled = False
+            label = "恢复该边" if disabled else "禁用该边"
+            toggle_action = menu.addAction(
+                f"{label} {action_label(edge[0])} 平台 {edge[1]}→{edge[2]}"
+            )
+        reset_action = menu.addAction("复位视图")
+        chosen = menu.exec(event.globalPos())
+        if chosen is add_action and self.on_add_waypoint is not None:
+            self.on_add_waypoint(wx, wy, self._platform_at(wx, wy))
+        elif chosen is delete_action and self.on_delete_waypoint is not None:
+            self.on_delete_waypoint(wx, wy)
+        elif toggle_action is not None and chosen is toggle_action and self.on_toggle_edge is not None:
+            self.on_toggle_edge(edge)
+        elif chosen is reset_action:
+            self._zoom = 1.0
+            self._pan_x = 0.0
+            self._pan_y = 0.0
+            self.update()
+
+    def _world_at(self, pos: QtCore.QPointF) -> tuple[float, float]:
+        sx, sy, scale = self._transform(self.width(), self.height())
+        scale = scale if scale else 1.0
+        return (pos.x() - sx(0.0)) / scale, (pos.y() - sy(0.0)) / scale
+
+    def _platform_at(self, wx: float, wy: float) -> int | None:
+        """按世界坐标找脚下平台（容差 60px，优先表面最接近的）。"""
+        source = self._compiled or self._topology
+        if source is None:
+            return None
+        best: tuple[float, int] | None = None
+        for platform in source.platforms:
+            if not (platform.x_min - 8.0 <= wx <= platform.x_max + 8.0):
+                continue
+            delta = abs(platform.surface_y_at(wx) - wy)
+            if delta <= 60.0 and (best is None or delta < best[0]):
+                best = (delta, platform.plat_id)
+        return None if best is None else best[1]
+
+    def _edge_at(self, pos: QtCore.QPointF) -> tuple | None:
+        """找离鼠标最近的编译边（屏幕距离 ≤ 8px），供右键禁用。"""
+        if self._compiled is None:
+            return None
+        sx, sy, _ = self._transform(self.width(), self.height())
+        best: tuple[float, tuple] | None = None
+        for item in self._compiled.edges:
+            x1, y1 = sx(item.src_x), sy(item.src_y)
+            x2, y2 = sx(item.dst_x), sy(item.dst_y)
+            distance = _point_segment_distance(pos.x(), pos.y(), x1, y1, x2, y2)
+            if distance <= 8.0 and (best is None or distance < best[0]):
+                best = (distance, edge_key(item))
+        return None if best is None else best[1]
+
+    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        if self._drag is None:
+            return
+        _, _, scale = self._transform(self.width(), self.height())
+        delta = event.position() - self._drag
+        self._drag = event.position()
+        self._pan_x -= delta.x() / scale
+        self._pan_y -= delta.y() / scale
+        self.update()
+
+    def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        self._drag = None
+
+    # ---- 绘制 -----------------------------------------------------------
+
+    def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # noqa: N802 - Qt 命名
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        painter.fillRect(self.rect(), _BG)
+        width, height = self.width(), self.height()
+        sx, sy, scale = self._transform(width, height)
+
+        snapshot = self._snapshot
+        compiled = self._compiled
+        # 有编译产物时以编译产物为准（平台集合与第 2 层一致，额外带 role）。
+        source = compiled if compiled is not None else self._topology
+        if source is None:
+            painter.setPen(_MUTED)
+            painter.setFont(QtGui.QFont("Microsoft YaHei", 10))
+            text = "等待地图数据…" if snapshot is None else f"地图 ID={snapshot.map_id} 暂无拓扑"
+            painter.drawText(self.rect(), QtCore.Qt.AlignCenter, text)
+            self._paint_missing_border(painter)
+            painter.end()
+            return
+
+        world = snapshot.world if snapshot is not None else None
+        current_plat = world.plat_id if world is not None else None
+        current_rope = world.rope_id if world is not None else None
+        label_font = QtGui.QFont("Consolas", 8)
+
+        # 平台（被剔除的装饰物灰显）
+        for platform in source.platforms:
+            decor = getattr(platform, "role", "main") != "main"
+            current = platform.plat_id == current_plat
+            color = _PLATFORM_CURRENT if current else (_DECOR if decor else _PLATFORM)
+            painter.setPen(QtGui.QPen(color, 3.0 if current else 1.6))
+            for x1, y1, x2, y2 in platform.segments:
+                painter.drawLine(QtCore.QPointF(sx(x1), sy(y1)), QtCore.QPointF(sx(x2), sy(y2)))
+            if platform.width * scale >= 24:
+                painter.setFont(label_font)
+                painter.setPen(_PLATFORM_CURRENT if current else (_DECOR if decor else _MUTED))
+                painter.drawText(
+                    QtCore.QPointF(sx((platform.x_min + platform.x_max) / 2) - 8, sy(platform.y_min) - 4),
+                    f"P{platform.plat_id}{' 装饰' if decor else ''}",
+                )
+
+        # 绳梯
+        for rope in source.ropes:
+            current = rope.rope_id == current_rope
+            painter.setPen(QtGui.QPen(_ROPE_CURRENT if current else _ROPE, 3.5 if current else 1.6))
+            x = sx(rope.x)
+            painter.drawLine(QtCore.QPointF(x, sy(rope.y_top)), QtCore.QPointF(x, sy(rope.y_bottom)))
+            painter.drawLine(QtCore.QPointF(x - 4, sy(rope.y_top)), QtCore.QPointF(x + 4, sy(rope.y_top)))
+            painter.drawLine(QtCore.QPointF(x - 4, sy(rope.y_bottom)), QtCore.QPointF(x + 4, sy(rope.y_bottom)))
+            painter.setFont(label_font)
+            painter.setPen(_ROPE_CURRENT if current else _ROPE)
+            painter.drawText(QtCore.QPointF(x + 5, sy(rope.y_top) + 10), f"R{rope.rope_id}")
+
+        # 编译产物：六类有向边 + 起跳区间
+        if compiled is not None:
+            self._paint_edges(painter, compiled, sx, sy)
+
+        if world is not None and (snapshot.ready or world.wx != 0.0 or world.wy != 0.0):
+            px, py = sx(world.wx), sy(world.wy)
+            # eff_x 延迟补偿线
+            if abs(world.eff_x - world.wx) > 0.5:
+                painter.setPen(QtGui.QPen(_EFF_X, 1.4, QtCore.Qt.DashLine))
+                painter.drawLine(QtCore.QPointF(sx(world.eff_x), py - 16), QtCore.QPointF(sx(world.eff_x), py + 16))
+                painter.setFont(label_font)
+                painter.drawText(QtCore.QPointF(sx(world.eff_x) + 3, py - 18), "eff_x")
+            # 速度矢量（0.25s 外推）
+            speed_px = math.hypot(world.vx, world.vy) * scale * 0.25
+            if speed_px >= 4.0:
+                ex = sx(world.wx + world.vx * 0.25)
+                ey = sy(world.wy + world.vy * 0.25)
+                painter.setPen(QtGui.QPen(_VELOCITY, 2.0))
+                painter.drawLine(QtCore.QPointF(px, py), QtCore.QPointF(ex, ey))
+                angle = math.atan2(ey - py, ex - px)
+                for delta in (math.radians(150), math.radians(-150)):
+                    painter.drawLine(
+                        QtCore.QPointF(ex, ey),
+                        QtCore.QPointF(ex + 8 * math.cos(angle + delta), ey + 8 * math.sin(angle + delta)),
+                    )
+            # 角色点
+            painter.setPen(QtGui.QPen(QtGui.QColor("#ffffff"), 1.5))
+            painter.setBrush(_PLAYER)
+            painter.drawEllipse(QtCore.QPointF(px, py), 5.0, 5.0)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(_TEXT)
+            painter.setFont(QtGui.QFont("Consolas", 8))
+            painter.drawText(QtCore.QPointF(px + 8, py - 6), f"({world.wx:.0f},{world.wy:.0f})")
+
+        self._paint_missing_border(painter)
+        painter.end()
+
+    def _paint_edges(self, painter: QtGui.QPainter, compiled: CompiledMap, sx, sy) -> None:
+        """按动作着色画边 + 箭头；起跳区间在源平台表面画成粗线段。"""
+        counts: dict[str, int] = {}
+        for edge in compiled.edges:
+            color = _EDGE_COLORS.get(edge.action, _MUTED)
+            counts[edge.action] = counts.get(edge.action, 0) + 1
+            chain = getattr(edge, "chain", ()) or ()
+            if edge.action == "ROPE_CHAIN" and chain:
+                # 绳链侧跳按真实执行路径画在绳子上：
+                # 平台 → 首绳抓取点 → 沿绳爬到 Launch-Y → 空中侧跳到下一根绳 →
+                # 沿绳爬到出口高度 → 跳向目标平台。沿绳段实线，空中段虚线。
+                segments: list[tuple[tuple[float, float], tuple[float, float], bool]] = []
+                prev = (float(edge.src_x), float(edge.src_y))
+                for stage in chain:
+                    catch = (float(stage.x), float(stage.catch_y))
+                    launch = (float(stage.x), float(stage.launch_y))
+                    segments.append((prev, catch, False))
+                    segments.append((catch, launch, True))
+                    prev = launch
+                segments.append((prev, (float(edge.dst_x), float(edge.dst_y)), False))
+                last_x1, last_y1 = sx(prev[0]), sy(prev[1])
+                last_x2, last_y2 = sx(edge.dst_x), sy(edge.dst_y)
+                for p0, p1, on_rope in segments:
+                    px0, py0 = sx(p0[0]), sy(p0[1])
+                    px1, py1 = sx(p1[0]), sy(p1[1])
+                    if math.hypot(px1 - px0, py1 - py0) < 0.5:
+                        continue
+                    pen = QtGui.QPen(color, 2.2 if on_rope else 1.3)
+                    if not on_rope:
+                        pen.setStyle(QtCore.Qt.DashLine)
+                    painter.setPen(pen)
+                    painter.drawLine(QtCore.QPointF(px0, py0), QtCore.QPointF(px1, py1))
+                # 抓取/离绳节点小圆点，便于在拓扑图上区分链内各绳高度
+                painter.setPen(QtGui.QPen(color, 1.0))
+                for stage in chain:
+                    for px, py in ((sx(stage.x), sy(stage.catch_y)), (sx(stage.x), sy(stage.launch_y))):
+                        painter.drawEllipse(QtCore.QPointF(px, py), 2.2, 2.2)
+                x1, y1, x2, y2 = last_x1, last_y1, last_x2, last_y2
+            else:
+                x1, y1 = sx(edge.src_x), sy(edge.src_y)
+                x2, y2 = sx(edge.dst_x), sy(edge.dst_y)
+                painter.setPen(QtGui.QPen(color, 1.2))
+                painter.drawLine(QtCore.QPointF(x1, y1), QtCore.QPointF(x2, y2))
+            if math.hypot(x2 - x1, y2 - y1) >= 6.0:
+                angle = math.atan2(y2 - y1, x2 - x1)
+                for delta in (math.radians(155), math.radians(-155)):
+                    painter.drawLine(
+                        QtCore.QPointF(x2, y2),
+                        QtCore.QPointF(x2 + 7 * math.cos(angle + delta), y2 + 7 * math.sin(angle + delta)),
+                    )
+            src = compiled.platform(edge.src_plat_id)
+            if src is not None and edge.takeoff_range is not None:
+                low, high = edge.takeoff_range
+                painter.setPen(QtGui.QPen(color, 3.2))
+                painter.drawLine(
+                    QtCore.QPointF(sx(low), sy(src.surface_y_at(low))),
+                    QtCore.QPointF(sx(high), sy(src.surface_y_at(high))),
+                )
+        self._paint_legend(painter, counts)
+
+    def _paint_legend(self, painter: QtGui.QPainter, counts: dict[str, int]) -> None:
+        entries = [
+            (action_label(action), color, counts.get(action, 0))
+            for action, color in _EDGE_COLORS.items()
+            if counts.get(action, 0)
+        ]
+        if not entries:
+            return
+        painter.setFont(QtGui.QFont("Consolas", 8))
+        metrics = painter.fontMetrics()
+        text_w = max(metrics.horizontalAdvance(f"{label} x{count}") for label, _, count in entries)
+        box_w = 22 + 16 + 10 + text_w
+        box_h = len(entries) * 14 + 10
+        x = self.width() - box_w - 12
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(_OVERLAY_BG)
+        painter.drawRoundedRect(QtCore.QRectF(x - 8, 8, box_w + 12, box_h), 6, 6)
+        painter.setBrush(QtCore.Qt.NoBrush)
+        y = 22
+        for label, color, count in entries:
+            painter.setPen(QtGui.QPen(color, 3.0))
+            painter.drawLine(QtCore.QPointF(x, y - 4), QtCore.QPointF(x + 16, y - 4))
+            painter.setPen(_TEXT)
+            painter.drawText(QtCore.QPointF(x + 22, y), f"{label} x{count}")
+            y += 14
+
+    def _paint_missing_border(self, painter: QtGui.QPainter) -> None:
+        if not self.missing_platform:
+            return
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.setPen(QtGui.QPen(_DANGER, 2.5))
+        painter.drawRect(self.rect().adjusted(2, 2, -2, -2))
+        banner = QtCore.QRectF(12, 10, 168, 28)
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(QtGui.QColor(52, 14, 16, 224))
+        painter.drawRoundedRect(banner, 6, 6)
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.setFont(QtGui.QFont("Microsoft YaHei UI", 9, QtGui.QFont.Bold))
+        painter.setPen(_DANGER)
+        painter.drawText(banner, QtCore.Qt.AlignCenter, "未锁定平台/绳梯")
+
+
+class VisionCanvas(QtWidgets.QWidget):
+    """视觉融合预览（T4.2）：采集帧底图 + YOLO 怪/玩家框 + CV 脚底与朝向 + 桥接状态。
+
+    只读消费 ``UIStateSnapshot`` 的视觉字段与引擎交出的原始帧，不调用任何引擎计算接口。
+
+    采集卡断流会输出全黑帧（实测 DSHOW 后端约每秒一次、每次 1 帧），
+    这里对黑帧沿用上一张有效画面，避免预览页整屏闪黑；超过
+    ``_BLANK_HOLD_SEC`` 仍无有效帧才如实显示黑屏并在状态行告警。
+
+    视图支持滚轮以光标为锚点缩放、左键拖拽平移、双击在适应窗口与 1:1 之间切换；
+    只影响预览显示，不改变采集帧、感知坐标与叠加层数据。
+    """
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(640, 360)
+        self._snapshot: UIStateSnapshot | None = None
+        self._image: QtGui.QImage | None = None
+        # 零拷贝 QImage 依赖的 numpy 缓冲引用：必须与 QImage 同生命周期持有。
+        self._image_owner: np.ndarray | None = None
+        self._image_size: tuple[int, int] | None = None
+        self._image_crop: tuple[float, float, float, float] | None = None
+        # 最近一次换图的帧对象；预览 30Hz 轮询用对象身份判断是否是新帧。
+        self._frame_ref: np.ndarray | None = None
+        self._status = ""
+        self._last_good: QtGui.QImage | None = None
+        self._last_good_owner: np.ndarray | None = None
+        self._last_good_size: tuple[int, int] | None = None
+        self._last_good_crop: tuple[float, float, float, float] | None = None
+        self._last_good_at = 0.0
+        self._blank_since: float | None = None
+        self.stall_count = 0
+        # 预览叠加层保持缓存（只影响显示，不改变感知数据/战斗判定）。
+        self._held_yolo_player: dict | None = None
+        self._held_yolo_at = 0.0
+        self._held_cv_player: dict | None = None
+        self._held_cv_at = 0.0
+        self._held_cv_feature: tuple | None = None
+        self._held_cv_feature_at = 0.0
+        self._held_cv_nametag: tuple | None = None
+        self._held_cv_nametag_at = 0.0
+        # 保持中的 YOLO 框相对 CV 脚底的偏移：YOLO 批次缺失时用逐帧跟随的 CV 脚底平移它。
+        self._held_yolo_cv_rel: tuple[float, float] | None = None
+        self._held_map_id: int | None = None
+        # 视图缩放 / 平移：只影响预览显示，不改变采集帧与感知坐标。
+        self._zoom = 1.0
+        self._pan_x = 0.0
+        self._pan_y = 0.0
+        self._drag: QtCore.QPointF | None = None
+        # T6.1 省流开关：关闭后不拉帧、不画叠加层，稳定挂机时显著降 CPU/GPU。
+        self.render_enabled = True
+        # T7.3 预览页人工接管：获得焦点后把键鼠转给 CommandArbiter 的 OVERRIDE 通道。
+        self._manual = None
+        self.manual_active = False
+        # 单机模式：游戏保持前台，控制台置顶悬浮；键盘直接进游戏，鼠标经预览转发。
+        self.single_manual = False
+        self._manual_pos: QtCore.QPointF | None = None
+        self._manual_frame_point: tuple[float, float] | None = None
+        # 转发后还原真实光标会触发一次合成 MouseMove，短暂抑制避免被当成拖动再次转发。
+        self._single_suppress_move_until = 0.0
+        self._manual_keys: set[str] = set()
+        self.on_manual_exit = None
+        self.on_emergency = None
+        # HudWindow 注入：单机转发鼠标时临时打开/关闭窗口鼠标穿透（保持画面可见）。
+        self.on_click_through = None
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
+        # 人工接管的鼠标跟随依赖悬停移动事件；Qt 默认只在按键按住时才发 MouseMove，
+        # 不开 mouseTracking 会出现“键盘能用但鼠标不动”的现象。
+        self.setMouseTracking(True)
+
+    def set_manual_controller(self, manual) -> None:
+        self._manual = manual
+
+    def set_manual_active(self, active: bool, single: bool = False) -> None:
+        self.manual_active = bool(active)
+        self.single_manual = bool(active and single)
+        self._manual_keys.clear()
+        self._manual_pos = None
+        self._manual_frame_point = None
+        self._drag = None
+        if self.manual_active:
+            if not self.single_manual:
+                self.setFocus(QtCore.Qt.OtherFocusReason)
+                self.setCursor(QtCore.Qt.BlankCursor)
+            else:
+                # 单机：焦点留给前台游戏窗口，预览画布不能抢焦点。
+                self.unsetCursor()
+        else:
+            self.unsetCursor()
+            self.clearFocus()
+        if self._manual is not None:
+            self._manual.set_keys(())
+        self.update()
+
+    # ---- 单机预览鼠标转发辅助：穿透窗口 + 还原真实光标 -------------------
+
+    def _single_forward_begin(self):
+        original = QtGui.QCursor.pos()
+        callback = self.on_click_through
+        if callable(callback):
+            try:
+                callback(True)
+            except Exception:
+                pass
+        return original
+
+    def _single_forward_end(self, original, hold_ms: float = 0.0) -> None:
+        # 先把鼠标事件留给前台游戏处理（游戏可能在按下回调里读取光标坐标），
+        # 再关闭穿透并恢复用户停留在预览画布上的真实光标位置。
+        if hold_ms > 0:
+            time.sleep(hold_ms / 1000.0)
+        callback = self.on_click_through
+        if callable(callback):
+            try:
+                callback(False)
+            except Exception:
+                pass
+        if original is not None:
+            self._single_suppress_move_until = time.perf_counter() + 0.08
+            _set_cursor_screen(original.x(), original.y())
+
+    def _frame_point(self, pos: QtCore.QPointF) -> tuple[float, float] | None:
+        """预览控件坐标 → 采集帧坐标；落在画面外返回 None。"""
+        if self._snapshot is None:
+            return None
+        frame_width, frame_height = self._frame_size(self._snapshot)
+        if frame_width <= 0 or frame_height <= 0:
+            return None
+        scale, offset_x, offset_y, _, _ = self._geometry(frame_width, frame_height)
+        if scale <= 0:
+            return None
+        x = (pos.x() - offset_x) / scale
+        y = (pos.y() - offset_y) / scale
+        if 0.0 <= x < frame_width and 0.0 <= y < frame_height:
+            return x, y
+        return None
+
+    def _manual_key_name(self, key: int) -> str | None:
+        if QtCore.Qt.Key_A <= key <= QtCore.Qt.Key_Z:
+            return chr(key).lower()
+        if QtCore.Qt.Key_0 <= key <= QtCore.Qt.Key_9:
+            return chr(key)
+        if QtCore.Qt.Key_F1 <= key <= QtCore.Qt.Key_F12:
+            return f"f{key - QtCore.Qt.Key_F1 + 1}"
+        return {
+            QtCore.Qt.Key_Left: "left",
+            QtCore.Qt.Key_Right: "right",
+            QtCore.Qt.Key_Up: "up",
+            QtCore.Qt.Key_Down: "down",
+            QtCore.Qt.Key_Space: "space",
+            QtCore.Qt.Key_Return: "enter",
+            QtCore.Qt.Key_Enter: "enter",
+            QtCore.Qt.Key_Control: "ctrl",
+            QtCore.Qt.Key_Shift: "shift",
+            QtCore.Qt.Key_Alt: "alt",
+            # 仅映射 CH9329 HID 表里存在的键，避免下发未支持键名直接报错。
+            QtCore.Qt.Key_Insert: "insert",
+            QtCore.Qt.Key_Delete: "delete",
+            QtCore.Qt.Key_Home: "home",
+            QtCore.Qt.Key_End: "end",
+            QtCore.Qt.Key_PageUp: "pageup",
+            QtCore.Qt.Key_PageDown: "pagedown",
+        }.get(key)
+
+    @staticmethod
+    def _manual_button_name(button: QtCore.Qt.MouseButton) -> str | None:
+        return {
+            QtCore.Qt.LeftButton: "left",
+            QtCore.Qt.RightButton: "right",
+            QtCore.Qt.MiddleButton: "middle",
+        }.get(button)
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:  # noqa: N802 - Qt 命名
+        if not self.manual_active:
+            super().keyPressEvent(event)
+            return
+        key = event.key()
+        if key == QtCore.Qt.Key_Escape:
+            if self.on_manual_exit is not None:
+                self.on_manual_exit()
+            event.accept()
+            return
+        if key == QtCore.Qt.Key_F12:
+            if self.on_emergency is not None:
+                self.on_emergency()
+            if self.on_manual_exit is not None:
+                self.on_manual_exit()
+            event.accept()
+            return
+        if self.single_manual:
+            # 单机接管时游戏窗口才是前台，键盘由系统直接送入游戏；
+            # 画布即使意外获得按键也不能再经仲裁器重复注入。
+            event.accept()
+            return
+        if event.isAutoRepeat():
+            event.accept()
+            return
+        name = self._manual_key_name(key)
+        if name is not None and self._manual is not None:
+            self._manual_keys.add(name)
+            self._manual.set_keys(self._manual_keys)
+        event.accept()
+
+    def keyReleaseEvent(self, event: QtGui.QKeyEvent) -> None:  # noqa: N802 - Qt 命名
+        if not self.manual_active:
+            super().keyReleaseEvent(event)
+            return
+        if self.single_manual:
+            event.accept()
+            return
+        if not event.isAutoRepeat():
+            name = self._manual_key_name(event.key())
+            if name is not None:
+                self._manual_keys.discard(name)
+                if self._manual is not None:
+                    self._manual.set_keys(self._manual_keys)
+        event.accept()
+
+    def focusOutEvent(self, event: QtGui.QFocusEvent) -> None:  # noqa: N802 - Qt 命名
+        if self.manual_active and self.on_manual_exit is not None:
+            self.on_manual_exit()
+        super().focusOutEvent(event)
+
+    def set_render_enabled(self, enabled: bool) -> None:
+        self.render_enabled = bool(enabled)
+        self.update()
+
+    def _clear_held_overlays(self) -> None:
+        self._held_yolo_player = None
+        self._held_yolo_at = 0.0
+        self._held_cv_player = None
+        self._held_cv_at = 0.0
+        self._held_cv_feature = None
+        self._held_cv_feature_at = 0.0
+        self._held_cv_nametag = None
+        self._held_cv_nametag_at = 0.0
+        self._held_yolo_cv_rel = None
+
+    def _update_held_overlays(self, snapshot: UIStateSnapshot | None, now: float) -> None:
+        """更新预览玩家框保持缓存；换图/无快照时清空，避免旧框残留。"""
+        if snapshot is None:
+            self._clear_held_overlays()
+            self._held_map_id = None
+            return
+        if (
+            snapshot.map_id is not None
+            and self._held_map_id is not None
+            and snapshot.map_id != self._held_map_id
+        ):
+            self._clear_held_overlays()
+        if snapshot.map_id is not None:
+            self._held_map_id = snapshot.map_id
+        yolo = snapshot.yolo_player
+        yolo_fresh = isinstance(yolo, dict) and bool(yolo.get("bbox"))
+        if yolo_fresh:
+            self._held_yolo_player = dict(yolo)
+            self._held_yolo_at = now
+        cv = snapshot.cv_player
+        cv_fresh = isinstance(cv, dict) and bool(cv.get("bbox") or cv.get("feet"))
+        if cv_fresh:
+            merged = dict(cv)
+            # feature_bbox / nametag_bbox 并非每个成功 CV 帧都带：各自单独保持，
+            # 避免人物框稳定了、子框却还在闪。
+            feature = cv.get("feature_bbox")
+            if feature:
+                self._held_cv_feature = feature
+                self._held_cv_feature_at = now
+            elif (
+                self._held_cv_feature is not None
+                and now - self._held_cv_feature_at <= _OVERLAY_HOLD_SEC
+            ):
+                merged["feature_bbox"] = self._held_cv_feature
+            nametag = cv.get("nametag_bbox")
+            if nametag:
+                self._held_cv_nametag = nametag
+                self._held_cv_nametag_at = now
+            elif (
+                self._held_cv_nametag is not None
+                and now - self._held_cv_nametag_at <= _OVERLAY_HOLD_SEC
+            ):
+                merged["nametag_bbox"] = self._held_cv_nametag
+            self._held_cv_player = merged
+            self._held_cv_at = now
+        # 只有同一帧同时拿到 YOLO 与 CV 时才更新相对脚底偏移；避免拿旧 CV 脚底
+        # 去配新 YOLO 框，导致后续保持平移基准错误。
+        if yolo_fresh and cv_fresh:
+            yolo_player = self._held_yolo_player
+            cv_player = self._held_cv_player
+            if yolo_player is not None and cv_player is not None:
+                yolo_feet = yolo_player.get("feet")
+                cv_feet = cv_player.get("feet")
+                try:
+                    if (
+                        yolo_feet is not None
+                        and len(yolo_feet) == 2
+                        and cv_feet is not None
+                        and len(cv_feet) == 2
+                    ):
+                        self._held_yolo_cv_rel = (
+                            float(yolo_feet[0]) - float(cv_feet[0]),
+                            float(yolo_feet[1]) - float(cv_feet[1]),
+                        )
+                except (TypeError, ValueError):
+                    pass
+
+    def _display_players(
+        self, snapshot: UIStateSnapshot, now: float
+    ) -> tuple[dict | None, dict | None]:
+        """预览实际绘制的玩家框：当前帧优先，缺失时沿用保持窗口内的最近有效值。"""
+        yolo = snapshot.yolo_player
+        yolo_from_hold = False
+        if not (isinstance(yolo, dict) and yolo.get("bbox")):
+            yolo = (
+                self._held_yolo_player
+                if self._held_yolo_player is not None
+                and now - self._held_yolo_at <= _OVERLAY_HOLD_SEC
+                else None
+            )
+            yolo_from_hold = yolo is not None
+        cv = snapshot.cv_player
+        if isinstance(cv, dict) and (cv.get("bbox") or cv.get("feet")):
+            if (
+                self._held_cv_player is not None
+                and now - self._held_cv_at <= _OVERLAY_HOLD_SEC
+            ):
+                cv = self._held_cv_player
+        else:
+            cv = (
+                self._held_cv_player
+                if self._held_cv_player is not None
+                and now - self._held_cv_at <= _OVERLAY_HOLD_SEC
+                else None
+            )
+        if yolo_from_hold and yolo is not None and cv is not None:
+            yolo = self._follow_held_yolo_to_cv(yolo, cv)
+        return yolo, cv
+
+    def _follow_held_yolo_to_cv(self, held: dict, cv_player: dict) -> dict:
+        """YOLO 批次缺失时，用逐帧跟随的 CV 脚底平移保持框，避免框停在旧位置拖尾。"""
+        rel = self._held_yolo_cv_rel
+        cv_feet = cv_player.get("feet")
+        held_feet = held.get("feet")
+        bbox = held.get("bbox")
+        if (
+            rel is None
+            or cv_feet is None
+            or len(cv_feet) != 2
+            or held_feet is None
+            or len(held_feet) != 2
+            or bbox is None
+            or len(bbox) != 4
+        ):
+            return held
+        try:
+            dx = float(cv_feet[0]) + rel[0] - float(held_feet[0])
+            dy = float(cv_feet[1]) + rel[1] - float(held_feet[1])
+            x1, y1, x2, y2 = (float(value) for value in bbox[:4])
+            fx, fy = float(held_feet[0]), float(held_feet[1])
+        except (TypeError, ValueError):
+            return held
+        # 保持框只做「小幅跟随」：一次平移超过 120px 说明 CV 认错了人/切图，
+        # 宁可不跟随，也不要让旧 YOLO 框被拽到别处。
+        if abs(dx) > 120.0 or abs(dy) > 120.0:
+            return held
+        if abs(dx) < 0.05 and abs(dy) < 0.05:
+            return held
+        shifted = dict(held)
+        shifted["bbox"] = (x1 + dx, y1 + dy, x2 + dx, y2 + dy)
+        shifted["feet"] = (fx + dx, fy + dy)
+        for key, delta in (("cx", dx), ("cy", dy)):
+            value = held.get(key)
+            if isinstance(value, (int, float)):
+                shifted[key] = float(value) + delta
+        return shifted
+
+    def set_state(
+        self,
+        snapshot: UIStateSnapshot | None,
+        frame: np.ndarray | None = None,
+        status: str = "",
+        *,
+        with_frame: bool = True,
+    ) -> None:
+        now = time.perf_counter()
+        self._snapshot = snapshot
+        self._status = str(status)
+        self._update_held_overlays(snapshot, now)
+        if not with_frame:
+            # 非视觉页/省流：只更新快照与叠加数据，不转换底图、不把 None 误判成断流。
+            self.update()
+            return
+        self._apply_frame(frame, now)
+        self.update()
+
+    def set_frame(self, frame: np.ndarray | None) -> bool:
+        """30Hz 预览专用：只有拿到新的帧对象才换底图并重绘，返回是否触发了重绘。"""
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return False
+        if frame is self._frame_ref:
+            return False
+        self._apply_frame(frame, time.perf_counter())
+        self.update()
+        return True
+
+    def _apply_frame(self, frame: np.ndarray | None, now: float) -> None:
+        wrapped = _wrap_qimage(frame)
+        if wrapped is None:
+            self._image = None
+            self._image_owner = None
+            self._image_size = None
+            self._image_crop = None
+            self._frame_ref = None
+            self._blank_since = None
+            return
+        image, size, crop, owner = wrapped
+        self._frame_ref = frame
+        if _is_blank(frame):
+            # 断流黑帧：沿用上一张有效画面；超过保持窗口则如实显示黑帧。
+            self.stall_count += 1
+            if self._blank_since is None:
+                self._blank_since = now
+            held = self._last_good is not None and now - self._last_good_at < _BLANK_HOLD_SEC
+            if held:
+                self._image = self._last_good
+                self._image_owner = self._last_good_owner
+                self._image_size = self._last_good_size
+                self._image_crop = self._last_good_crop
+            else:
+                self._image = image
+                self._image_owner = owner
+                self._image_size = size
+                self._image_crop = crop
+            return
+        self._blank_since = None
+        self._image = image
+        self._image_owner = owner
+        self._image_size = size
+        self._image_crop = crop
+        self._last_good = image
+        self._last_good_owner = owner
+        self._last_good_size = size
+        self._last_good_crop = crop
+        self._last_good_at = now
+
+    def _logical_frame_size(self) -> tuple[int, int]:
+        """逻辑帧尺寸（ROI 尺寸），不是底层整帧 QImage 的宽度。"""
+        if self._image_size is not None:
+            return self._image_size
+        if self._image_crop is not None:
+            return int(self._image_crop[2]), int(self._image_crop[3])
+        if self._image is not None:
+            return self._image.width(), self._image.height()
+        return 0, 0
+
+    def _frame_size(self, snapshot: UIStateSnapshot) -> tuple[int, int]:
+        if snapshot.frame_size:
+            return int(snapshot.frame_size[0]), int(snapshot.frame_size[1])
+        return self._logical_frame_size()
+
+    _FIT_PAD = 4.0
+    _MAX_ZOOM = 8.0
+
+    def _fit_scale(self, frame_width: int, frame_height: int) -> float:
+        scale = min(
+            (self.width() - 2 * self._FIT_PAD) / frame_width,
+            (self.height() - 2 * self._FIT_PAD) / frame_height,
+        )
+        if not math.isfinite(scale) or scale <= 0:
+            return 1.0
+        return scale
+
+    def _zoom_limits(self, fit: float) -> tuple[float, float, float]:
+        """返回 (最小 zoom, 最大 zoom, 1:1 对应的 zoom)。
+
+        画布比画面大时 fit > 1，1:1 需要 zoom < 1，因此下限必须允许到 native；
+        否则「双击切 1:1」会被 max(1.0, …) 夹住，表现为双击没反应。
+        """
+        native = 1.0 / fit if fit > 0 else 1.0
+        return min(1.0, native), self._MAX_ZOOM, native
+
+    def _geometry(self, frame_width: int, frame_height: int):
+        """返回 (scale, offset_x, offset_y, draw_w, draw_h)，zoom=1 时等价于适应窗口。"""
+        fit = self._fit_scale(frame_width, frame_height)
+        low, high, _ = self._zoom_limits(fit)
+        self._zoom = min(high, max(low, self._zoom))
+        scale = fit * self._zoom
+        draw_width, draw_height = frame_width * scale, frame_height * scale
+        if draw_width <= self.width():
+            offset_x = (self.width() - draw_width) / 2.0
+            self._pan_x = 0.0
+        else:
+            center_x = (self.width() - draw_width) / 2.0
+            offset_x = min(0.0, max(self.width() - draw_width, center_x + self._pan_x))
+            self._pan_x = offset_x - center_x
+        if draw_height <= self.height():
+            offset_y = (self.height() - draw_height) / 2.0
+            self._pan_y = 0.0
+        else:
+            center_y = (self.height() - draw_height) / 2.0
+            offset_y = min(0.0, max(self.height() - draw_height, center_y + self._pan_y))
+            self._pan_y = offset_y - center_y
+        return scale, offset_x, offset_y, draw_width, draw_height
+
+    def _zoom_at(self, anchor: QtCore.QPointF, factor: float) -> None:
+        """以光标为锚点缩放，保证鼠标下的像素不跑。"""
+        if self._image is None:
+            return
+        frame_width, frame_height = self._logical_frame_size()
+        fit = self._fit_scale(frame_width, frame_height)
+        low, high, _ = self._zoom_limits(fit)
+        new_zoom = min(high, max(low, self._zoom * factor))
+        if abs(new_zoom - self._zoom) < 1e-6:
+            return
+        old_scale, old_x, old_y, _, _ = self._geometry(frame_width, frame_height)
+        image_x = (anchor.x() - old_x) / old_scale
+        image_y = (anchor.y() - old_y) / old_scale
+        new_scale = fit * new_zoom
+        self._zoom = new_zoom
+        self._pan_x = (
+            anchor.x() - image_x * new_scale - (self.width() - frame_width * new_scale) / 2.0
+        )
+        self._pan_y = (
+            anchor.y() - image_y * new_scale - (self.height() - frame_height * new_scale) / 2.0
+        )
+        self.update()
+
+    def wheelEvent(self, event: QtGui.QWheelEvent) -> None:  # noqa: N802 - Qt 命名
+        if self.manual_active:
+            if self._manual is not None:
+                delta = event.angleDelta().y()
+                if delta:
+                    steps = 1 if delta > 0 else -1
+                    if self.single_manual:
+                        point = self._frame_point(event.position()) or self._manual_frame_point
+                        if point is not None:
+                            original = self._single_forward_begin()
+                            try:
+                                self._manual.mouse_frame_abs(point[0], point[1])
+                                self._manual.wheel(steps)
+                            finally:
+                                self._single_forward_end(original, hold_ms=25)
+                    else:
+                        self._manual.wheel(steps)
+            event.accept()
+            return
+        if not self.render_enabled or self._image is None:
+            return
+        delta = event.angleDelta().y()
+        if delta:
+            self._zoom_at(event.position(), 1.2 if delta > 0 else 1.0 / 1.2)
+            event.accept()
+
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        if self.manual_active:
+            point = self._frame_point(event.position())
+            if point is not None and self._manual is not None:
+                self._manual_pos = event.position()
+                self._manual_frame_point = point
+                if self.single_manual:
+                    original = self._single_forward_begin()
+                    try:
+                        self._manual.mouse_frame_abs(point[0], point[1])
+                        button = self._manual_button_name(event.button())
+                        if button is not None:
+                            self._manual.mouse_down(button)
+                    finally:
+                        self._single_forward_end(original, hold_ms=35)
+                else:
+                    self._manual.mouse_frame_abs(point[0], point[1])
+                    button = self._manual_button_name(event.button())
+                    if button is not None:
+                        self._manual.mouse_down(button)
+                self.update()
+            event.accept()
+            return
+        if event.button() == QtCore.Qt.LeftButton and self._zoom > 1.0:
+            self._drag = event.position()
+            self.setCursor(QtCore.Qt.ClosedHandCursor)
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        if self.manual_active:
+            point = self._frame_point(event.position())
+            if point is not None and self._manual is not None:
+                self._manual_pos = event.position()
+                self._manual_frame_point = point
+                if self.single_manual:
+                    # 单机悬停不转发（不移动真实光标），只在按住拖动时跟随。
+                    if (
+                        event.buttons() != QtCore.Qt.NoButton
+                        and time.perf_counter() >= self._single_suppress_move_until
+                    ):
+                        original = self._single_forward_begin()
+                        try:
+                            self._manual.mouse_frame_abs(point[0], point[1])
+                        finally:
+                            self._single_forward_end(original, hold_ms=0)
+                        self.update()
+                else:
+                    self._manual.mouse_frame_abs(point[0], point[1])
+                    self.update()
+            event.accept()
+            return
+        if self._drag is None:
+            return
+        delta = event.position() - self._drag
+        self._drag = event.position()
+        self._pan_x += delta.x()
+        self._pan_y += delta.y()
+        self.update()
+
+    def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        if self.manual_active:
+            if self._manual is not None:
+                button = self._manual_button_name(event.button())
+                if button is not None:
+                    if self.single_manual:
+                        point = self._frame_point(event.position()) or self._manual_frame_point
+                        original = self._single_forward_begin()
+                        try:
+                            if point is not None:
+                                self._manual.mouse_frame_abs(point[0], point[1])
+                            self._manual.mouse_up(button)
+                        finally:
+                            self._single_forward_end(original, hold_ms=35)
+                    else:
+                        self._manual.mouse_up(button)
+            event.accept()
+            return
+        if self._drag is not None:
+            self._drag = None
+            self.unsetCursor()
+
+    def mouseDoubleClickEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        """非接管时双击切换「适应窗口 / 1:1」；接管时把第二下补成真实按下。"""
+        if self.manual_active:
+            point = self._frame_point(event.position())
+            if point is not None and self._manual is not None:
+                self._manual_pos = event.position()
+                self._manual_frame_point = point
+                if self.single_manual:
+                    original = self._single_forward_begin()
+                    try:
+                        self._manual.mouse_frame_abs(point[0], point[1])
+                        button = self._manual_button_name(event.button())
+                        if button is not None:
+                            self._manual.mouse_down(button)
+                    finally:
+                        self._single_forward_end(original, hold_ms=35)
+                else:
+                    self._manual.mouse_frame_abs(point[0], point[1])
+                    button = self._manual_button_name(event.button())
+                    if button is not None:
+                        # 双击的第二下在 Qt 里只发 DblClick、不发 Press；
+                        # 这里补一次按下，紧随其后的 Release 会补上抬起，游戏才收得到两次点击。
+                        self._manual.mouse_down(button)
+                self.update()
+            event.accept()
+            return
+        if event.button() != QtCore.Qt.LeftButton or self._image is None:
+            return
+        fit = self._fit_scale(*self._logical_frame_size())
+        low, high, native = self._zoom_limits(fit)
+        near_fit = abs(self._zoom - 1.0) < 0.01
+        near_native = abs(self._zoom - native) < 0.01
+        if near_fit:
+            target = native
+        elif near_native:
+            target = 1.0
+        else:
+            target = native
+        self._zoom = min(high, max(low, target))
+        self._pan_x = 0.0
+        self._pan_y = 0.0
+        self.update()
+
+    def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # noqa: N802 - Qt 命名
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        # 底图按原始分辨率交出，这里做平滑缩放；关掉会退化成最近邻，画面发糊。
+        painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
+        painter.fillRect(self.rect(), _BG)
+        if not self.render_enabled:
+            painter.setPen(_MUTED)
+            painter.setFont(QtGui.QFont("Microsoft YaHei", 11))
+            painter.drawText(self.rect(), QtCore.Qt.AlignCenter, "画面渲染已关闭（省流）")
+            painter.end()
+            return
+        snapshot = self._snapshot
+        if snapshot is None:
+            painter.setPen(_MUTED)
+            painter.setFont(QtGui.QFont("Microsoft YaHei", 10))
+            painter.drawText(self.rect(), QtCore.Qt.AlignCenter, "等待感知数据…")
+            painter.end()
+            return
+
+        frame_width, frame_height = self._frame_size(snapshot)
+        if frame_width <= 0 or frame_height <= 0:
+            painter.setPen(_MUTED)
+            painter.setFont(QtGui.QFont("Microsoft YaHei", 10))
+            painter.drawText(self.rect(), QtCore.Qt.AlignCenter, "暂无采集帧")
+            painter.end()
+            return
+
+        scale, offset_x, offset_y, draw_width, draw_height = self._geometry(
+            frame_width, frame_height
+        )
+        target = QtCore.QRectF(offset_x, offset_y, draw_width, draw_height)
+        if self._image is not None:
+            crop = self._image_crop or (0.0, 0.0, float(frame_width), float(frame_height))
+            painter.drawImage(
+                target,
+                self._image,
+                QtCore.QRectF(crop[0], crop[1], crop[2], crop[3]),
+            )
+        else:
+            painter.setPen(QtGui.QPen(_MUTED, 1.0, QtCore.Qt.DashLine))
+            painter.drawRect(target)
+        # 叠加层只允许画在画面区域内：任何越界的框/十字都被裁掉，
+        # 不会再出现「框跑到预览窗口外」的观感（缩放/平移同样适用）。
+        painter.setClipRect(target)
+
+        def sx(value: float) -> float:
+            return offset_x + float(value) * scale
+
+        def sy(value: float) -> float:
+            return offset_y + float(value) * scale
+
+        vision = snapshot.vision
+        usable = bool(vision.usable_for_attack) if vision is not None else False
+        now = time.perf_counter()
+        yolo_player, cv_player = self._display_players(snapshot, now)
+        cv_estimated = _cv_player_is_estimate(cv_player)
+        label_font = QtGui.QFont("Consolas", 9)
+        label_font.setBold(True)
+
+        # 小地图内画布框 + 人物黄点：源码 preview 的第一层叠加
+        # （box(tr.inner_box, ..., 'MINIMAP') + 以 tr.subpixel_pos 画黄点圈）。
+        minimap = getattr(snapshot, "minimap_view", None)
+        if minimap is not None and minimap.inner_box:
+            mx, my, mw, mh = (float(value) for value in minimap.inner_box)
+            self._halo_box(
+                painter,
+                QtCore.QRectF(sx(mx), sy(my), mw * scale, mh * scale),
+                _MINIMAP_BOX,
+                "小地图",
+            )
+            if minimap.dot:
+                dot = QtCore.QPointF(sx(mx + float(minimap.dot[0])), sy(my + float(minimap.dot[1])))
+                painter.setBrush(QtCore.Qt.NoBrush)
+                painter.setPen(QtGui.QPen(_MINIMAP_DOT, 2.0))
+                radius = max(4.0, 7.0 * scale)
+                painter.drawEllipse(dot, radius, radius)
+
+        # 攻击范围框（蓝图 T4.6「技能判定框叠加」）：直接用 Combat 的
+        # reach_x / behind_x / up / down，锚点优先 CV 脚底（已按标定校正），
+        # 这样预览里的框和「怪在不在框内」的判定是同一组数。
+        combat = snapshot.combat or {}
+        reach = combat.get("reach") if isinstance(combat, dict) else None
+        if isinstance(reach, dict) and reach:
+            # 与 MonsterFusion 同口径：world_camera_estimate 可作锚点，其余估算/保留回退 YOLO。
+            cv_ok = _cv_player_anchor_ok(cv_player)
+            cv_anchor = (cv_player or {}).get("feet") if cv_ok else None
+            yolo_anchor = (yolo_player or {}).get("feet")
+            anchor = cv_anchor or yolo_anchor
+            facing = (
+                ((cv_player or {}).get("facing") if cv_ok else None)
+                or (yolo_player or {}).get("facing")
+            )
+            if anchor:
+                ax, ay = float(anchor[0]), float(anchor[1])
+                forward = float(reach.get("reach_x", 0.0) or 0.0)
+                behind = float(reach.get("behind_x", 0.0) or 0.0)
+                left = ax - (forward if facing == "left" else behind)
+                right = ax + (behind if facing == "left" else forward)
+                top = ay - float(reach.get("up", 0.0) or 0.0)
+                bottom = ay + float(reach.get("down", 0.0) or 0.0)
+                rect = QtCore.QRectF(
+                    sx(left), sy(top), (right - left) * scale, (bottom - top) * scale
+                )
+                painter.setBrush(_ATTACK_RANGE_FILL)
+                painter.setPen(QtGui.QPen(_ATTACK_RANGE, 2.0, QtCore.Qt.DashLine))
+                painter.drawRect(rect)
+                painter.setBrush(QtCore.Qt.NoBrush)
+                painter.setFont(label_font)
+                painter.setPen(QtGui.QColor(0, 0, 0, 200))
+                text = (
+                    f"攻击范围 {reach.get('skill', '')} "
+                    f"{forward:.0f}/{behind:.0f} 上{float(reach.get('up', 0.0)):.0f}"
+                    f" 下{float(reach.get('down', 0.0)):.0f}"
+                )
+                anchor_text = QtCore.QPointF(rect.left() + 4.0, max(14.0, rect.top() - 5.0))
+                painter.drawText(anchor_text + QtCore.QPointF(1.0, 1.0), text)
+                painter.setPen(_ATTACK_RANGE)
+                painter.drawText(anchor_text, text)
+
+        # 怪物框（用第 2 层融合结果，才能区分「可攻击 / 外推宽限 / 明确禁攻」）：
+        #   绿实线 = attackable，可直接索敌；
+        #   灰虚线 = extrapolated，只为渲染连续性，禁止出招；
+        #   红虚线 = 其他禁攻（过期 / misses 超限 / 无锚点），原因写在标签里。
+        fused = tuple(snapshot.world.monsters or ())
+        for item in fused:
+            bbox = item.get("bbox")
+            if not bbox:
+                continue
+            x1, y1, x2, y2 = (float(value) for value in bbox)
+            attackable = bool(item.get("attackable"))
+            extrapolated = bool(item.get("extrapolated"))
+            if attackable:
+                color, width, dash = _MONSTER_USABLE, 2.8, False
+            elif extrapolated:
+                color, width, dash = _MONSTER_BRIDGED, 2.2, True
+            else:
+                color, width, dash = _MONSTER_BLOCKED, 2.2, True
+            track = int(item.get("track_id", 0) or 0)
+            tag = f"#{track}" if track > 0 else "#-"
+            misses = int(item.get("misses", 0) or 0)
+            reason = str(item.get("gate_reason", "") or "")
+            text = f"{tag} {item.get('name', '?')} {float(item.get('score', 0.0)):.2f}"
+            if misses:
+                text += f" 漏检{misses}"
+            if not attackable and reason:
+                text += f" [{reason}]"
+            self._halo_box(
+                painter,
+                QtCore.QRectF(sx(x1), sy(y1), (x2 - x1) * scale, (y2 - y1) * scale),
+                color,
+                text,
+                dash=dash,
+                width=width,
+            )
+
+        # 主角色：YOLO 框为主；YOLO 漏检时 CV 框顶上（虚线，明确标注来源）。
+        # 两个框都在时只画 YOLO 实体框 + CV 脚底十字，避免两条框线互相压着看不清。
+        # player / cv_player 已由 _display_players 叠加「短暂保持」缓存，避免预览闪烁。
+        player = yolo_player
+        cv_bbox = None if cv_player is None else cv_player.get("bbox")
+        cv_nametag = None if cv_player is None else cv_player.get("nametag_bbox")
+        cv_feature = None if cv_player is None else cv_player.get("feature_bbox")
+        yolo_has_box = player is not None and bool(player.get("bbox"))
+        # CV 与本帧 YOLO 位置矛盾 = 至少一方认错人（实测是顶部系统横幅"Welcome to
+        # Scania"被当成名牌，框直接画到画面顶边外）。这种框一律不画：
+        # 宁可不显示 CV，也不要把一个假位置画成角色。
+        cv_conflicted = bool(isinstance(cv_player, dict) and cv_player.get("conflicted"))
+        if cv_conflicted:
+            cv_bbox = cv_nametag = cv_feature = None
+
+        if yolo_has_box:
+            x1, y1, x2, y2 = (float(value) for value in player["bbox"])
+            agree = None if cv_player is None else cv_player.get("facing_agree")
+            self._halo_box(
+                painter,
+                QtCore.QRectF(sx(x1), sy(y1), (x2 - x1) * scale, (y2 - y1) * scale),
+                _YOLO_PLAYER,
+                f"YOLO {facing_label(player.get('facing') or '—')}"
+                + ("" if agree is None else f" 朝向一致={agree}"),
+            )
+            feet = player.get("feet")
+            facing = player.get("facing")
+            if feet:
+                point = QtCore.QPointF(sx(feet[0]), sy(feet[1]))
+                painter.setBrush(_YOLO_PLAYER)
+                painter.setPen(QtCore.Qt.NoPen)
+                painter.drawEllipse(point, 4.0, 4.0)
+                painter.setBrush(QtCore.Qt.NoBrush)
+                if facing in ("left", "right"):
+                    direction = -1.0 if facing == "left" else 1.0
+                    painter.setPen(QtGui.QPen(_YOLO_PLAYER, 2.0))
+                    painter.drawLine(point, QtCore.QPointF(point.x() + direction * 22.0, point.y()))
+
+        # CV 标定结果：主角色框 / 名牌框 / 特征框各自一色，等价于源码 lab 的
+        # box(bbox)/box(last_feature_bbox) 叠加；YOLO 漏检时把它标成「兜底」。
+        # 注意 CV 的 bbox 是 vendor 口气 (x, y, w, h)，YOLO 的是角点，不能混用。
+        if cv_bbox:
+            bx, by, bw, bh = (float(value) for value in cv_bbox[:4])
+            if cv_estimated:
+                source_low = str(cv_player.get("source") or "").lower()
+                tag = "CV 估算" if "estimate" in source_low else "CV 保留"
+                cv_color = _CV_ESTIMATE
+            else:
+                tag = "CV 框" if yolo_has_box else "CV 兜底"
+                cv_color = _CV_PLAYER
+            self._halo_box(
+                painter,
+                QtCore.QRectF(sx(bx), sy(by), bw * scale, bh * scale),
+                cv_color,
+                f"{tag} {facing_label(cv_player.get('facing', '—'))}",
+                dash=True,
+            )
+        if cv_nametag:
+            nx, ny, nw, nh = (float(value) for value in cv_nametag[:4])
+            self._halo_box(
+                painter,
+                QtCore.QRectF(sx(nx), sy(ny), nw * scale, nh * scale),
+                _CV_NAMETAG,
+                "名牌",
+            )
+        if cv_feature:
+            fx, fy, fw, fh = (float(value) for value in cv_feature[:4])
+            self._halo_box(
+                painter,
+                QtCore.QRectF(sx(fx), sy(fy), fw * scale, fh * scale),
+                _CV_FEATURE,
+                "特征",
+            )
+
+        if cv_player is not None and not cv_conflicted and cv_player.get("feet"):
+            fx, fy = (float(value) for value in cv_player["feet"])
+            point = QtCore.QPointF(sx(fx), sy(fy))
+            feet_color = _CV_ESTIMATE if cv_estimated else _CV_FEET
+            # 源码 draw_predicted_feet：十字 + 圆环 + 深色描边，画在最后以免被框盖住。
+            self._feet_marker(painter, point, feet_color)
+            facing = cv_player.get("facing")
+            if facing in ("left", "right"):
+                direction = -1.0 if facing == "left" else 1.0
+                painter.setPen(QtGui.QPen(feet_color, 2.0))
+                painter.drawLine(point, QtCore.QPointF(point.x() + direction * 24.0, point.y()))
+            painter.setFont(label_font)
+            painter.setPen(feet_color)
+            # 左右特征分接近 = 标定区域左右对称，CV 分不出朝向（会一直报同一侧），
+            # 标成「弱」让用户一眼看出该重圈特征区域。
+            margin = float(cv_player.get("facing_margin", 0.0) or 0.0)
+            weak = " 弱" if margin < 0.03 else ""
+            painter.drawText(
+                QtCore.QPointF(point.x() + 12.0, point.y() + 20.0),
+                f"脚底 {facing_label(facing or '—')}{weak}"
+                f" 来源={cv_player.get('source', '—')}"
+                f" ({fx:.0f},{fy:.0f})",
+            )
+
+        painter.setClipping(False)
+        self._paint_status(painter, snapshot, vision, len(fused))
+        if self.manual_active and self._manual_pos is not None:
+            point = self._manual_pos
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(QtGui.QPen(QtGui.QColor("#ffd23f"), 2.2))
+            painter.drawEllipse(point, 7.0, 7.0)
+            painter.drawLine(
+                QtCore.QPointF(point.x() - 11.0, point.y()),
+                QtCore.QPointF(point.x() + 11.0, point.y()),
+            )
+            painter.drawLine(
+                QtCore.QPointF(point.x(), point.y() - 11.0),
+                QtCore.QPointF(point.x(), point.y() + 11.0),
+            )
+            painter.setFont(QtGui.QFont("Consolas", 8, QtGui.QFont.Bold))
+            painter.setPen(QtGui.QColor("#ffd23f"))
+            painter.drawText(QtCore.QPointF(point.x() + 12.0, point.y() - 8.0), "人工")
+        painter.setFont(QtGui.QFont("Consolas", 8))
+        painter.setPen(_MUTED)
+        hint = (
+            "人工接管中 · Esc 退出 / 键鼠已转发"
+            if self.manual_active
+            else "滚轮缩放 / 拖拽平移 / 双击1:1"
+        )
+        painter.drawText(
+            QtCore.QRectF(8.0, self.height() - 18.0, self.width() - 16.0, 14.0),
+            QtCore.Qt.AlignRight,
+            f"{frame_width}x{frame_height} · {scale * 100.0:.0f}% · {hint}",
+        )
+        painter.end()
+
+    @staticmethod
+    def _halo_box(
+        painter: QtGui.QPainter,
+        rect: QtCore.QRectF,
+        color: QtGui.QColor,
+        label: str,
+        *,
+        dash: bool = False,
+        width: float = 2.2,
+    ) -> None:
+        """源码 lab ``box()`` 的同款画法：黑描边打底 + 彩色线 + 框上方标签。
+
+        实机背景有草地/树木/云，单根细彩线几乎看不见（用户反馈太细）；
+        先铺一层半透明黑边加粗对比，标签也用加粗字体。
+        """
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 180), width + 2.4))
+        painter.drawRect(rect)
+        pen = QtGui.QPen(color, width)
+        if dash:
+            pen.setStyle(QtCore.Qt.DashLine)
+        painter.setPen(pen)
+        painter.drawRect(rect)
+        if not label:
+            return
+        font = QtGui.QFont("Consolas", 9)
+        font.setBold(True)
+        painter.setFont(font)
+        anchor = QtCore.QPointF(rect.left() + 3.0, max(14.0, rect.top() - 5.0))
+        painter.setPen(QtGui.QColor(0, 0, 0, 210))
+        painter.drawText(anchor + QtCore.QPointF(1.0, 1.0), label)
+        painter.setPen(color)
+        painter.drawText(anchor, label)
+
+    @staticmethod
+    def _feet_marker(
+        painter: QtGui.QPainter, point: QtCore.QPointF, color: QtGui.QColor | None = None
+    ) -> None:
+        """源码 ``draw_predicted_feet`` 的等价物：十字 + 圆环 + 深色描边。"""
+        painter.setBrush(QtCore.Qt.NoBrush)
+        dark = QtGui.QPen(QtGui.QColor(0, 0, 0, 200), 4.5)
+        painter.setPen(dark)
+        painter.drawLine(
+            QtCore.QPointF(point.x() - 11.0, point.y()),
+            QtCore.QPointF(point.x() + 11.0, point.y()),
+        )
+        painter.drawLine(
+            QtCore.QPointF(point.x(), point.y() - 11.0),
+            QtCore.QPointF(point.x(), point.y() + 11.0),
+        )
+        painter.drawEllipse(point, 9.0, 9.0)
+        pen = QtGui.QPen(color if color is not None else _CV_FEET, 2.2)
+        painter.setPen(pen)
+        painter.drawLine(
+            QtCore.QPointF(point.x() - 11.0, point.y()),
+            QtCore.QPointF(point.x() + 11.0, point.y()),
+        )
+        painter.drawLine(
+            QtCore.QPointF(point.x(), point.y() - 11.0),
+            QtCore.QPointF(point.x(), point.y() + 11.0),
+        )
+        painter.drawEllipse(point, 9.0, 9.0)
+
+    def _paint_status(
+        self,
+        painter: QtGui.QPainter,
+        snapshot: UIStateSnapshot,
+        vision,
+        fused_count: int,
+    ) -> None:
+        """左上角：Brain/Combat 掌权与战斗状态；右上角：视觉新鲜度与耗时。"""
+        left: list[tuple[str, QtGui.QColor]] = []
+        right: list[tuple[str, QtGui.QColor]] = []
+        owner = str(snapshot.control_owner or "—")
+        left.append((f"掌权 {owner_label(owner)}", _OWNER_COLORS.get(owner, _TEXT)))
+        bar = snapshot.status_bar
+        if bar is None:
+            left.append(("HP/MP 未配置或未识别", _MUTED))
+        else:
+            hp = "—" if bar.hp_pct is None else f"{bar.hp_pct:.0f}%"
+            mp = "—" if bar.mp_pct is None else f"{bar.mp_pct:.0f}%"
+            text = f"HP {hp} | MP {mp}"
+            if bar.occluded:
+                left.append((text + " | 血条被遮挡", _DANGER))
+            elif not bar.available:
+                left.append((text + " | 状态栏未识别", _MUTED))
+            else:
+                left.append((text, _TEXT))
+        combat = snapshot.combat or {}
+        if combat:
+            reason = str(combat.get("reason", "") or "—")
+            skill = str(combat.get("skill", "") or "—")
+            locked = "锁" if combat.get("cast_locked") else "—"
+            left.append((f"打怪 {reason} | 技能 {skill} | 硬直 {locked}", _TEXT))
+            cooldowns = combat.get("cooldowns") or {}
+            if cooldowns:
+                text = " ".join(
+                    f"{name}:{value * 1000:.0f}ms" for name, value in sorted(cooldowns.items())
+                )
+                left.append((f"冷却 {text}", _MUTED))
+            left.append((f"交接 {int(combat.get('handovers', 0))} 次", _MUTED))
+        if self._status:
+            left.append((self._status, _MUTED))
+        if self._blank_since is not None:
+            held = max(0.0, time.perf_counter() - self._blank_since) * 1000.0
+            left.append(
+                (
+                    f"⚠ 采集断流 {held:.0f}ms（累计 {self.stall_count} 次）",
+                    _DANGER,
+                )
+            )
+
+        if vision is not None:
+            age = (
+                "—"
+                if vision.batch_ts is None
+                else f"{max(0.0, snapshot.ts - vision.batch_ts) * 1000.0:.0f}ms"
+            )
+            right.append(
+                (
+                    f"批次龄 {age} | 可攻击={'是' if vision.usable_for_attack else '否'}"
+                    f" | 桥接={'是' if vision.bridged else '否'}",
+                    _TEXT,
+                )
+            )
+            right.append(
+                (
+                    f"相机位移({vision.camera_dx:.1f},{vision.camera_dy:.1f})"
+                    f" 光流内点{vision.flow_inlier_ratio:.2f} {vision.reset_reason or ''}".rstrip(),
+                    _MUTED,
+                )
+            )
+        perf = snapshot.perf
+        right.append(
+            (
+                f"YOLO {perf.get('yolo_ms', 0.0):.1f}ms | CV {perf.get('cv_ms', 0.0):.1f}ms"
+                f" | 融合目标 {fused_count}",
+                _TEXT,
+            )
+        )
+
+        painter.setFont(QtGui.QFont("Consolas", 9))
+        metrics = painter.fontMetrics()
+        line_h = 15
+        pad = 8
+        left_w = min(
+            max(metrics.horizontalAdvance(text) for text, _ in left) + pad * 2,
+            max(120, self.width() - 24),
+        )
+        right_w = min(
+            max(metrics.horizontalAdvance(text) for text, _ in right) + pad * 2,
+            max(120, self.width() - 24),
+        )
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(_OVERLAY_BG)
+        painter.drawRoundedRect(
+            QtCore.QRectF(6, 6, left_w, len(left) * line_h + pad), 6, 6
+        )
+        right_x = max(6.0, self.width() - 6.0 - right_w)
+        painter.drawRoundedRect(
+            QtCore.QRectF(right_x, 6, right_w, len(right) * line_h + pad), 6, 6
+        )
+        painter.setBrush(QtCore.Qt.NoBrush)
+        y = 18
+        for text, color in left:
+            painter.setPen(color)
+            painter.drawText(12, y, text)
+            y += line_h
+        y = 18
+        for text, color in right:
+            painter.setPen(color)
+            painter.drawText(
+                QtCore.QRectF(12, y - 12, self.width() - 24, 16),
+                QtCore.Qt.AlignRight,
+                text,
+            )
+            y += line_h
+
+
+class HudWindow(QtWidgets.QMainWindow):
+    """最小 HUD：拓扑/寻路页 + 视觉融合预览页，12Hz 只读刷新。"""
+
+    def __init__(
+        self,
+        snapshot_provider,
+        topology_provider,
+        refresh_hz: float = 12.0,
+        on_close=None,
+        compiled_provider=None,
+        offline_map_id: int | None = None,
+        frame_provider=None,
+        vision_status_provider=None,
+        command_sink=None,
+        penalty_provider=None,
+        config_dir=None,
+        manual=None,
+        single_mode: bool = False,
+    ) -> None:
+        super().__init__()
+        self._snapshot_provider = snapshot_provider
+        self._topology_provider = topology_provider
+        self._on_close = on_close
+        self._compiled_provider = compiled_provider
+        self._offline_map_id = offline_map_id
+        self._frame_provider = frame_provider
+        self._vision_status_provider = vision_status_provider
+        self._command_sink = command_sink
+        self._penalty_provider = penalty_provider
+        self._config_dir = config_dir
+        self._manual = manual
+        self._single_mode = bool(single_mode)
+        # 单机人工接管窗口态：控制台置顶不抢焦点，游戏保持前台接收键盘。
+        self._single_manual_window = False
+        self._single_manual_base_exstyle = 0
+        self._render_enabled = True
+        self._map_id: int | None = None
+        self._topology: PlatformMap | None = None
+        self._compiled: CompiledMap | None = None
+        # 快照停滞检测：引擎每次发布都会换新对象；若一直读到同一份快照，
+        # 说明采集/感知线程已经停了，UI 必须显式告警。
+        self._last_snapshot = None
+        self._last_snapshot_at = time.perf_counter()
+        # 刷新降本：文本缓存（无变化不 setText）、面板 5Hz 节流、拓扑画布去重。
+        self._label_text_cache: dict[int, str] = {}
+        self._panel_refresh_at = 0.0
+        self._panel_stale_text: str | None = None
+        self._stale_shown: bool | None = None
+        self._stale_text_cache: str | None = None
+        self._canvas_key: tuple | None = None
+        refresh_hz = min(15.0, max(10.0, float(refresh_hz)))
+
+        self.setWindowTitle("Maplebot 控制台")
+        apply_theme()
+
+        self.top_label = QtWidgets.QLabel("等待感知数据…")
+        self.top_label.setFont(QtGui.QFont("Microsoft YaHei UI", 10))
+        self.top_label.setStyleSheet(f"color:{theme_color('text_strong')};")
+        self.top_label.setWordWrap(True)
+        # T7.1 连接状态行：LKVM 共享内存出帧 + Override 接管端口（只读快照）。
+        self.link_label = QtWidgets.QLabel("连接：等待引擎…")
+        self.link_label.setFont(QtGui.QFont("Microsoft YaHei UI", 9))
+        self.link_label.setTextFormat(QtCore.Qt.RichText)
+        self.link_label.setStyleSheet(f"color:{theme_color('muted')};")
+        self.link_label.setWordWrap(True)
+        # 采集/感知线程停滞的红色告警（全局可见，拓扑页与控制面板同时显示）。
+        self.stale_label = QtWidgets.QLabel("")
+        self.stale_label.setFont(QtGui.QFont("Microsoft YaHei UI", 9))
+        self.stale_label.setStyleSheet(f"color:{theme_color('danger')}; font-weight:bold;")
+        self.stale_label.setWordWrap(True)
+        self.stale_label.hide()
+        self.canvas = TopologyCanvas()
+        self.bottom_label = QtWidgets.QLabel("—")
+        self.bottom_label.setFont(QtGui.QFont("Consolas", 9))
+        self.bottom_label.setStyleSheet(f"color:{theme_color('muted')};")
+        self.bottom_label.setWordWrap(True)
+
+        top_card = QtWidgets.QFrame()
+        top_card.setObjectName("card")
+        top_box = QtWidgets.QVBoxLayout(top_card)
+        top_box.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_SM)
+        top_box.setSpacing(SPACE_XS)
+        top_box.addWidget(self.top_label)
+        top_box.addWidget(self.link_label)
+        top_box.addWidget(self.stale_label)
+
+        bottom_card = QtWidgets.QFrame()
+        bottom_card.setObjectName("card")
+        bottom_box = QtWidgets.QVBoxLayout(bottom_card)
+        bottom_box.setContentsMargins(SPACE_MD, 6, SPACE_MD, 6)
+        bottom_box.addWidget(self.bottom_label)
+
+        topology_tab = QtWidgets.QWidget()
+        topology_layout = QtWidgets.QVBoxLayout(topology_tab)
+        topology_layout.setContentsMargins(10, 8, 10, 8)
+        topology_layout.setSpacing(SPACE_SM)
+        topology_layout.addWidget(top_card)
+        topology_layout.addWidget(self.canvas, 1)
+        topology_layout.addWidget(bottom_card)
+
+        self.vision_canvas = VisionCanvas()
+        self.vision_canvas.set_manual_controller(manual)
+        self.vision_canvas.on_manual_exit = self._end_manual
+        self.vision_canvas.on_emergency = self._post_manual_emergency
+        self.vision_canvas.on_click_through = self._set_single_click_through
+        self.manual_button = QtWidgets.QPushButton("人工接管（键鼠）")
+        self.manual_button.setCheckable(True)
+        self.manual_button.setEnabled(manual is not None)
+        # 不让按钮抢走画布焦点；否则点击“结束接管”会先触发 focusOut，再被按钮重新勾上。
+        self.manual_button.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.manual_button.setToolTip(
+            (
+                "单机模式：接管时游戏保持前台（键盘直接送入游戏），控制台置顶悬浮在预览画面上；"
+                "在预览画面点击/拖动/滚轮会转发到游戏。点“结束接管”退出。"
+                if self._single_mode
+                else "预览页聚焦后，键盘和鼠标直接控制副机游戏；Esc 退出，失焦/关窗自动释放。"
+            )
+            if manual is not None
+            else "需要以 runtime --hud 启动才能人工接管"
+        )
+        self.manual_button.toggled.connect(self._toggle_manual)
+        self.manual_status = QtWidgets.QLabel(self._manual_idle_text())
+        self.manual_status.setStyleSheet(f"color:{theme_color('muted')}; font-size:11px;")
+        self.manual_status.setWordWrap(True)
+        manual_bar = QtWidgets.QHBoxLayout()
+        manual_bar.setSpacing(SPACE_SM)
+        manual_bar.addWidget(self.manual_button)
+        manual_bar.addWidget(self.manual_status, 1)
+        self.vision_label = QtWidgets.QLabel("—")
+        self.vision_label.setFont(QtGui.QFont("Consolas", 9))
+        self.vision_label.setStyleSheet(f"color:{theme_color('muted')};")
+        self.vision_label.setWordWrap(True)
+        vision_card = QtWidgets.QFrame()
+        vision_card.setObjectName("card")
+        vision_box = QtWidgets.QVBoxLayout(vision_card)
+        vision_box.setContentsMargins(SPACE_MD, 6, SPACE_MD, 6)
+        vision_box.addWidget(self.vision_label)
+        vision_tab = QtWidgets.QWidget()
+        vision_layout = QtWidgets.QVBoxLayout(vision_tab)
+        vision_layout.setContentsMargins(10, 8, 10, 8)
+        vision_layout.setSpacing(SPACE_SM)
+        vision_layout.addLayout(manual_bar)
+        vision_layout.addWidget(self.vision_canvas, 1)
+        vision_layout.addWidget(vision_card)
+
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(topology_tab, "拓扑 / 寻路")
+        self.tabs.addTab(vision_tab, "视觉融合预览")
+        # T6.1/T6.2 右侧配置栏：业务五 Tab + 物理标定，只通过 command_sink 下发指令。
+        self.panel = ControlPanel(
+            snapshot_provider=self._snapshot_provider,
+            command_sink=self._command_sink,
+            penalty_provider=self._penalty_provider,
+            on_render_toggle=self.set_render_enabled,
+            config_dir=self._config_dir,
+            # 标定窗口必须复用引擎这一路帧：自开采集卡会抢设备导致预览断流。
+            frame_provider=self._frame_provider,
+        )
+        splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(self.tabs)
+        splitter.addWidget(self.panel)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
+        splitter.setSizes([820, 520])
+        self.setCentralWidget(splitter)
+        # 画布右键只产出世界坐标与边键，真正的编辑/落盘在配置面板里完成。
+        self.canvas.on_add_waypoint = self.panel.add_waypoint
+        self.canvas.on_delete_waypoint = self.panel.delete_waypoint_near
+        self.canvas.on_toggle_edge = self.panel.toggle_edge
+        self.canvas.edge_disabled_predicate = self.panel.is_edge_disabled
+        self.resize(1360, 860)
+
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(int(round(1000.0 / refresh_hz)))
+        self._timer.timeout.connect(self.refresh_once)
+        self._timer.start()
+
+        # 预览专用 30Hz 轻量定时器：只在视觉页可见且渲染开启时检查最新帧引用，
+        # 有新帧才转图重绘；快照/文字/面板仍走 15Hz 的 refresh_once。
+        self._preview_timer = QtCore.QTimer(self)
+        self._preview_timer.setInterval(33)
+        self._preview_timer.timeout.connect(self._refresh_preview_frame)
+        self._preview_timer.start()
+
+        self._manual_timer = QtCore.QTimer(self)
+        self._manual_timer.setInterval(250)
+        self._manual_timer.timeout.connect(self._manual_tick)
+        self._manual_ending = False
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+    @property
+    def refresh_interval_ms(self) -> int:
+        return self._timer.interval()
+
+    def _on_tab_changed(self, index: int) -> None:
+        if index != 1 and self.manual_button.isChecked():
+            self._end_manual()
+        if index == 1:
+            # 切到视觉页后由 12Hz 定时刷新拉一次最新帧（≤83ms）；这里不直接刷新，
+            # 避免窗口布局未完成时提前绘制。
+            self.vision_canvas.update()
+
+    def nativeEvent(self, event_type, message):  # noqa: N802 - Qt 命名
+        """单机接管时点击控制台不激活窗口（MA_NOACTIVATE），让游戏保持前台接收键盘。"""
+        if self._single_manual_window:
+            try:
+                if bytes(event_type) == b"windows_generic_MSG":
+                    msg = ctypes.cast(int(message), ctypes.POINTER(_WinMsg)).contents
+                    if int(msg.message) == _WM_MOUSEACTIVATE:
+                        return True, _MA_NOACTIVATE
+            except Exception:
+                pass
+        return super().nativeEvent(event_type, message)
+
+    def _enter_single_manual_window(self) -> None:
+        """单机接管：控制台置顶并开启分层属性（方便鼠标穿透转发），不改变画面显示。"""
+        if not self._single_mode or self._single_manual_window:
+            return
+        hwnd = int(self.winId())
+        self._single_manual_base_exstyle = _get_exstyle(hwnd)
+        self._single_manual_window = True
+        # 置顶在前台游戏之上；分层属性先打开并保持完全不透明，后续只切换 TRASPARENT 位。
+        _set_window_exstyle(hwnd, self._single_manual_base_exstyle | _WS_EX_LAYERED)
+        _set_layered_alpha(hwnd, 255)
+        _set_topmost(hwnd, True)
+
+    def _exit_single_manual_window(self) -> None:
+        if not self._single_mode or not self._single_manual_window:
+            return
+        hwnd = int(self.winId())
+        self._single_manual_window = False
+        ex = _get_exstyle(hwnd)
+        _set_window_exstyle(hwnd, ex & ~(_WS_EX_LAYERED | _WS_EX_TRANSPARENT))
+        _set_topmost(hwnd, False)
+        # 结束接管后把控制台切回前台，方便继续点“恢复运行”等按钮。
+        _focus_foreground_window(hwnd)
+
+    def _set_single_click_through(self, active: bool) -> None:
+        if not (self._single_mode and self._single_manual_window):
+            return
+        hwnd = int(self.winId())
+        ex = _get_exstyle(hwnd)
+        if active:
+            ex |= _WS_EX_TRANSPARENT | _WS_EX_LAYERED
+        else:
+            ex &= ~_WS_EX_TRANSPARENT
+        _set_window_exstyle(hwnd, ex)
+        if active:
+            # 分层属性需配合透明度保持整窗可见，只让鼠标命中穿透到下方游戏窗口。
+            _set_layered_alpha(hwnd, 255)
+
+    def _manual_idle_text(self) -> str:
+        if self._manual is None:
+            return "需要以 runtime --hud 启动才能人工接管"
+        if self._single_mode:
+            return "单机模式：点“人工接管”后游戏保持前台（键盘直接控制），控制台置顶；在预览画面点击/拖动/滚轮转发到游戏"
+        return "点“人工接管”后，在预览画面内用键鼠直接控制游戏"
+
+    def _toggle_manual(self, checked: bool) -> None:
+        if checked:
+            if self._manual is None:
+                self._reset_manual_button()
+                return
+            if self._single_mode:
+                # 先置顶再聚焦游戏，避免游戏窗口短暂盖住控制台。
+                self._enter_single_manual_window()
+            ok, reason = self._manual.begin()
+            if not ok:
+                if self._single_mode:
+                    self._exit_single_manual_window()
+                self._reset_manual_button()
+                self.manual_status.setText(reason)
+                get_bus().warn("manual", f"人工接管被拒绝：{reason}")
+                return
+            get_bus().info(
+                "manual",
+                "人工接管开始（单机预览页置顶操作：键盘直入前台游戏，鼠标经预览转发）"
+                if self._single_mode
+                else "人工接管开始（键鼠经 OVERRIDE 租约转发）",
+            )
+            if self._single_mode:
+                self.vision_canvas.set_manual_active(True, single=True)
+                self.manual_button.setText("结束接管")
+                self.manual_status.setText(
+                    "人工接管中：键盘直接控制游戏；在预览画面点击/拖动/滚轮转发到游戏；点“结束接管”退出"
+                )
+            else:
+                self.vision_canvas.set_manual_active(True)
+                self.vision_canvas.setFocus()
+                self.manual_button.setText("结束接管（Esc）")
+                self.manual_status.setText("人工接管中：在预览画面内用键鼠直接控制游戏，Esc 退出")
+            self._manual_timer.start()
+        else:
+            self._end_manual()
+
+    def _reset_manual_button(self) -> None:
+        self.manual_button.blockSignals(True)
+        self.manual_button.setChecked(False)
+        self.manual_button.blockSignals(False)
+
+    def _end_manual(self) -> None:
+        if self._manual_ending:
+            return
+        was_active = self.manual_button.isChecked()
+        self._manual_ending = True
+        try:
+            if self._manual is not None:
+                self._manual.end()
+            self._manual_timer.stop()
+            self.vision_canvas.set_manual_active(False)
+            if self._single_mode:
+                self._exit_single_manual_window()
+            self._reset_manual_button()
+            self.manual_button.setText("人工接管（键鼠）")
+            self.manual_status.setText(self._manual_idle_text())
+            if was_active:
+                get_bus().info(
+                    "manual",
+                    "人工接管结束（租约释放）" if self._single_mode else "人工接管结束（租约释放、全松键）",
+                )
+        finally:
+            self._manual_ending = False
+
+    def _manual_tick(self) -> None:
+        if not self.manual_button.isChecked():
+            self._manual_timer.stop()
+            return
+        if self._manual is None or not self._manual.renew():
+            self._end_manual()
+            self.manual_status.setText("人工接管已结束：租约失效或已急停")
+            get_bus().warn("manual", "人工接管租约失效或已急停，自动释放")
+
+    def _post_manual_emergency(self) -> None:
+        get_bus().warn("manual", "人工接管中触发急停（F12）")
+        try:
+            if self._command_sink is not None:
+                self._command_sink("emergency", {"reason": "manual"})
+        except Exception:
+            pass
+        self._end_manual()
+
+    def set_render_enabled(self, enabled: bool) -> None:
+        """T6.1 省流开关：关掉后连采集帧引用都不再拉取。"""
+        self._render_enabled = bool(enabled)
+        self.vision_canvas.set_render_enabled(self._render_enabled)
+
+    def _refresh_preview_frame(self) -> bool:
+        """30Hz 预览刷新：只在视觉页可见且渲染开启时拉最新帧，无新帧不重绘。"""
+        if not self._render_enabled or self._frame_provider is None:
+            return False
+        if self.tabs.currentIndex() != 1 or self.isMinimized() or not self.isVisible():
+            return False
+        try:
+            frame = self._frame_provider()
+        except Exception:
+            return False
+        return self.vision_canvas.set_frame(frame)
+
+    def _set_label_text(self, label: QtWidgets.QLabel, text: str) -> None:
+        """只在文本变化时 setText，避免每次刷新触发无用的布局/重绘。"""
+        key = id(label)
+        if self._label_text_cache.get(key) == text:
+            return
+        self._label_text_cache[key] = text
+        label.setText(text)
+
+    def refresh_once(self) -> None:
+        """只做一次快照读取与重绘；不调用引擎计算接口。"""
+        snapshot = self._snapshot_provider()
+        now = time.perf_counter()
+        snapshot_changed = snapshot is not self._last_snapshot
+        if snapshot_changed:
+            # 引擎每次发布都会换新对象；同一对象反复出现即说明快照没有更新。
+            self._last_snapshot = snapshot
+            self._last_snapshot_at = now
+        stale_sec = None if snapshot is None else max(0.0, now - self._last_snapshot_at)
+        self._update_stale(stale_sec)
+        stale_text = (
+            snapshot_stale_text(stale_sec)
+            if stale_sec is not None and stale_sec >= SNAPSHOT_STALE_SEC
+            else ""
+        )
+        # 右侧面板降到 5Hz（或快照/停滞状态变化时立即刷新），不再每 tick 全量刷。
+        if (
+            snapshot_changed
+            or stale_text != self._panel_stale_text
+            or now - self._panel_refresh_at >= 0.2
+        ):
+            self._panel_stale_text = stale_text
+            self._panel_refresh_at = now
+            self.panel.refresh(snapshot, stale_sec=stale_sec)
+        if snapshot is None:
+            self.vision_canvas.set_state(None, None, self._vision_status())
+            if self._offline_map_id is None:
+                self._set_label_text(self.top_label, "等待感知数据…")
+                self._set_label_text(self.link_label, "连接：等待感知数据…")
+                return
+            # 离线验收：没有引擎快照，只画编译产物。
+            compiled = self._load_compiled(self._offline_map_id)
+            self.canvas.set_state(None, None, compiled)
+            self._set_label_text(
+                self.top_label,
+                f"离线查看地图 ID={self._offline_map_id}"
+                f" | 编译产物={'已加载' if compiled is not None else '未找到'}",
+            )
+            self._set_label_text(self.bottom_label, self._format_compiled(compiled))
+            self._set_label_text(self.link_label, "连接：离线查看（未连接引擎）")
+            return
+        if snapshot.map_id != self._map_id or (
+            self._topology is None and snapshot.map_id is not None
+        ):
+            self._map_id = snapshot.map_id
+            self._topology = self._topology_provider(snapshot.map_id)
+            self._compiled = self._load_compiled(snapshot.map_id)
+            self._canvas_key = None
+        # 拓扑画布只在快照/拓扑对象变化时重设，不再每个 15Hz tick 全量重绘。
+        canvas_key = (id(snapshot), id(self._topology), id(self._compiled))
+        if canvas_key != self._canvas_key:
+            self._canvas_key = canvas_key
+            self.canvas.set_state(snapshot, self._topology, self._compiled)
+        self._set_label_text(self.top_label, self._format_top(snapshot))
+        self._set_label_text(self.link_label, self._format_link(snapshot))
+        self._set_label_text(self.bottom_label, self._format_bottom(snapshot, self._compiled))
+        # 视觉页：只有当前在视觉页且渲染开启时才拉原帧转换，其他 Tab 不拷贝。
+        on_vision_tab = self.tabs.currentIndex() == 1
+        with_frame = bool(
+            self._render_enabled
+            and self._frame_provider is not None
+            and on_vision_tab
+            and not self.isMinimized()
+        )
+        frame = None
+        if with_frame:
+            try:
+                frame = self._frame_provider()
+            except Exception:
+                frame = None
+        self.vision_canvas.set_state(
+            snapshot, frame, self._vision_status(), with_frame=with_frame
+        )
+        self._set_label_text(self.vision_label, self._format_vision(snapshot))
+
+    def _update_stale(self, stale_sec: float | None) -> None:
+        if stale_sec is not None and stale_sec >= SNAPSHOT_STALE_SEC:
+            text = snapshot_stale_text(stale_sec)
+            if self._stale_text_cache != text:
+                self._stale_text_cache = text
+                self.stale_label.setText(text)
+            if self._stale_shown is not True:
+                self._stale_shown = True
+                self.stale_label.show()
+        else:
+            if self._stale_shown is not False:
+                self._stale_shown = False
+                self.stale_label.hide()
+
+    def _vision_status(self) -> str:
+        if self._vision_status_provider is None:
+            return ""
+        try:
+            return str(self._vision_status_provider() or "")
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _format_vision(snapshot: UIStateSnapshot) -> str:
+        vision = snapshot.vision
+        player = snapshot.yolo_player
+        cv_player = snapshot.cv_player
+        fused = tuple(snapshot.world.monsters or ())
+        attackable = sum(1 for item in fused if item.get("attackable"))
+        extrapolated = sum(1 for item in fused if item.get("extrapolated") and not item.get("attackable"))
+        owner = snapshot.control_owner or "—"
+        return (
+            f"掌权={owner_label(owner)}"
+            f"  融合目标={len(fused)}（可攻击 {attackable} / 外推 {extrapolated}）"
+            f"  YOLO主角色={'有' if player is not None else '无'}"
+            f"  CV人物={'有' if cv_player is not None else '无'}"
+            f"  可攻击={'是' if vision is not None and vision.usable_for_attack else '否'}"
+            f"  画面={snapshot.frame_size if snapshot.frame_size else '—'}"
+        )
+
+    def _load_compiled(self, map_id: int | None) -> CompiledMap | None:
+        """编译产物缺失/损坏时返回 None，不阻塞 HUD。"""
+        if self._compiled_provider is None or map_id is None:
+            return None
+        try:
+            return self._compiled_provider(int(map_id))
+        except (OSError, ValueError, KeyError):
+            return None
+
+    @staticmethod
+    def _format_top(snapshot: UIStateSnapshot) -> str:
+        perf = snapshot.perf
+        step = "—" if snapshot.measurement_step_px is None else f"{snapshot.measurement_step_px:.2f}px"
+        return (
+            f"地图={snapshot.map_id if snapshot.map_id is not None else '—'}"
+            f" | 就绪={'是' if snapshot.ready else '否'}"
+            f" | 量化刻度={step}"
+            f" | 小地图={perf.get('minimap_ms', 0.0):.2f}ms"
+            f" | 观测延迟={perf.get('obs_lag', 0.0) * 1000.0:.1f}ms"
+        )
+
+    @staticmethod
+    def _format_link(snapshot: UIStateSnapshot) -> str:
+        """连接状态行：共享内存出帧 + Override 接管端口，按级别着色。"""
+        parts = link_status_parts(
+            getattr(snapshot, "shm", None), getattr(snapshot, "override", None)
+        )
+        body = " · ".join(
+            f'<span style="color:{_LINK_COLORS.get(level, "#8a97a6")}">{text}</span>'
+            for text, level in parts
+        )
+        return f'<span style="color:#8a97a6">连接：</span>{body}'
+
+    @staticmethod
+    def _format_bottom(snapshot: UIStateSnapshot, compiled: CompiledMap | None = None) -> str:
+        world = snapshot.world
+        keys = ",".join(snapshot.pressed_keys) or "—"
+        text = (
+            f"平台={world.plat_id if world.plat_id is not None else '无'}"
+            f"  绳梯={world.rope_id if world.rope_id is not None else '无'}"
+            f"  坐标=({world.wx:.1f},{world.wy:.1f})"
+            f"  速度=({world.vx:.1f},{world.vy:.1f})"
+            f"  延迟补偿X={world.eff_x:.1f}"
+            f"  按键={keys}"
+        )
+        if compiled is not None:
+            text += f"  |  {HudWindow._format_compiled(compiled)}"
+        return text
+
+    @staticmethod
+    def _format_compiled(compiled: CompiledMap | None) -> str:
+        if compiled is None:
+            return "编译产物未找到：先跑 python -m planner.map_compiler --map-id <id>"
+        stats = compiled.stats()
+        actions = " ".join(
+            f"{action_label(name)}={count}" for name, count in (stats["by_action"] or {}).items()
+        )
+        return (
+            f"主平台={stats['main']} 装饰={stats['decor']} 绳梯={stats['ropes']}"
+            f" 边={stats['edges']} {actions}"
+            f" 连通分量={stats['components']} 孤立={stats['isolated']}"
+        )
+
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802 - Qt 命名
+        self._end_manual()
+        self._timer.stop()
+        self._preview_timer.stop()
+        if self._on_close is not None:
+            self._on_close()
+        super().closeEvent(event)
+
+
+def build_engine(args: argparse.Namespace):
+    from engine import PerceptionEngine
+    from perception.capture_source import CaptureCardSource, WGCCaptureSource
+
+    if args.source == "card":
+        source = CaptureCardSource.from_profile()
+    else:
+        source = WGCCaptureSource(window_title=args.title, max_fps=args.max_fps)
+    return PerceptionEngine(
+        source=source,
+        data_root=args.data_root,
+        display_scale=args.display_scale,
+        initial_map_id=args.map_id,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="T2.6 最小拓扑 HUD（+T3.1 编译产物叠加层）")
+    parser.add_argument("--source", choices=("card", "wgc"), default="card")
+    parser.add_argument("--title", default="冒险岛怀旧服")
+    parser.add_argument("--max-fps", type=float, default=60.0)
+    parser.add_argument("--map-id", type=int, default=None, help="手动预绑定地图（OCR 失败时兜底）")
+    parser.add_argument("--data-root", default=None)
+    parser.add_argument("--display-scale", type=float, default=1.0)
+    parser.add_argument("--refresh-hz", type=float, default=12.0)
+    parser.add_argument("--seconds", type=float, default=0.0, help="运行 N 秒后自动关闭（0=不自动关）")
+    parser.add_argument("--shot", default=None, help="关闭前保存一张 HUD 截图 PNG")
+    parser.add_argument("--offscreen", action="store_true", help="无显示器环境（截图/自检）")
+    parser.add_argument(
+        "--compiled-root",
+        default=None,
+        help="编译产物目录（默认 data/compiled）；缺失时只画第 2 层拓扑",
+    )
+    parser.add_argument(
+        "--offline-map-id",
+        type=int,
+        default=None,
+        help="不启动引擎，单独查看该图的编译产物（肉眼验收拓扑用）",
+    )
+    args = parser.parse_args(argv)
+
+    if args.offscreen:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+    compiled_root = Path(args.compiled_root) if args.compiled_root else DEFAULT_COMPILED_ROOT
+    # 三级缓存：产物缺失/过期会自动重建并原子写回（T3.2），HUD 不需要手动重编译。
+    try:
+        topology_cache = TopologyCache(compiled_root=compiled_root)
+    except (OSError, ValueError):
+        topology_cache = None
+
+    def compiled_provider(map_id: int) -> CompiledMap | None:
+        if topology_cache is None:
+            return None
+        try:
+            return topology_cache.load(int(map_id))
+        except (OSError, ValueError, KeyError):
+            return None
+
+    engine = None
+    if args.offline_map_id is not None:
+        snapshot_provider = lambda: None  # noqa: E731 - 离线模式没有引擎快照
+        topology_provider = lambda map_id: None  # noqa: E731
+        on_close = None
+        frame_provider = None
+        vision_status_provider = None
+    else:
+        engine = build_engine(args)
+        engine.start()
+        snapshot_provider = engine.latest_snapshot
+        topology_provider = engine.topology
+        on_close = engine.stop
+        frame_provider = engine.latest_frame
+
+        def vision_status_provider() -> str:
+            """预览页状态行：实际推理执行器 + CV 标定/降级原因。"""
+            parts: list[str] = []
+            vision = engine.vision
+            if vision is not None and vision.provider_note:
+                parts.append(f"YOLO={vision.provider_note}")
+            if engine.cv_error:
+                parts.append(f"CV={engine.cv_error}")
+            elif engine.cv is None:
+                parts.append("CV=未启用")
+            elif engine.cv.degraded_reason:
+                parts.append(f"CV=降级（{engine.cv.degraded_reason}）")
+            else:
+                # 标定生效要在预览页看得见，否则用户分不清「没标定」和「标定了没命中」。
+                parts.append(f"CV=已标定（{engine.cv.calibration_layout}）")
+            return "  ".join(parts)
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
+    window = HudWindow(
+        snapshot_provider=snapshot_provider,
+        topology_provider=topology_provider,
+        refresh_hz=args.refresh_hz,
+        on_close=on_close,
+        compiled_provider=compiled_provider,
+        offline_map_id=args.offline_map_id,
+        frame_provider=frame_provider,
+        vision_status_provider=vision_status_provider,
+    )
+    window.show()
+
+    def finish() -> None:
+        window.refresh_once()
+        if args.shot:
+            image = window.grab()
+            ok = image.save(args.shot)
+            print(f"[HUD] screenshot={'ok' if ok else 'failed'} -> {args.shot} {image.width()}x{image.height()}")
+        window.close()
+        app.quit()
+
+    if args.seconds > 0:
+        QtCore.QTimer.singleShot(int(args.seconds * 1000), finish)
+
+    try:
+        return app.exec()
+    finally:
+        if engine is not None:
+            engine.stop()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

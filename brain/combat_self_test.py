@@ -1,0 +1,860 @@
+"""T4.5 Combat / Brain 自检：四级抢占、选技、硬直锁、交还重置、禁攻门禁，全部离线。
+
+在项目根目录运行：
+    P:\\trae\\Maplebot\\.venv\\Scripts\\python.exe -m brain.combat_self_test
+
+不依赖游戏实机、不加载 ONNX、不碰硬件；WorldState 用合成数据构造。
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import sys
+
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from brain.brain import Brain
+from brain.combat import Combat, load_combat_params
+from brain.skills import SkillBook, SkillSpec, best_aoe_stand
+from contracts import COMBAT, WorldState
+from motion.navigator import Navigator
+
+
+# ---------------------------------------------------------------------------
+# 夹具
+# ---------------------------------------------------------------------------
+
+
+def _profile(*, safety=False, event=False, combat=True) -> dict:
+    return {
+        "brain": {
+            "safety_enabled": safety,
+            "event_enabled": event,
+            "combat_enabled": combat,
+            "handover_reset_nav": True,
+        },
+        "combat": {
+            "stand_max_vy_px": 40.0,
+            "min_targets": 1,
+            "hold_attack_sec": 0.1,
+            "lock_hold_sec": 0.15,
+            "chase_budget_sec": 1.2,
+            "chase_abort_cooldown_sec": 2.0,
+            "chase_range_px": 320.0,
+            "key_ttl_sec": 0.15,
+            "aoe_scan_step_px": 10.0,
+            "aoe_scan_radius_px": 200.0,
+            "cast_lock_poll_sec": 0.016,
+            "skills": [
+                {
+                    "name": "normal",
+                    "key": "ctrl",
+                    "mode": "single_only",
+                    "reach_x_px": 120.0,
+                    "behind_x_px": 20.0,
+                    "reach_y_up_px": 80.0,
+                    "reach_y_down_px": 60.0,
+                    "cast_lock_ms": 300.0,
+                    "cooldown_ms": 0.0,
+                    "priority": 10,
+                    "aoe_min_targets": 1,
+                },
+                {
+                    "name": "aoe",
+                    "key": "x",
+                    "mode": "aoe_only",
+                    "reach_x_px": 200.0,
+                    "behind_x_px": 40.0,
+                    "reach_y_up_px": 120.0,
+                    "reach_y_down_px": 90.0,
+                    "cast_lock_ms": 600.0,
+                    "cooldown_ms": 4000.0,
+                    "priority": 30,
+                    "aoe_min_targets": 3,
+                },
+            ],
+        },
+    }
+
+
+def _monster(dx: float, dy: float = 0.0, *, attackable: bool = True, track_id: int = 1, score: float = 0.9) -> dict:
+    return {
+        "track_id": track_id,
+        "cls": 0,
+        "name": "mob",
+        "score": score,
+        "bbox": (0.0, 0.0, 1.0, 1.0),
+        "cx": 600.0 + dx,
+        "cy": 400.0 - dy,
+        "dx": dx,
+        "dy": dy,
+        "side": "front" if dx > 0 else "back",
+        "height": "level",
+        "distance": abs(dx),
+        "obs_ts": 1.0,
+        "frame_id": 1,
+        "obs_age": 0.02,
+        "misses": 0,
+        "is_fresh": attackable,
+        "extrapolated": not attackable,
+        "bridged": False,
+        "attackable": attackable,
+        "gate_reason": "" if attackable else "extrapolated",
+        "player_source": "yolo",
+        "facing": "right",
+    }
+
+
+def _world(monsters=(), *, plat_id: int | None = 1, rope_id: int | None = None, vy: float = 0.0) -> WorldState:
+    return WorldState(
+        wx=1000.0,
+        wy=500.0,
+        vx=0.0,
+        vy=vy,
+        eff_x=1000.0,
+        plat_id=plat_id,
+        rope_id=rope_id,
+        monsters=list(monsters),
+    )
+
+
+def _combat(*, profile: dict | None = None, face_lock=None) -> Combat:
+    data = profile or _profile()
+    return Combat(
+        skills=SkillBook.from_profile(data),
+        params={key: float(value) for key, value in data["combat"].items() if isinstance(value, (int, float))},
+        face_lock=face_lock,
+    )
+
+
+def _brain(*, profile: dict | None = None, face_lock=None) -> Brain:
+    data = profile or _profile()
+    return Brain(combat=_combat(profile=data, face_lock=face_lock), profile=data)
+
+
+# ---------------------------------------------------------------------------
+# 四级抢占
+# ---------------------------------------------------------------------------
+
+
+class _StubLayer:
+    """Safety / Event 的测试替身：按设定返回 active。"""
+
+    def __init__(self, active: bool, key: str = "f1") -> None:
+        self._active = active
+        self._key = key
+        self.calls = 0
+
+    def update(self, world, now, dt):
+        self.calls += 1
+        return (self._active, None, "stub") if not self._active else (True, None, "stub")
+
+
+def safety_overrides_all() -> str:
+    profile = _profile(safety=True, event=True)
+    brain = Brain(combat=_combat(profile=profile), profile=profile, safety=_StubLayer(True), event=_StubLayer(True))
+    decision = brain.update(_world([_monster(100.0)]), 1.0)
+    if decision.owner != "Safety":
+        raise AssertionError(f"Safety 必须最高优先: {decision.owner}")
+    return "Safety > Event > Combat"
+
+
+def event_overrides_combat() -> str:
+    profile = _profile(safety=True, event=True)
+    brain = Brain(combat=_combat(profile=profile), profile=profile, safety=_StubLayer(False), event=_StubLayer(True))
+    decision = brain.update(_world([_monster(100.0)]), 1.0)
+    if decision.owner != "Event":
+        raise AssertionError(f"Safety 不活跃时应由 Event 掌权: {decision.owner}")
+    return "Safety 关闭 -> Event 掌权"
+
+
+def combat_overrides_patrol() -> str:
+    profile = _profile(safety=True, event=True)
+    brain = Brain(combat=_combat(profile=profile), profile=profile, safety=_StubLayer(False), event=_StubLayer(False))
+    decision = brain.update(_world([_monster(100.0)]), 1.0)
+    if decision.owner != "Combat":
+        raise AssertionError(f"应轮到 Combat: {decision.owner}")
+    if decision.request is None or decision.request.priority != COMBAT:
+        raise AssertionError(f"Combat 必须提交 COMBAT 优先级: {decision.request}")
+    return "Safety/Event 关闭 -> Combat 掌权（priority=COMBAT）"
+
+
+def nav_busy_blocks_combat() -> str:
+    """寻路跳跃/爬绳执行中不得被 Combat 插队；站稳后恢复抢占（蓝图 T4.5）。"""
+    brain = _brain()
+    world = _world([_monster(100.0)])
+    blocked = brain.update(world, 1.0, nav_busy=True)
+    if blocked.owner != "Patrol":
+        raise AssertionError(f"nav_busy=True 时 Combat 不得插队，实际 {blocked.owner}")
+    allowed = brain.update(world, 1.01, nav_busy=False)
+    if allowed.owner != "Combat":
+        raise AssertionError(f"nav_busy=False 时应允许 Combat 抢占，实际 {allowed.owner}")
+    return "nav_busy=True 时 Combat 让位 Patrol，站稳后恢复抢占"
+
+
+def patrol_when_no_target() -> str:
+    brain = _brain()
+    decision = brain.update(_world([]), 1.0)
+    if decision.owner != "Patrol":
+        raise AssertionError(f"无目标必须交还 Patrol: {decision.owner}")
+    return "无目标 -> Patrol"
+
+
+def handover_from_combat() -> str:
+    brain = _brain()
+    first = brain.update(_world([_monster(100.0)]), 1.0)
+    if first.owner != "Combat":
+        raise AssertionError("首帧应抢占")
+    # 目标消失且超过 hold 宽限 -> 交还
+    second = brain.update(_world([]), 1.0 + 0.3)
+    if second.owner != "Patrol":
+        raise AssertionError(f"应交还 Patrol: {second.owner}")
+    if second.handover_from != "Combat":
+        raise AssertionError(f"必须报告 handover_from=Combat: {second.handover_from}")
+    return "Combat 结束 -> handover_from=Combat"
+
+
+# ---------------------------------------------------------------------------
+# 站姿与门禁
+# ---------------------------------------------------------------------------
+
+
+def grounded_gate() -> str:
+    combat = _combat()
+    cases = [
+        (dict(plat_id=None), "空中"),
+        (dict(rope_id=0), "挂绳"),
+        (dict(vy=120.0), "下落"),
+    ]
+    for kwargs, label in cases:
+        decision = combat.update(_world([_monster(100.0)], **kwargs), 1.0)
+        if decision.active:
+            raise AssertionError(f"{label} 时严禁出招: {decision.reason}")
+        if decision.reason != "not_grounded":
+            raise AssertionError(f"{label} 原因应为 not_grounded: {decision.reason}")
+    ok = combat.update(_world([_monster(100.0)]), 1.0)
+    if not ok.active:
+        raise AssertionError("站稳且有目标时应出招")
+    return "空中/挂绳/下落全部拦截，站稳放行"
+
+
+def no_attackable_no_cast() -> str:
+    combat = _combat()
+    decision = combat.update(_world([_monster(100.0, attackable=False)]), 1.0)
+    if decision.active or decision.request is not None:
+        raise AssertionError(f"禁攻目标不得出招: {decision}")
+    return "attackable=False -> 不出招"
+
+
+# ---------------------------------------------------------------------------
+# 选技：单体 / AoE / 冷却
+# ---------------------------------------------------------------------------
+
+
+def single_skill() -> str:
+    combat = _combat()
+    decision = combat.update(_world([_monster(100.0)]), 1.0)
+    if not decision.active or decision.skill != "normal":
+        raise AssertionError(f"单只怪应选单体技能: {decision}")
+    if decision.request.keys != ("ctrl",):
+        raise AssertionError(f"技能键位错误: {decision.request.keys}")
+    return f"1 只怪 -> {decision.skill} key={decision.request.keys}"
+
+
+def aoe_skill() -> str:
+    combat = _combat()
+    targets = [_monster(100.0, track_id=1), _monster(110.0, track_id=2), _monster(120.0, track_id=3)]
+    decision = combat.update(_world(targets), 1.0)
+    if not decision.active or decision.skill != "aoe":
+        raise AssertionError(f"3 只怪在 AoE 框内应选 AoE: {decision}")
+    if decision.request.keys != ("x",):
+        raise AssertionError(f"AoE 键位错误: {decision.request.keys}")
+    return "3 只怪 -> aoe（priority 更高）"
+
+
+def aoe_below_threshold() -> str:
+    combat = _combat()
+    targets = [_monster(100.0, track_id=1), _monster(110.0, track_id=2)]
+    decision = combat.update(_world(targets), 1.0)
+    if not decision.active or decision.skill != "normal":
+        raise AssertionError(f"2 只怪未达 AoE 阈值应回退单体: {decision}")
+    return "2 只怪 -> 回退 normal（aoe_min_targets=3）"
+
+
+def cooldown_blocks() -> str:
+    combat = _combat()
+    targets = [_monster(100.0, track_id=i) for i in range(1, 4)]
+    first = combat.update(_world(targets), 1.0)
+    if first.skill != "aoe":
+        raise AssertionError("首帧应放 AoE")
+    # 冷却中且仍在硬直：不重复放
+    second = combat.update(_world(targets), 1.0 + 0.1)
+    if second.request is not None:
+        raise AssertionError(f"硬直窗内不得重复出招: {second}")
+    # 硬直结束后 AoE 仍在冷却：回退单体
+    third = combat.update(_world(targets), 1.0 + 0.7)
+    if third.skill != "normal":
+        raise AssertionError(f"AoE 冷却中应回退单体: {third.skill}")
+    return "AoE 4000ms 冷却 -> 回退 normal"
+
+
+# ---------------------------------------------------------------------------
+# 硬直锁与朝向
+# ---------------------------------------------------------------------------
+
+
+def cast_lock_blocks_movement() -> str:
+    combat = _combat()
+    decision = combat.update(_world([_monster(100.0)]), 1.0)
+    if decision.request is None:
+        raise AssertionError("首帧应出招")
+    locked = combat.update(_world([_monster(100.0)]), 1.0 + 0.1)
+    if not locked.active:
+        raise AssertionError("硬直期间仍应掌权（防止 NAV 插队）")
+    if locked.request is not None:
+        raise AssertionError(f"硬直期间不得提交任何移动/技能键: {locked.request}")
+    if not locked.cast_locked:
+        raise AssertionError("硬直窗标记缺失")
+    return "硬直窗内 active=True 但零键位（锁移动）"
+
+
+def cast_lock_locks_facing() -> str:
+    locks: list[tuple[str, float]] = []
+    combat = _combat(face_lock=lambda facing, duration: locks.append((facing, duration)))
+    combat.update(_world([_monster(100.0)]), 1.0)
+    if not locks:
+        raise AssertionError("出招时必须锁朝向")
+    if locks[0][0] != "right":
+        raise AssertionError(f"目标在右侧应锁 right: {locks[0]}")
+    if locks[0][1] <= 0:
+        raise AssertionError(f"锁定时长必须为正: {locks[0]}")
+    # 目标在左侧（仍在 behind_x 容差内）
+    combat2 = _combat(face_lock=lambda facing, duration: locks.append((facing, duration)))
+    combat2.update(_world([_monster(-10.0)]), 1.0)
+    if locks[-1][0] != "left":
+        raise AssertionError(f"目标在左侧应锁 left: {locks[-1]}")
+    return f"右侧锁 right / 左侧锁 left（时长 {locks[0][1] * 1000:.0f}ms）"
+
+
+def face_lock_failure_does_not_block() -> str:
+    def _boom(facing, duration):
+        raise RuntimeError("CV 不可用")
+
+    combat = _combat(face_lock=_boom)
+    decision = combat.update(_world([_monster(100.0)]), 1.0)
+    if decision.request is None:
+        raise AssertionError("锁朝向失败不得阻断出招")
+    return "锁朝向异常时仍正常出招"
+
+
+# ---------------------------------------------------------------------------
+# hold-attack / 追怪 / AoE 站位
+# ---------------------------------------------------------------------------
+
+
+def hold_attack_grace() -> str:
+    combat = _combat()
+    combat.update(_world([_monster(100.0)]), 1.0)
+    held = combat.update(_world([]), 1.0 + 0.05)
+    if not held.active or held.reason != "hold_attack_empty":
+        raise AssertionError(f"100ms 宽限内应保持控制权: {held}")
+    expired = combat.update(_world([]), 1.0 + 0.5)
+    if expired.active:
+        raise AssertionError(f"超过宽限应交还: {expired}")
+    return "目标消失 50ms 内保持 / 500ms 后交还"
+
+
+def chase_moves_toward_target() -> str:
+    combat = _combat()
+    # 200px：超出单体技能框（reach_x=120）但仍在 chase_range（320）内。
+    decision = combat.update(_world([_monster(200.0)]), 1.0)
+    if not decision.active or decision.reason != "chase":
+        raise AssertionError(f"超出技能框但可追击时应追怪: {decision}")
+    if decision.request.keys != ("right",):
+        raise AssertionError(f"追怪方向错误: {decision.request.keys}")
+    return "目标 200px -> 提交 right 追怪"
+
+
+def chase_budget_exhausted() -> str:
+    combat = _combat()
+    now = 1.0
+    for _ in range(100):
+        combat.update(_world([_monster(200.0)]), now)
+        now += 0.02
+    after = combat.update(_world([_monster(200.0)]), now)
+    if after.active:
+        raise AssertionError(f"预算耗尽应放弃追击: {after}")
+    return "chase_budget_sec 耗尽 -> 放弃并进入冷却"
+
+
+def aoe_stand_scan() -> str:
+    book = SkillBook.from_profile(_profile())
+    aoe = book.get("aoe")
+    from world.monster_fusion import MonsterTarget
+
+    targets = [
+        MonsterTarget.from_dict(_monster(100.0, track_id=1)),
+        MonsterTarget.from_dict(_monster(150.0, track_id=2)),
+        MonsterTarget.from_dict(_monster(190.0, track_id=3)),
+        MonsterTarget.from_dict(_monster(300.0, track_id=4)),
+    ]
+    stand = best_aoe_stand(targets, aoe.box, 600.0, step_px=10.0, radius_px=200.0)
+    if stand.count < 4:
+        raise AssertionError(f"最优站位应覆盖 4 只: {stand}")
+    if abs(stand.x - 700.0) > 10.0:
+        raise AssertionError(f"最优站位应靠近 700: {stand.x}")
+    return f"站位扫描 -> x={stand.x:.0f} 覆盖 {stand.count} 只"
+
+
+# ---------------------------------------------------------------------------
+# 交还重置
+# ---------------------------------------------------------------------------
+
+
+def handover_resets_navigator() -> str:
+    from contracts import RoutePlan, RouteStep
+
+    navigator = Navigator(
+        params={
+            "align_stop_px": 6.0,
+            "climb_align_px": 8.0,
+            "align_vx_stop_px": 12.0,
+            "align_tap_px": 24.0,
+            "tap_press_sec": 0.03,
+            "tap_release_sec": 0.045,
+            "runup_px": 60.0,
+            "jump_hold_sec": 0.06,
+            "down_hold_sec": 0.08,
+            "inertia_vx_floor_px": 120.0,
+            "grab_window_px": 18.0,
+            "cresting_top_px": 24.0,
+            "cresting_bottom_px": 8.0,
+            "cresting_dx_px": 4.0,
+            "settle_vx_px": 15.0,
+            "settle_frames": 3,
+            "wall_stuck_px": 5,
+            "wall_window_sec": 0.5,
+            "wall_reverse_sec": 0.2,
+            "stuck_jump_wait_sec": 0.6,
+            "watchdog_sec": 0.9,
+            "walk_stall_sec": 2.5,
+            "progress_px": 6,
+            "step_timeout_sec": 10.0,
+            "replan_cooldown_sec": 0.3,
+            "arrive_px": 14,
+            "key_ttl_sec": 0.2,
+        }
+    )
+    step = RouteStep(
+        action="WALK",
+        src_plat_id=1,
+        dst_plat_id=1,
+        src_x=1000.0,
+        src_y=500.0,
+        dst_x=1200.0,
+        dst_y=500.0,
+    )
+    navigator.set_plan(RoutePlan(steps=[step]))
+    if navigator.plan is None:
+        raise AssertionError("应先设置路线")
+    navigator.reset_transient_state_on_resume(12.5)
+    if navigator.plan is not None or navigator.current_step() is not None:
+        raise AssertionError("交还后必须丢弃旧 RouteStep（禁止续走旧路线）")
+    if navigator.state != "IDLE":
+        raise AssertionError(f"交还后应回到 IDLE: {navigator.state}")
+    if navigator._now != 12.5:  # noqa: SLF001
+        raise AssertionError(f"时间基准必须续接外部 now（不归零）: {navigator._now}")  # noqa: SLF001
+    return "清 plan/ctx、回 IDLE、时间基准续接"
+
+
+def combat_reset_clears_state() -> str:
+    combat = _combat()
+    combat.update(_world([_monster(100.0)]), 1.0)
+    if not combat.cast_locked:
+        raise AssertionError("出招后应处于硬直")
+    combat.reset()
+    if combat.cast_locked:
+        raise AssertionError("reset 必须清前摇锁")
+    if combat.cooldown_remaining(1.0 + 0.1):
+        raise AssertionError("reset 必须清冷却")
+    return "reset 清前摇锁 / 冷却 / 锁定"
+
+
+def cast_locked_expires() -> str:
+    """cast_locked 只读属性在硬直窗过期后必须回到 False（不能首次出招后永远 True）。"""
+    combat = _combat()
+    combat.update(_world([_monster(100.0)]), 1.0)
+    if not combat.cast_locked or not combat.is_cast_locked(1.1):
+        raise AssertionError("出招后硬直窗内应判为锁定")
+    combat.update(_world([]), 1.4)  # 300ms 硬直窗已过期
+    if combat.cast_locked or combat.is_cast_locked(1.4):
+        raise AssertionError("硬直窗过期后不得继续报 True")
+    return "出招 300ms 后 cast_locked / is_cast_locked 均回到 False"
+
+
+def release_keeps_cooldown() -> str:
+    """Combat 交还 Patrol 只清瞬态：技能冷却必须保留，否则交还当帧就能再放。"""
+    profile = _profile()
+    profile["combat"]["skills"][0]["cooldown_ms"] = 1500.0
+    brain = _brain(profile=profile)
+    combat = brain.combat
+    target = _monster(100.0)
+    first = brain.update(_world([target]), 1.0)
+    if not first.is_combat or first.combat is None or first.combat.skill != "normal":
+        raise AssertionError(f"首帧应放 normal: {first}")
+    handed = brain.update(_world([]), 1.3)
+    if handed.owner != "Patrol" or handed.handover_from != "Combat":
+        raise AssertionError(f"应正常交还 Patrol: {handed}")
+    if "normal" not in combat.cooldown_remaining(1.3):
+        raise AssertionError(f"交还不能清技能冷却: {combat.cooldown_remaining(1.3)}")
+    again = brain.update(_world([target]), 1.4)
+    if again.is_combat and again.combat is not None and again.combat.skill == "normal":
+        raise AssertionError(f"冷却未结束不得立刻再放 normal: {again}")
+    return "交还 Patrol 后技能冷却仍生效，冷却内不重复出招"
+
+
+def release_keeps_chase_abort() -> str:
+    """追怪预算耗尽后的中止冷却不因交还 Patrol 被清空（否则下一帧又贴墙抽搐）。"""
+    brain = _brain()
+    target = _monster(200.0)
+    now = 1.0
+    aborted_at = None
+    for _ in range(200):
+        decision = brain.update(_world([target]), now)
+        if not decision.is_combat:
+            aborted_at = now
+            break
+        now += 0.02
+    if aborted_at is None:
+        raise AssertionError("追怪预算应耗尽")
+    cooling = brain.update(_world([target]), aborted_at + 0.02)
+    if cooling.is_combat:
+        raise AssertionError(f"追怪中止冷却内不得立刻重启追击: {cooling}")
+    resumed = brain.update(_world([target]), aborted_at + 2.05)
+    if not resumed.is_combat or resumed.reason != "combat:chase":
+        raise AssertionError(f"冷却结束后应恢复追击: {resumed}")
+    return "追怪预算耗尽交还 Patrol 后中止冷却保留，到期恢复追击"
+
+
+def chase_aligned_holds_still() -> str:
+    """怪在正上方/正下方（dx 在死区内）时不硬按左键原地蹭。"""
+    combat = _combat()
+    decision = combat.update(_world([_monster(0.0, 100.0)]), 1.0)
+    if not decision.active or decision.reason != "chase_aligned":
+        raise AssertionError(f"dx=0 应保持掌权原地等待: {decision}")
+    if decision.request is not None:
+        raise AssertionError(f"dx=0 不得提交方向键: {decision.request}")
+    return "dx=0 -> chase_aligned（无方向键，原地等待）"
+
+
+def aoe_stand_bounds() -> str:
+    """站位扫描必须受当前平台边界钳位，不得把最优点算到平台外。"""
+    from world.monster_fusion import MonsterTarget
+
+    book = SkillBook.from_profile(_profile())
+    aoe = book.get("aoe")
+    targets = [
+        MonsterTarget.from_dict(_monster(250.0, track_id=1)),
+        MonsterTarget.from_dict(_monster(270.0, track_id=2)),
+        MonsterTarget.from_dict(_monster(290.0, track_id=3)),
+    ]
+    free = best_aoe_stand(targets, aoe.box, 600.0, step_px=10.0, radius_px=200.0)
+    if free.count != 3 or abs(free.x - 690.0) > 1e-6:
+        raise AssertionError(f"无边界约束时应走到 690 覆盖 3 只: {free}")
+    bounded = best_aoe_stand(
+        targets, aoe.box, 600.0, step_px=10.0, radius_px=200.0, x_min=600.0, x_max=660.0
+    )
+    if bounded.x > 660.0 or bounded.x < 600.0:
+        raise AssertionError(f"最优站位越出平台边界: {bounded}")
+    if bounded.count != 1:
+        raise AssertionError(f"钳位在 [600,660] 内应只覆盖 1 只: {bounded}")
+    return f"平台 [600,660] 钳位 -> x={bounded.x:.0f} 覆盖 {bounded.count} 只"
+
+
+def aoe_stand_turn_facing() -> str:
+    """扫描线同时评估转身朝左/朝右：原地转身即可覆盖更多目标，不必白走一段。"""
+    from world.monster_fusion import MonsterTarget
+
+    book = SkillBook.from_profile(_profile())
+    aoe = book.get("aoe")
+    targets = [
+        MonsterTarget.from_dict(_monster(-200.0, track_id=1)),
+        MonsterTarget.from_dict(_monster(-180.0, track_id=2)),
+        MonsterTarget.from_dict(_monster(-160.0, track_id=3)),
+    ]
+    stand = best_aoe_stand(targets, aoe.box, 600.0, step_px=10.0, radius_px=200.0)
+    if stand.count != 3:
+        raise AssertionError(f"转身朝左应能覆盖 3 只: {stand}")
+    if abs(stand.x - 600.0) > 1e-6:
+        raise AssertionError(f"最优站位应是原地转身（x=600），实际 {stand.x}")
+    return f"原地转身覆盖 {stand.count} 只（x={stand.x:.0f}）"
+
+
+def aoe_reposition_when_threshold_unmet() -> str:
+    """AoE 原地不达标但挪位可达标时，先走位聚怪（不再被 select 过滤掉直接追怪）。"""
+    combat = _combat()
+    targets = [
+        _monster(150.0, track_id=1),
+        _monster(210.0, track_id=2),
+        _monster(230.0, track_id=3),
+    ]
+    decision = combat.update(_world(targets), 1.0)
+    if not decision.active or decision.reason != "aoe_reposition":
+        raise AssertionError(f"应进入 AoE 聚怪走位: {decision}")
+    if decision.skill != "aoe":
+        raise AssertionError(f"AoE 走位应携带技能名: {decision}")
+    if decision.request is None or tuple(decision.request.keys) != ("right",):
+        raise AssertionError(f"应向右挪到最优站位: {decision.request}")
+    if decision.aoe_stand_x is None or abs(decision.aoe_stand_x - 630.0) > 10.0:
+        raise AssertionError(f"最优站位应在 630 附近: {decision.aoe_stand_x}")
+    return f"AoE 门槛不足 -> 走位至 x={decision.aoe_stand_x:.0f} 聚怪"
+
+
+def aoe_reposition_bounds_guard() -> str:
+    """边界钳位要求 wx 与当前平台一致；wx 未同步时退回无边界扫描，不误钳成不能动。"""
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (900.0, 1050.0) if plat_id == 1 else None)
+    targets = [
+        _monster(250.0, track_id=1),
+        _monster(270.0, track_id=2),
+        _monster(290.0, track_id=3),
+    ]
+    # wx=1000 在平台 [900,1050] 内：换算成画面 x_max=650，钳位后够不到 3 只门槛，
+    # 不应盲目走位，回退常规决策（目标也在平台外时直接让回 Patrol）。
+    clamped = combat.update(_world(targets), 1.0)
+    if clamped.reason != "out_of_range":
+        raise AssertionError(f"钳位后无可达站位应走常规决策: {clamped}")
+    # 刚切图/wx 未同步：wx=50 不在当前平台范围内，放弃钳位按无边界扫描走位。
+    stale = WorldState(
+        wx=50.0,
+        wy=500.0,
+        vx=0.0,
+        vy=0.0,
+        eff_x=50.0,
+        plat_id=1,
+        rope_id=None,
+        monsters=list(targets),
+    )
+    relaxed = combat.update(stale, 1.0)
+    if not relaxed.active or relaxed.reason != "aoe_reposition":
+        raise AssertionError(f"wx 与平台不一致时应放弃钳位继续走位: {relaxed}")
+    if relaxed.aoe_stand_x is None or abs(relaxed.aoe_stand_x - 690.0) > 1e-6:
+        raise AssertionError(f"无边界扫描最优点应为 690: {relaxed.aoe_stand_x}")
+    return "wx 与平台一致才钳位；wx 未同步时退回无边界扫描"
+
+
+# ---------------------------------------------------------------------------
+# 配置与纯度
+# ---------------------------------------------------------------------------
+
+
+def config_loads() -> str:
+    params = load_combat_params()
+    if params["key_ttl_sec"] <= 0:
+        raise AssertionError("真实配置应可加载")
+    book = SkillBook.from_profile(__import__("json").loads(
+        (Path(__file__).resolve().parent.parent / "config" / "combat_profile.json").read_text(encoding="utf-8")
+    ))
+    names = [skill.name for skill in book.skills]
+    if len(names) < 1:
+        raise AssertionError("技能表不得为空")
+    try:
+        SkillSpec.from_dict({"name": "bad", "key": "z", "mode": "nope"})
+    except ValueError as exc:
+        if "缺少字段" not in str(exc):
+            raise AssertionError(f"缺字段应报「缺少字段」: {exc}")
+    else:
+        raise AssertionError("缺字段必须报错")
+    return f"真实配置可加载，技能={names}"
+
+
+def skill_enabled_filter() -> str:
+    """UI 未勾选启用的候选技能（enabled=false）不得进入 SkillBook；旧配置缺字段默认启用。"""
+    profile = _profile()
+    profile["combat"]["skills"][0]["enabled"] = False
+    book = SkillBook.from_profile(profile)
+    names = [skill.name for skill in book.skills]
+    if names != ["aoe"]:
+        raise AssertionError(f"enabled=false 技能未被过滤: {names}")
+    legacy = _profile()
+    for item in legacy["combat"]["skills"]:
+        item.pop("enabled", None)
+    if len(SkillBook.from_profile(legacy).skills) != 2:
+        raise AssertionError("旧配置缺 enabled 字段应默认全部启用")
+    disabled_all = _profile()
+    for item in disabled_all["combat"]["skills"]:
+        item["enabled"] = False
+    try:
+        SkillBook.from_profile(disabled_all)
+    except ValueError as exc:
+        if "没有启用的技能" not in str(exc):
+            raise AssertionError(f"全禁用应报无启用技能: {exc}")
+    else:
+        raise AssertionError("全部技能禁用必须报错")
+    return "enabled=false 技能被过滤，缺字段默认启用，全禁用报错"
+
+
+def purity() -> str:
+    package = Path(__file__).resolve().parent
+    forbidden = {"input", "perception", "planner", "engine"}
+    problems: list[str] = []
+    checked = 0
+    for path in sorted(package.glob("*.py")):
+        if path.name == "__init__.py" or path.name.endswith("self_test.py"):
+            continue
+        checked += 1
+        tree = ast.parse(path.read_text(encoding="utf8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] in forbidden:
+                        problems.append(f"{path.name}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.split(".")[0] in forbidden:
+                    problems.append(f"{path.name}: from {node.module}")
+    if problems:
+        raise AssertionError("; ".join(problems))
+    return f"modules={checked}, 无 input/perception/planner 依赖"
+
+
+def reach_box_exposed() -> str:
+    """预览要画攻击范围：reach_box 必须与配置一致，并优先最近出招的技能。
+
+    预览里的框和 Combat 判断「怪在不在框内」用的是同一组数（蓝图 T4.6）。
+    """
+    combat = _combat()
+    default = combat.reach_box()
+    if default is None:
+        raise AssertionError("没出过招也应给出默认（优先级最高）技能的判定框")
+    if default["skill"] != "aoe" or default["reach_x"] != 200.0 or default["up"] != 120.0:
+        raise AssertionError(f"默认技能框应取优先级最高的 aoe: {default}")
+    # 放一次单体技能后，框必须切到「最近出招」的那个
+    combat.update(_world([_monster(100.0)]), 1.0)
+    current = combat.reach_box()
+    if current is None or current["skill"] != "normal":
+        raise AssertionError(f"出招后应切到最近使用的技能: {current}")
+    if (current["reach_x"], current["behind_x"], current["up"], current["down"]) != (
+        120.0,
+        20.0,
+        80.0,
+        60.0,
+    ):
+        raise AssertionError(f"判定框数值与配置不一致: {current}")
+    return "默认取最高优先级、出招后跟随最近技能，数值与 combat_profile 一致"
+
+
+def turn_to_target_behind() -> str:
+    """怪在身后必须先转身再出招：不能朝反方向一直空挥（用户实测）。"""
+    combat = _combat()
+    behind = _monster(-15.0)  # 在 behind_x=20 框内、又在转身死区之外
+    first = combat.update(_world([behind]), 1.0)
+    if not first.active or first.reason != "turn_left":
+        raise AssertionError(f"身后有怪应先转身: {first}")
+    if first.request is None or first.request.keys != ("left",):
+        raise AssertionError(f"转身键应为 left: {first.request}")
+    if first.skill:
+        raise AssertionError("转身那一帧不得出招")
+    # 转身完成（朝向已翻转）后必须立刻出招
+    turned = dict(behind, facing="left", side="front")
+    second = combat.update(_world([turned]), 1.02)
+    if not second.active or not second.reason.startswith("cast:"):
+        raise AssertionError(f"转向后应立刻出招: {second}")
+    if second.request is None or second.request.keys != ("ctrl",):
+        raise AssertionError(f"出招键错误: {second.request}")
+    # 死区内（几乎正上/正下）不转身，直接按框判定出招
+    close = _combat().update(_world([_monster(-5.0)]), 1.0)
+    if close.reason.startswith("turn"):
+        raise AssertionError(f"转身死区内不应转身: {close}")
+    # 朝向一直不翻转：turn_max_sec 后必须让出控制权，绝不继续朝反方向空打
+    stuck = _combat()
+    world = _world([_monster(-15.0)])
+    decisions = [stuck.update(world, 1.0 + index * 0.05) for index in range(24)]
+    if any(item.reason.startswith("cast:") for item in decisions):
+        raise AssertionError("转身失败时绝不能继续出招（否则就是一直朝反方向空打）")
+    if not any(item.reason == "turn_blocked" for item in decisions):
+        raise AssertionError("转身超时后必须让出控制权（turn_blocked）")
+    return "身后目标 -> turn_left；翻转后 -> cast；死区不转身；转不动时让权而不是空打"
+
+
+def chase_filters_and_sticky() -> str:
+    """追怪要过滤楼上/楼下的怪，且短时间内不翻方向（实机日志里的「左右抽」）。"""
+    combat = _combat()
+    high = _monster(-120.0, 268.0)
+    if combat.update(_world([high]), 1.0).reason == "chase":
+        raise AssertionError("楼上（dy=268）的怪不应触发追击（会一直撞墙/掉台）")
+    combat = _combat()
+    first = combat.update(_world([_monster(-200.0, track_id=1)]), 1.0)
+    if first.reason != "chase" or tuple(first.request.keys) != ("left",):
+        raise AssertionError(f"应先追左边的怪: {first}")
+    both = _world([_monster(-200.0, track_id=1), _monster(180.0, track_id=2)])
+    sticky = combat.update(both, 1.1)
+    if sticky.reason != "chase" or tuple(sticky.request.keys) != ("left",):
+        raise AssertionError(f"粘滞窗内不得翻方向: {sticky}")
+    later = combat.update(both, 1.6)
+    if later.reason != "chase" or tuple(later.request.keys) != ("right",):
+        raise AssertionError(f"粘滞窗过后应改追更近的右边怪: {later}")
+    return "楼上怪不追；方向粘滞 0.35s 内不翻转，之后才改追更近的目标"
+
+
+_OFFLINE_TESTS = (
+    ("safety", safety_overrides_all),
+    ("event", event_overrides_combat),
+    ("combat", combat_overrides_patrol),
+    ("nav_busy", nav_busy_blocks_combat),
+    ("patrol", patrol_when_no_target),
+    ("handover", handover_from_combat),
+    ("grounded", grounded_gate),
+    ("no_attackable", no_attackable_no_cast),
+    ("single", single_skill),
+    ("turn", turn_to_target_behind),
+    ("chase_filter", chase_filters_and_sticky),
+    ("aoe", aoe_skill),
+    ("aoe_threshold", aoe_below_threshold),
+    ("cooldown", cooldown_blocks),
+    ("cast_lock", cast_lock_blocks_movement),
+    ("face_lock", cast_lock_locks_facing),
+    ("face_lock_fail", face_lock_failure_does_not_block),
+    ("hold", hold_attack_grace),
+    ("chase", chase_moves_toward_target),
+    ("chase_budget", chase_budget_exhausted),
+    ("aoe_stand", aoe_stand_scan),
+    ("nav_reset", handover_resets_navigator),
+    ("combat_reset", combat_reset_clears_state),
+    ("cast_locked_expire", cast_locked_expires),
+    ("release_cooldown", release_keeps_cooldown),
+    ("release_abort", release_keeps_chase_abort),
+    ("chase_aligned", chase_aligned_holds_still),
+    ("aoe_bounds", aoe_stand_bounds),
+    ("aoe_turn", aoe_stand_turn_facing),
+    ("aoe_pending", aoe_reposition_when_threshold_unmet),
+    ("aoe_bounds_guard", aoe_reposition_bounds_guard),
+    ("config", config_loads),
+    ("skill_enabled", skill_enabled_filter),
+    ("reach_box", reach_box_exposed),
+    ("purity", purity),
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="T4.5 Combat/Brain 自检（离线）")
+    parser.add_argument("--only", choices=[name for name, _ in _OFFLINE_TESTS], default=None)
+    args = parser.parse_args(argv)
+
+    failures = 0
+    for name, test in _OFFLINE_TESTS:
+        if args.only and name != args.only:
+            continue
+        try:
+            print(f"[PASS] {name}: {test()}")
+        except Exception as exc:
+            failures += 1
+            print(f"[FAIL] {name}: {type(exc).__name__}: {exc}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

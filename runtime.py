@@ -1,0 +1,2782 @@
+"""运行时组合根（T3.5）：把六层串成一条固定步长主循环。
+
+数据流（与《ARCHITECTURE.md》一致，单向）：
+
+    PerceptionEngine（视觉线程，已有）
+        → WorldState（第 2 层，快照）
+        → Patrol（第 4 层，选航点）
+        → PathPlanner（第 3 层，出 RoutePlan）
+        → Navigator（第 5 层，出 KeyRequest(NAV)）
+        → CommandArbiter（第 6 层，合成 desired_keys）
+        → InputService → Transport（硬件）
+
+为什么跑在视觉线程里而不是另起线程：
+- 控制节拍必须跟观测节拍对齐，另起线程只会引入跨线程延迟与竞态；
+- 钩子由 ``PerceptionEngine.add_tick_hook`` 注册，在每帧感知处理之后调用，
+  拿到的就是本帧最新的 ``WorldState``；
+- 发包仍然走 ``CommandArbiter``，急停走它的特权通道，不绕过第 6 层。
+
+F12 急停：
+- ``EmergencyHotkey`` 在系统层面注册热键，回调进 ``emergency_stop()``；
+- 急停 = ``CommandArbiter.emergency_stop()``（立暂停旗 + 直连 key_up_all）+ 清空
+  Navigator 路线，避免解除暂停后按旧 ``RouteStep`` 继续走。
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+import traceback
+
+from dataclasses import replace
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from brain.brain import Brain, load_brain, load_brain_profile
+from brain.buff import BuffCast, BuffManager, load_buff_profile
+from brain.combat import CombatDecision
+from brain.event import EventManager
+from brain.override_guard import OverrideGuard
+from brain.patrol import DEFAULT_WAYPOINT_PATH, Patrol, Waypoint, load_waypoints
+from brain.safety import Safety
+from brain.watchdog import HeartbeatWatchdog, SafetyWatchdog, load_watchdog_params
+from contracts import COMBAT, EVENT, NAV, SAFETY, KeyRequest, WorldState
+from input.arbiter import CommandArbiter
+from input.hotkey import EmergencyHotkey
+from input.input_service import InputService
+from input.transport import FocusLostError
+from logbus import configure_logging, get_bus
+from motion.character_actions import CharacterActions
+from motion.knockback import KnockbackGuard, load_knockback_params
+from motion.navigator import CRESTING, EXEC, NavResult, Navigator
+from perception.shm_output import ShmFramePublisher
+from planner.path_planner import PathPlanner
+from ui_tools.commands import CommandInbox, UICommand
+from ui_tools.config_io import (
+    DEFAULT_EDGE_BLACKLIST_PATH,
+    load_edge_blacklist,
+    load_hardware_profile,
+    read_json,
+)
+from ui_tools.recording import DEFAULT_WINDOW_SEC, RingRecorder, prune_replays
+
+DEFAULT_PROFILE_PATH = Path(__file__).resolve().parent / "config" / "physics_profile.json"
+DEFAULT_COMBAT_PROFILE = Path(__file__).resolve().parent / "config" / "combat_profile.json"
+DEFAULT_SAFETY_PROFILE = Path(__file__).resolve().parent / "config" / "safety_profile.json"
+DEFAULT_EVENT_PROFILE = Path(__file__).resolve().parent / "config" / "event_profile.json"
+DEFAULT_WATCHDOG_PROFILE = Path(__file__).resolve().parent / "config" / "watchdog_profile.json"
+DEFAULT_CALIBRATION_PROFILE = Path(__file__).resolve().parent / "config" / "calibration_profile.json"
+DEFAULT_BUFF_PROFILE = Path(__file__).resolve().parent / "config" / "buff_profile.json"
+DEFAULT_EDGE_BLACKLIST = DEFAULT_EDGE_BLACKLIST_PATH
+_MAX_DT = 0.05          # 单帧 dt 上限（防止卡顿后一步跳太远）
+_READY_TIMEOUT_SEC = 5.0
+_MAX_COMMANDS_PER_TICK = 32
+_MAX_KEY_TEST_SEC = 0.5
+# 软停手原因：bot 停手但不冻结仲裁器，外部 Gpctrk2 / 人工接管仍可申请 OVERRIDE 租约。
+_SOFT_PAUSE_REASONS = (
+    "startup",
+    "standby",
+    "patrol_exhausted",
+    "state_not_ready",
+    "window_focus_lost",
+)
+# 寻路空中/爬绳步骤：EXEC/CRESTING 期间禁止 Combat 抢控制权（蓝图 T4.5：
+# 仅当站稳、非起跳瞬间、非挂绳中才抢；绝不在寻路跳跃空中插队放技能）。
+# DROP 的地面走边阶段由 _nav_busy_for 单独放行。
+_NAV_BUSY_ACTIONS = frozenset({"JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN"})
+# 这些导航结果说明角色已被下达/正在执行起跳、下跳、抓绳按键：此时即使是贴地帧也
+# 不能让 Combat 插队（会覆盖按键导致起跳失效横走出台）。
+# 惯性助跑的前段仍允许 Combat 先手清怪，但贴近起跳窗的最后一段由
+# ``_combat_may_preempt_runup`` 单独保护，不能在起跳瞬间抢权。
+# 其它地面阶段（对齐/步行/落点等待/落地）仍允许 Combat 优先出招。
+_AIRBORNE_ACTION_REASONS = frozenset(
+    {
+        "jump",
+        "jump_hold",
+        "stuck_jump",
+        "stuck_jump_wait",
+        "guard_block",
+        "down_jump",
+        "down_jump_hold",
+        "grab_jump",
+        "grab_jump_hold",
+        "grab_air",
+        "grab_back",
+        "climb",
+        "climb_to_anchor",
+    }
+)
+
+
+def _nav_busy_for(step_action: str, nav_phase: str) -> bool:
+    """寻路这一刻是否禁止 Combat 抢控制权（蓝图 T4.5：非空中/起跳瞬间/挂绳中）。
+
+    DROP 的 EXEC 是「沿平台走到边缘」（实测 P16→P25 要走 560px 地面），角色仍站稳
+    地面上，必须允许 Combat 打沿途的怪；只有离台进入 CRESTING 才屏蔽。
+    """
+    if step_action == "DROP":
+        return nav_phase == CRESTING
+    return step_action in _NAV_BUSY_ACTIONS and nav_phase in (EXEC, CRESTING)
+
+
+# 运行日志走统一总线：UI 日志页与 logs/maplebot_*.log 共用同一份数据。
+_LOG = get_bus()
+
+
+def _face_lock_of(engine):
+    """取 CV 适配层的锁朝向回调；模板缺失（降级）时返回 None，Combat 自动跳过。"""
+    cv = getattr(engine, "cv", None)
+    if cv is None or not getattr(cv, "available", False):
+        return None
+    return cv.lock_facing
+
+
+class _IdleCombat:
+    """``--no-combat`` 时的空 Combat：只保留 Brain 接口，Safety 仍可正常调度。"""
+
+    last_reason = "combat_disabled"
+    last_skill = ""
+    cast_locked = False
+
+    def update(self, world: WorldState, now: float, dt: float = 0.0) -> CombatDecision:
+        return CombatDecision(False, None, "combat_disabled")
+
+    def reset(self) -> None:
+        pass
+
+    def cooldown_remaining(self, now: float) -> dict[str, float]:
+        return {}
+
+
+class BotRuntime:
+    """固定步长主循环 + F12 急停 + 30s 现场录制。"""
+
+    def __init__(
+        self,
+        engine,
+        input_service: InputService,
+        *,
+        patrol: Patrol | None = None,
+        planner_factory=None,
+        recorder: RingRecorder | None = None,
+        navigator: Navigator | None = None,
+        hotkey: EmergencyHotkey | None = None,
+        profile_path: Path | str | None = None,
+        waypoint_path: Path | str | None = None,
+        combat_profile_path: Path | str | None = None,
+        brain: Brain | None = None,
+        enable_combat: bool = True,
+        safety_profile_path: Path | str | None = None,
+        safety: Safety | None = None,
+        enable_safety: bool = True,
+        event_profile_path: Path | str | None = None,
+        event: EventManager | None = None,
+        enable_event: bool = True,
+        watchdog_profile_path: Path | str | None = None,
+        watchdog: SafetyWatchdog | None = None,
+        heartbeat: HeartbeatWatchdog | None = None,
+        enable_watchdog: bool = True,
+        override_guard: OverrideGuard | None = None,
+        enable_override: bool = True,
+        enable_hotkey: bool = True,
+        command_inbox: CommandInbox | None = None,
+        edge_blacklist_path: Path | str | None = None,
+        calibration_profile_path: Path | str | None = None,
+        buff_profile_path: Path | str | None = None,
+        enable_buff: bool = True,
+        buff: BuffManager | None = None,
+        knockback: KnockbackGuard | None = None,
+        clock=None,
+        auto_start: bool = True,
+        mode: str = "dual",
+        base_physics_path: Path | str | None = None,
+        config_dir: Path | str | None = None,
+    ) -> None:
+        self._engine = engine
+        self._input = input_service
+        self._arbiter = CommandArbiter(input_service)
+        # 运行模式：dual 双机 / single 单机；单机标定覆盖层在 reload_physics 时重新合并。
+        self._mode = "single" if str(mode).strip().lower() == "single" else "dual"
+        self._base_physics_path = (
+            Path(base_physics_path) if base_physics_path is not None else None
+        )
+        self._config_dir = Path(config_dir) if config_dir is not None else None
+        # T6.1 UI→Engine 单向指令通道：UI 只 post，tick 内单线程 drain 执行。
+        self._inbox = command_inbox if command_inbox is not None else CommandInbox()
+        self.command_log: list[str] = []
+        self.last_command_error = ""
+        self._enable_combat = bool(enable_combat)
+        self._enable_safety = bool(enable_safety)
+        self._enable_event = bool(enable_event)
+        self._edge_blacklist_path = (
+            Path(edge_blacklist_path)
+            if edge_blacklist_path is not None
+            else DEFAULT_EDGE_BLACKLIST
+        )
+        self._calibration_profile_path = (
+            Path(calibration_profile_path)
+            if calibration_profile_path is not None
+            else DEFAULT_CALIBRATION_PROFILE
+        )
+        self._calibration = None
+        self._calibration_arbiter_was_paused = False
+        self._calibration_keys: tuple[str, ...] = ()
+        # T6.3 Buff / 击退守卫
+        self._buff_profile_path = (
+            Path(buff_profile_path) if buff_profile_path is not None else DEFAULT_BUFF_PROFILE
+        )
+        self._enable_buff = bool(enable_buff)
+        self._buff = buff
+        self._knockback = knockback
+        self.buff_error = ""
+        self._buff_active = False
+        self._buff_cast: BuffCast | None = None
+        self._buff_press_until = 0.0
+        self._buff_until = 0.0
+        self._knockback_hold = False
+        if self._enable_buff and (self._buff is None or self._knockback is None):
+            try:
+                buff_profile = load_buff_profile(self._buff_profile_path)
+                if self._buff is None:
+                    self._buff = BuffManager(buff_profile)
+                if self._knockback is None:
+                    self._knockback = KnockbackGuard(
+                        load_knockback_params(buff_profile["knockback"])
+                    )
+            except Exception as exc:
+                self.buff_error = f"{type(exc).__name__}: {exc}"
+        self._key_test: dict | None = None
+        self.last_pause_reason = ""
+        self.last_exception = ""
+        self.last_traceback = ""
+        self._profile_path = Path(profile_path) if profile_path is not None else DEFAULT_PROFILE_PATH
+        self._waypoint_path = (
+            Path(waypoint_path) if waypoint_path is not None else DEFAULT_WAYPOINT_PATH
+        )
+        actions = CharacterActions(profile_path=self._profile_path)
+        self._navigator = navigator if navigator is not None else Navigator(
+            actions=actions, profile_path=self._profile_path, submit=self._arbiter.submit
+        )
+        self._patrol = patrol if patrol is not None else Patrol(profile_path=self._profile_path)
+        self._explicit_waypoints = patrol is not None
+        # 当前地图的完整航点（多强连通地图按站立平台动态裁剪可达子集，不丢原始配置）。
+        self._map_waypoints: list[Waypoint] = list(self._patrol.waypoints)
+        self._planner_factory = planner_factory
+        self._recorder = recorder if recorder is not None else RingRecorder(DEFAULT_WINDOW_SEC)
+        # T4.5 四级抢占：Combat 可临时接管控制权，交还时强制重置导航瞬态。
+        self._combat_profile_path = (
+            Path(combat_profile_path) if combat_profile_path is not None else DEFAULT_COMBAT_PROFILE
+        )
+        self._safety_profile_path = (
+            Path(safety_profile_path) if safety_profile_path is not None else DEFAULT_SAFETY_PROFILE
+        )
+        self._watchdog_profile_path = (
+            Path(watchdog_profile_path)
+            if watchdog_profile_path is not None
+            else DEFAULT_WATCHDOG_PROFILE
+        )
+        # T5.4 看门狗：配置缺失只关闭看门狗，跑图/打怪主链照常。
+        self._watchdog_params: dict | None = None
+        self.watchdog_error = ""
+        if enable_watchdog:
+            try:
+                self._watchdog_params = load_watchdog_params(path=self._watchdog_profile_path)
+            except Exception as exc:
+                self.watchdog_error = f"{type(exc).__name__}: {exc}"
+        self._watchdog = watchdog
+        if (
+            self._watchdog is None
+            and self._watchdog_params is not None
+            and self._watchdog_params.get("enabled")
+        ):
+            try:
+                self._watchdog = SafetyWatchdog(params=self._watchdog_params)
+            except Exception as exc:
+                self.watchdog_error = f"{type(exc).__name__}: {exc}"
+        # T5.1 Safety：配置缺失只关闭安全锁，跑图/打怪主链照常。
+        self._safety = safety
+        self.safety_error = ""
+        if self._safety is None and enable_safety:
+            try:
+                self._safety = Safety(
+                    profile_path=self._safety_profile_path,
+                    map_ready_provider=self._game_ready,
+                    watchdog=self._watchdog,
+                )
+            except Exception as exc:
+                self.safety_error = f"{type(exc).__name__}: {exc}"
+        # T5.3 Event：地图事件缺失只关闭 Event，跑图/打怪主链照常。
+        self._event_profile_path = (
+            Path(event_profile_path) if event_profile_path is not None else DEFAULT_EVENT_PROFILE
+        )
+        self._event = event
+        self.event_error = ""
+        if self._event is None and enable_event:
+            try:
+                self._event = EventManager(profile_path=self._event_profile_path)
+            except Exception as exc:
+                self.event_error = f"{type(exc).__name__}: {exc}"
+        self._brain = brain
+        self.brain_error = ""
+        if self._brain is None and enable_combat:
+            try:
+                self._brain = load_brain(
+                    profile_path=self._combat_profile_path,
+                    face_lock=_face_lock_of(engine),
+                    safety=self._safety,
+                    event=self._event,
+                    buff=self._buff,
+                )
+            except Exception as exc:
+                # 战斗配置缺失只关闭 Combat，跑图主链照常。
+                self.brain_error = f"{type(exc).__name__}: {exc}"
+        if self._brain is None and (
+            (enable_safety and self._safety is not None)
+            or (enable_event and self._event is not None)
+        ):
+            # --no-combat / 战斗配置失败时，Safety 与 Event 仍必须由 Brain 调度。
+            try:
+                section = load_brain_profile(self._combat_profile_path)
+            except Exception:
+                section = {
+                    "safety_enabled": True,
+                    "event_enabled": True,
+                    "combat_enabled": False,
+                    "handover_reset_nav": True,
+                }
+            section = dict(section)
+            section["safety_enabled"] = bool(enable_safety and self._safety is not None)
+            section["event_enabled"] = bool(enable_event and self._event is not None)
+            section["combat_enabled"] = False
+            self._brain = Brain(
+                combat=_IdleCombat(),
+                profile={"brain": section},
+                safety=self._safety,
+                event=self._event,
+                buff=self._buff,
+            )
+        # T5.1 OverrideGuard：只经 CommandArbiter 的 OVERRIDE 租约透传，不碰 InputService。
+        self._override_guard = override_guard
+        self.override_error = ""
+        if self._override_guard is None and enable_override:
+            try:
+                self._override_guard = OverrideGuard(
+                    self._arbiter,
+                    profile_path=self._safety_profile_path,
+                    geometry_provider=self.capture_geometry,
+                )
+            except Exception as exc:
+                self.override_error = f"{type(exc).__name__}: {exc}"
+        self._install_combat_bounds()
+        self._override_was_active = False
+        # 软停手（待命/航点不可达/感知未就绪）期间若外部接管过，租约释放后自动恢复。
+        self._soft_lease_active = False
+        if self._brain is not None and self._buff is None:
+            # 注入的 Brain 若自带 BuffManager，runtime 复用它做状态展示/回写。
+            self._buff = getattr(self._brain, "buff", None)
+        self._engine_map_id: int | None = None
+        self._planner: PathPlanner | None = None
+        # 时钟可注入：单测里用假时钟推进，才能验证「0.4s 超时→重规划」这类时序逻辑。
+        self._clock = clock if clock is not None else time.perf_counter
+        self._last_ts: float | None = None
+        self._running = False
+        self._paused = False
+        self._ready_at: float | None = None
+        self._last_status_report = float("-inf")
+        self._last_status_report_state = ""
+        self.last_error = ""
+        self.hotkey_warning = ""
+        self.plans = 0
+        self._route_failures = 0
+        self._last_patrol_index = -1
+        # 航点推进计时日志：用于量化每段耗时（leg 耗时写 logs/maplebot_*.log）。
+        self._wp_log_index = -1
+        self._wp_log_at = 0.0
+        self.ticks = 0
+        self.last_combat_reason = ""
+        # 战斗决策追踪：排查「一直朝一个方向空打」这类问题，只记变化 + 1s 心跳。
+        self._combat_trace_reason = ""
+        self._combat_trace_at = 0.0
+        self._combat_trace_path = Path(__file__).resolve().parent / "logs" / "combat_trace.log"
+        # 玩家框追踪：CV/YOLO 框「乱飞」时用它判断是哪一层认错人、vendor 有没有在拒绝。
+        self._player_trace_at = 0.0
+        self._player_trace_path = Path(__file__).resolve().parent / "logs" / "player_trace.log"
+        self.hotkey = hotkey if hotkey is not None else (
+            EmergencyHotkey(self.emergency_stop) if enable_hotkey else None
+        )
+        # T5.4 心跳兜底：感知线程长期不回调 tick 时，通过仲裁器急停。
+        self._heartbeat = heartbeat
+        if (
+            self._heartbeat is None
+            and self._watchdog_params is not None
+            and self._watchdog_params.get("heartbeat", {}).get("enabled")
+        ):
+            try:
+                self._heartbeat = HeartbeatWatchdog(
+                    self._watchdog_params["heartbeat"],
+                    on_stall=self._on_heartbeat_stall,
+                    should_check=lambda: self._running and not self._paused,
+                    clock=self._clock,
+                )
+            except Exception as exc:
+                self.watchdog_error = f"{type(exc).__name__}: {exc}"
+        self.alarms: list[str] = []
+        self.last_alarm = ""
+        # 测谎完成弹窗自动点击：同一次弹窗内节流，弹窗消失后自动复位。
+        self._lie_click_count = 0
+        self._lie_last_click_at = 0.0
+        self._lie_click_exhausted = False
+        if not auto_start:
+            # 启动待命：感知采集、共享内存输出、外部接管服务照常启动，
+            # 但本机巡逻/打怪不自动开始，等用户点“恢复运行”再接管。
+            self._paused = True
+            self.last_pause_reason = "startup"
+
+    # ---- 生命周期 -------------------------------------------------------
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        _LOG.info("runtime", "主循环启动")
+        self._engine.add_tick_hook(self.tick)
+        if self.hotkey is not None:
+            self.hotkey.start()
+            # 热键注册失败/被占用必须让上层看见，否则急停等于没有。
+            self.hotkey_warning = getattr(self.hotkey, "warning", "") or ""
+        if self._override_guard is not None:
+            try:
+                self._override_guard.start()
+            except OSError as exc:
+                self.override_error = f"{type(exc).__name__}: {exc}"
+        if self._heartbeat is not None:
+            self._heartbeat.start()
+
+    def stop(self) -> None:
+        if self._running:
+            _LOG.info("runtime", "主循环停止")
+        self._running = False
+        self._key_test = None
+        if self._buff_active:
+            self._cancel_buff(self._clock(), "stop")
+        self._knockback_hold = False
+        if self._knockback is not None:
+            self._knockback.reset()
+        if self._calibration is not None and self._calibration.active:
+            self._calibration.cancel("停止")
+        self._calibration_keys = ()
+        self._calibration_arbiter_was_paused = False
+        if self.hotkey is not None:
+            self.hotkey.stop()
+        if self._heartbeat is not None:
+            self._heartbeat.stop()
+        if self._override_guard is not None:
+            # 先释放接管租约并全松，再走急停，顺序不能反。
+            self._override_guard.stop()
+        self._arbiter.emergency_stop()
+
+    # ---- 对外状态 -------------------------------------------------------
+
+    @property
+    def arbiter(self) -> CommandArbiter:
+        return self._arbiter
+
+    @property
+    def navigator(self) -> Navigator:
+        return self._navigator
+
+    @property
+    def patrol(self) -> Patrol:
+        return self._patrol
+
+    @property
+    def recorder(self) -> RingRecorder:
+        return self._recorder
+
+    @property
+    def command_inbox(self) -> CommandInbox:
+        """T6.1：UI 只通过它 post 指令，不直接调用任何运行时方法。"""
+        return self._inbox
+
+    def penalties_snapshot(self) -> dict:
+        """只读失败边惩罚表（UI 表格消费；返回副本）。"""
+        planner = self._planner
+        if planner is None:
+            return {}
+        try:
+            return planner.penalties()
+        except AttributeError:
+            return {}
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    def heavy_perception_enabled(self) -> bool:
+        """是否允许跑 YOLO/CV/光流等重感知（性能方案三）。
+
+        待命/暂停且没有外部接管时只保留采集、共享内存、小地图、状态栏与预览；
+        Gpctrk2 接管（租约归属为空）时 bot 被冻结，也可停掉重感知；人工接管
+        （owner=manual）保留视觉叠加；标定期间始终开启。
+        """
+        if self._calibration is not None and self._calibration.active:
+            return True
+        if self._arbiter.lease_active:
+            return self._arbiter.override_owner == "manual"
+        return not self._paused
+
+    @property
+    def map_id(self) -> int | None:
+        return self._engine_map_id
+
+    @property
+    def brain(self) -> Brain | None:
+        return self._brain
+
+    @property
+    def override_guard(self) -> OverrideGuard | None:
+        return self._override_guard
+
+    def capture_geometry(self) -> dict | None:
+        """当前采集几何（窗口自动定位后 frame_origin 动态变化），采集源不支持时为 None。"""
+        getter = getattr(self._engine, "capture_geometry", None)
+        if not callable(getter):
+            return None
+        try:
+            info = getter()
+        except Exception:
+            return None
+        return info if isinstance(info, dict) else None
+
+    @property
+    def safety(self) -> Safety | None:
+        return self._safety
+
+    @property
+    def event(self) -> EventManager | None:
+        return self._event
+
+    def event_state(self) -> dict:
+        return {} if self._event is None else self._event.state()
+
+    @property
+    def watchdog(self) -> SafetyWatchdog | None:
+        return self._watchdog
+
+    @property
+    def heartbeat(self) -> HeartbeatWatchdog | None:
+        return self._heartbeat
+
+    def watchdog_state(self) -> dict:
+        if self._watchdog is None:
+            return {}
+        state = self._watchdog.state()
+        if self._heartbeat is not None:
+            state["heartbeat"] = self._heartbeat.state()
+        return state
+
+    def override_state(self) -> dict:
+        """T5.1 接管态（UIStateSnapshot.override / 顶栏指示灯数据源）。"""
+        guard = self._override_guard
+        if guard is None:
+            return {"enabled": False, "active": False, "lease_active": False}
+        info = guard.state()
+        info["lease_active"] = self._arbiter.lease_active
+        return info
+
+    def safety_state(self) -> dict:
+        return {} if self._safety is None else self._safety.state()
+
+    def _game_ready(self) -> bool:
+        """T5.2 重连完成判据（可选）：世界状态就绪且状态栏血蓝条真实可见。"""
+        snapshot = self._engine.latest_snapshot()
+        if snapshot is None or not snapshot.ready:
+            return False
+        bar = getattr(snapshot, "status_bar", None)
+        return bool(bar is not None and bar.available and not bar.occluded)
+
+    def _state_not_ready_limit(self) -> float | None:
+        if self._watchdog_params is None:
+            return None
+        heartbeat = self._watchdog_params.get("heartbeat") or {}
+        if not heartbeat.get("enabled"):
+            return None
+        return max(0.0, float(heartbeat.get("state_not_ready_sec", 12.0)))
+
+    def _report_status_bar(self, world: WorldState, now: float) -> None:
+        """状态栏诊断：识别成功只报一次；未识别每 60s 报一次几何信息。"""
+        reader = getattr(self._engine, "status_bar", None)
+        if reader is None:
+            return
+        bar = getattr(world, "status_bar", None)
+        state = reader.state()
+        if bar is not None and bar.available:
+            key = "ok"
+            if self._last_status_report_state != "ok":
+                print(
+                    f"[run] 状态栏识别: HP {bar.hp_pct}% MP {bar.mp_pct}%"
+                    f" rects={state.get('rects')}"
+                )
+        else:
+            key = "occluded" if (bar is not None and bar.occluded) else "unavailable"
+            if now - self._last_status_report < 60.0:
+                return
+            print(
+                f"[warn] 状态栏未识别({key}): reason={state.get('reason')}"
+                f" rects={state.get('rects')} auto={state.get('auto')}"
+                f" frame={state.get('frame_size')}"
+            )
+        self._last_status_report = now
+        self._last_status_report_state = key
+
+    def combat_state(self) -> dict:
+        """T4.6 视觉监控页用：Brain 掌权层 + Combat 运行态（只读字典）。"""
+        brain = self._brain
+        if brain is None:
+            return {}
+        combat = brain.combat
+        now = self._clock()
+        return {
+            "owner": brain.owner,
+            "reason": combat.last_reason,
+            "skill": combat.last_skill,
+            "cast_locked": combat.is_cast_locked(now),
+            "cooldowns": combat.cooldown_remaining(now),
+            "handovers": brain.handover_count,
+            # T4.6：预览要把技能判定框画出来，几何必须与 Combat 实际判定一致。
+            "reach": combat.reach_box(),
+        }
+
+    def runtime_state(self) -> dict:
+        """T6.1 面板用：暂停原因 / 最近告警 / 最近指令，全部只读。"""
+        return {
+            "mode": self._mode,
+            "paused": self._paused,
+            "pause_reason": self.last_pause_reason,
+            "last_error": self.last_error,
+            "last_exception": self.last_exception,
+            "last_traceback": self.last_traceback[-2000:],
+            "last_alarm": self.last_alarm,
+            "last_command_error": self.last_command_error,
+            "ticks": self.ticks,
+            "commands": tuple(self.command_log[-5:]),
+            "calibration": self.calibration_state(),
+            "buff": self.buff_state(),
+            "knockback": {
+                "enabled": bool(self._knockback is not None and self._knockback.enabled),
+                "hold": self._knockback_hold,
+            },
+            "watchdog": self.watchdog_state(),
+            "capture": self.capture_geometry(),
+        }
+
+    def control_state(self) -> tuple[str, str]:
+        """给 HUD 顶栏用：(掌权者, 导航阶段)。"""
+        if self._paused:
+            # 启动/待命/自动软停手是“bot 不打但允许外部接管”；急停/暂停才是硬停。
+            if (
+                self.last_pause_reason in _SOFT_PAUSE_REASONS
+                and not str(self.last_error).startswith("emergency:")
+            ):
+                return "Idle", self._navigator.state
+            return "Emergency", self._navigator.state
+        if self._arbiter.lease_active:
+            # 外部接管期间：顶栏明确显示接管态，不显示 bot 的旧掌权者。
+            return "Override", self._navigator.state
+        if self._knockback_hold:
+            return "Patrol", "KNOCKBACK"
+        if self._buff_active:
+            return "Patrol", "BUFF"
+        if self._brain is not None:
+            owner = self._brain.owner
+            if owner == "Combat":
+                return "Combat", "COMBAT"
+            return owner, self._navigator.state
+        return "Patrol", self._navigator.state
+
+    def export_replay(self, path) -> Path:
+        return self._recorder.export(path)
+
+    # ---- 急停 / 恢复 ----------------------------------------------------
+
+    def pause(self, reason: str = "ui") -> None:
+        """UI 软暂停：全松键并清路线，但保留感知与热键；与 F12 急停共用安全边界。"""
+        if self._paused:
+            return
+        self._paused = True
+        self.last_pause_reason = str(reason)
+        self._soft_lease_active = False
+        _LOG.warn("runtime", f"暂停 reason={reason}")
+        if self._buff_active:
+            self._cancel_buff(self._clock(), "pause")
+        self._knockback_hold = False
+        if self._knockback is not None:
+            self._knockback.reset()
+        self._key_test = None
+        # 恢复后「状态未就绪」宽限必须重新计时，否则会拿暂停前的旧起点立刻再次急停。
+        self._ready_at = None
+        self._arbiter.emergency_stop()
+        self._navigator.reset()
+        if self._brain is not None:
+            self._brain.reset()
+        self._override_was_active = False
+        self._last_ts = None
+
+    def emergency_stop(self, reason: str = "f12") -> None:
+        """F12 特权通道：立暂停旗 + 全松键 + 清路线，绝不留下按住的键。"""
+        self._paused = True
+        self.last_pause_reason = f"emergency:{reason}"
+        self._soft_lease_active = False
+        _LOG.error("runtime", f"急停 reason={reason}")
+        self._key_test = None
+        if self._buff_active:
+            self._cancel_buff(self._clock(), f"emergency:{reason}")
+        self._knockback_hold = False
+        if self._knockback is not None:
+            self._knockback.reset()
+        if self._calibration is not None and self._calibration.active:
+            self._calibration.cancel("急停")
+            self._calibration_arbiter_was_paused = False
+            self._calibration_keys = ()
+        self._ready_at = None
+        self._arbiter.emergency_stop()
+        self._navigator.reset()
+        if self._brain is not None:
+            self._brain.reset()
+        self._override_was_active = False
+        self._last_ts = None
+        if reason == "exception" and self.last_exception:
+            # 保留真实异常，否则界面只能看到“主循环异常”而无法定位。
+            self.last_error = f"emergency:exception | {self.last_exception}"
+        else:
+            self.last_error = f"emergency:{reason}"
+
+    def _soft_stop(self, reason: str, *, error: str = "") -> None:
+        """软停手：bot 停手但不冻结仲裁器，外部 Gpctrk2 / 人工接管仍可申请 OVERRIDE。
+
+        与 ``pause`` / ``emergency_stop`` 的区别：不把 ``arbiter.paused`` 置真，
+        因此 ``OverrideGuard.start`` 不会被 ``paused`` 拒绝；同时在无租约时先全松键
+        并清空仲裁器残留请求，绝不让 bot 的旧键位粘住。
+        """
+        if self._calibration is not None and self._calibration.active:
+            self._cancel_calibration()
+        self._paused = True
+        self.last_pause_reason = str(reason)
+        self.last_error = str(error or "")
+        if self._buff_active:
+            self._cancel_buff(self._clock(), f"soft:{reason}")
+        self._knockback_hold = False
+        if self._knockback is not None:
+            self._knockback.reset()
+        self._key_test = None
+        self._ready_at = None
+        if not self._arbiter.lease_active:
+            # 先全松键，再解除仲裁器暂停；顺序不能反，否则会残留按下的键。
+            self._arbiter.emergency_stop()
+            self._arbiter.resume()
+        self._navigator.reset()
+        self._patrol.reset()
+        if self._brain is not None:
+            self._brain.reset()
+        self._override_was_active = False
+        self._soft_lease_active = bool(self._arbiter.lease_active)
+        self._last_ts = None
+
+    def standby(self, reason: str = "ui") -> None:
+        """待命：不打怪/不巡逻、全松键，但仲裁器不冻结，允许 Gpctrk2 等外部接管。
+
+        与 ``pause`` 的区别：``pause`` 会调用 ``arbiter.emergency_stop()``，
+        外部 ``start`` 会被安全锁拒绝；待命只停 bot 自身，外部租约仍可申请。
+        """
+        self._soft_stop("standby")
+        _LOG.info("runtime", "进入待命（允许外部/人工接管）")
+
+    def resume(self) -> None:
+        if not self._paused:
+            return
+        if self._calibration is not None and self._calibration.active:
+            # 标定中恢复：先中止并全松，绝不把标定键留在按下状态。
+            self._calibration.cancel("恢复运行，已中止标定")
+            self._calibration_arbiter_was_paused = False
+            self._calibration_keys = ()
+            self._arbiter.emergency_stop()
+        self._paused = False
+        self._soft_lease_active = False
+        self._key_test = None
+        self._knockback_hold = False
+        if self._knockback is not None:
+            self._knockback.reset()
+        # 手动恢复 = 重新给「状态未就绪」宽限；并清掉上一次急停原因，避免界面显示旧原因。
+        self._ready_at = None
+        self.last_error = ""
+        self.last_pause_reason = ""
+        _LOG.info("runtime", "恢复运行")
+        self._arbiter.resume()
+        self._navigator.reset()
+        self._patrol.reset()
+        if self._brain is not None:
+            self._brain.reset()
+        if self._heartbeat is not None:
+            self._heartbeat.rearm()
+        self._last_ts = None
+        if self._mode == "single":
+            # 从 HUD 点“恢复运行”时 HUD 是前台；单机键鼠只能注入前台窗口，自动把焦点还给游戏。
+            try:
+                self._input.ensure_focus()
+            except Exception:
+                pass
+
+    def _on_heartbeat_stall(self, reason: str) -> None:
+        """心跳线程回调：走仲裁器急停边界，绝不在感知卡死时继续按着键。"""
+        self.alarms.append(f"watchdog:{reason}")
+        self.alarms = self.alarms[-20:]
+        self.last_alarm = f"watchdog:{reason}"
+        _LOG.warn("watchdog", reason)
+        self.emergency_stop(reason)
+
+    # ---- T6.1 UI 指令（单消费者，仅在感知线程 tick 内执行） ----------------
+
+    def _consume_commands(self) -> None:
+        """先于暂停判断执行：否则急停后 UI 的 resume 永远进不来。"""
+        inbox = self._inbox
+        if inbox is None:
+            return
+        for command in inbox.drain(limit=_MAX_COMMANDS_PER_TICK):
+            self.last_command_error = ""
+            try:
+                self._handle_command(command)
+            except Exception as exc:  # 单条坏指令只记录，绝不停主链
+                self.last_command_error = f"{command.kind}: {type(exc).__name__}: {exc}"
+                self.command_log.append(f"{command.kind} FAILED ({self.last_command_error})")
+                _LOG.error("command", self.last_command_error)
+            else:
+                self.command_log.append(command.kind)
+                _LOG.info("command", command.kind)
+        self.command_log = self.command_log[-20:]
+
+    def _handle_command(self, command: UICommand) -> None:
+        payload = command.payload or {}
+        kind = command.kind
+        if kind == "pause":
+            self.pause(str(payload.get("reason", "ui")))
+        elif kind == "standby":
+            self.standby(str(payload.get("reason", "ui")))
+        elif kind == "resume":
+            self.resume()
+        elif kind == "emergency":
+            self.emergency_stop(str(payload.get("reason", "ui")))
+        elif kind == "set_map":
+            map_id = payload.get("map_id")
+            map_id = None if map_id is None else int(map_id)
+            bind = getattr(self._engine, "bind_map", None)
+            if map_id is None:
+                resume_ocr = getattr(self._engine, "resume_ocr_follow", None)
+                if callable(resume_ocr):
+                    resume_ocr()
+                    map_id = getattr(self._engine, "map_id", None)
+                elif callable(bind):
+                    bind(None)
+            else:
+                bind_manual = getattr(self._engine, "bind_map_manual", None)
+                if callable(bind_manual):
+                    bind_manual(map_id)
+                elif callable(bind):
+                    bind(map_id)
+            self._sync_map(map_id)
+        elif kind == "reload_waypoints":
+            target = payload.get("map_id", self._engine_map_id)
+            if target is not None:
+                self._reload_waypoints(int(target))
+        elif kind == "reload_combat":
+            self._reload_brain()
+        elif kind == "reload_safety":
+            self._reload_safety()
+        elif kind == "reload_event":
+            self._reload_event()
+        elif kind == "reload_edge_blacklist":
+            target = payload.get("map_id", self._engine_map_id)
+            if target is not None:
+                self._reload_edge_blacklist(int(target))
+        elif kind == "clear_penalties":
+            if self._planner is not None:
+                self._planner.reset_penalties()
+        elif kind == "release_all":
+            # 全松键特权边界：借用仲裁器急停+恢复，只清键不改运行状态。
+            if self._calibration is not None and self._calibration.active:
+                self._cancel_calibration()
+            self._key_test = None
+            self._arbiter.emergency_stop()
+            if not self._paused:
+                self._arbiter.resume()
+        elif kind == "test_keys":
+            if self._calibration is not None and self._calibration.active:
+                raise ValueError("标定进行中，先取消标定再测键")
+            keys = tuple(str(key).lower() for key in (payload.get("keys") or ()))
+            hold = max(0.0, min(float(payload.get("hold_sec", 0.2)), _MAX_KEY_TEST_SEC))
+            self._start_key_test(keys, hold)
+        elif kind == "start_calibration":
+            self._start_calibration(payload)
+        elif kind == "cancel_calibration":
+            self._cancel_calibration()
+        elif kind == "reload_physics":
+            self._reload_physics()
+        elif kind == "reload_cv":
+            self._reload_cv()
+        elif kind == "reload_buff":
+            self._reload_buff()
+        else:
+            raise ValueError(f"未知指令: {kind}")
+
+    def _start_key_test(self, keys: tuple[str, ...], hold_sec: float) -> None:
+        # 暂停/急停中也允许测键：硬件自检本就该在开挂机前做。
+        self._key_test = {"keys": keys, "until": self._clock() + hold_sec}
+
+    def _pump_key_test(self) -> None:
+        """人工测键：SAFETY 优先级压住 NAV/COMBAT，EMERGENCY/OVERRIDE 仍能压住它。
+
+        暂停/急停状态下仲裁器本身是 paused，正常 submit 会被丢弃；测键窗口内
+        临时解开仲裁器暂停，结束后立刻恢复，绝不改变 runtime 的暂停状态。
+        """
+        test = self._key_test
+        if test is None:
+            return
+        if self._arbiter.paused and not test.get("released_pause"):
+            self._arbiter.resume()
+            test["released_pause"] = True
+        now = self._clock()
+        if now >= test["until"]:
+            self._arbiter.submit(KeyRequest((), SAFETY, 0.0))
+            self._arbiter.tick()
+            if test.get("released_pause"):
+                self._arbiter.emergency_stop()
+            self._key_test = None
+            self.command_log.append("test_keys done")
+            return
+        ttl = max(0.05, test["until"] - now + 0.1)
+        self._arbiter.submit(KeyRequest(tuple(test["keys"]), SAFETY, ttl))
+        self._arbiter.tick()
+
+    def _reload_waypoints(self, map_id: int) -> None:
+        configured = load_waypoints(map_id, self._waypoint_path)
+        self._patrol.set_waypoints(configured)
+        self._map_waypoints = list(configured)
+        self._patrol.reset()
+        self._navigator.reset()
+        if self._brain is not None:
+            self._brain.reset()
+        self._last_patrol_index = -1
+        self._route_failures = 0
+
+    def _reload_brain(self) -> None:
+        if self._buff_active:
+            self._cancel_buff(self._clock(), "reload_combat")
+        face_lock = _face_lock_of(self._engine)
+        try:
+            if self._enable_combat:
+                brain = load_brain(
+                    profile_path=self._combat_profile_path,
+                    face_lock=face_lock,
+                    safety=self._safety,
+                    event=self._event,
+                    buff=self._buff,
+                )
+            else:
+                try:
+                    section = load_brain_profile(self._combat_profile_path)
+                except Exception:
+                    section = {
+                        "safety_enabled": True,
+                        "event_enabled": True,
+                        "combat_enabled": False,
+                        "handover_reset_nav": True,
+                    }
+                section = dict(section)
+                section["safety_enabled"] = bool(self._enable_safety and self._safety is not None)
+                section["event_enabled"] = bool(self._enable_event and self._event is not None)
+                section["combat_enabled"] = False
+                brain = Brain(
+                    combat=_IdleCombat(),
+                    profile={"brain": section},
+                    safety=self._safety,
+                    event=self._event,
+                    buff=self._buff,
+                )
+        except Exception as exc:
+            self.brain_error = f"{type(exc).__name__}: {exc}"
+            raise
+        self._brain = brain
+        self.brain_error = ""
+        self._install_combat_bounds()
+        self._navigator.reset_transient_state_on_resume(self._clock())
+        self._last_patrol_index = -1
+        self._route_failures = 0
+
+    def _reload_safety(self) -> None:
+        try:
+            safety = Safety(
+                profile_path=self._safety_profile_path,
+                map_ready_provider=self._game_ready,
+                watchdog=self._watchdog,
+            )
+        except Exception as exc:
+            self.safety_error = f"{type(exc).__name__}: {exc}"
+            raise
+        self._safety = safety
+        self.safety_error = ""
+        if self._brain is not None:
+            self._brain.set_safety(safety)
+            self._brain.reset()
+        self._navigator.reset_transient_state_on_resume(self._clock())
+
+    def _reload_event(self) -> None:
+        try:
+            event = EventManager(profile_path=self._event_profile_path)
+        except Exception as exc:
+            self.event_error = f"{type(exc).__name__}: {exc}"
+            raise
+        self._event = event
+        self.event_error = ""
+        if self._brain is not None:
+            self._brain.set_event(event)
+            self._brain.reset()
+        self._navigator.reset_transient_state_on_resume(self._clock())
+
+    def _reload_edge_blacklist(self, map_id: int) -> None:
+        planner = self._planner
+        if planner is None or getattr(planner, "map_id", None) != map_id:
+            return
+        keys = load_edge_blacklist(map_id, self._edge_blacklist_path)
+        setter = getattr(planner, "set_disabled_edges", None)
+        if callable(setter):
+            setter(keys)
+            # 黑名单变化后旧路线可能踩在禁用边上，强制下一帧重规划。
+            self._navigator.set_plan(None)
+
+    # ---- T6.3 Buff / 击退守卫 --------------------------------------------
+
+    def buff_state(self) -> dict:
+        now = self._clock()
+        info = (
+            self._buff.state(now)
+            if self._buff is not None
+            else {
+                "enabled": False,
+                "stable_frames": 0,
+                "stable_need": 0,
+                "last_cast": "",
+                "last_failed": "",
+                "pending": None,
+                "next_due_in": {},
+            }
+        )
+        phase = "press" if now < self._buff_press_until else "cast"
+        info.update(
+            active=self._buff_active,
+            current="" if self._buff_cast is None else self._buff_cast.name,
+            phase=phase if self._buff_active else "idle",
+            knockback_hold=self._knockback_hold,
+        )
+        return info
+
+    def _start_buff(self, cast: BuffCast, now: float) -> None:
+        self._buff_cast = cast
+        self._buff_active = True
+        self._buff_press_until = float(now) + max(0.0, cast.press_sec)
+        self._buff_until = float(now) + max(cast.press_sec, cast.cast_lock_sec)
+        self._navigator.reset_transient_state_on_resume(now)
+        self._last_patrol_index = -1
+        self._route_failures = 0
+        self._last_ts = None
+
+    def _tick_buff(self, now: float, packet, world: WorldState) -> None:
+        cast = self._buff_cast
+        if cast is None:
+            self._buff_active = False
+            return
+        keys = tuple(cast.keys) if now < self._buff_press_until else ()
+        self._arbiter.submit(KeyRequest(keys, NAV, 0.2))
+        self._arbiter.tick()
+        result = NavResult("BUFF", keys, 0, 0, reason=f"buff:{cast.name}")
+        self._record(packet, world, result, priority=NAV)
+        if now >= self._buff_until:
+            self._finish_buff(now)
+
+    def _finish_buff(self, now: float) -> None:
+        cast = self._buff_cast
+        self._arbiter.submit(KeyRequest((), NAV, 0.0))
+        self._arbiter.tick()
+        if cast is not None and self._buff is not None:
+            self._buff.complete(cast, now)
+        self._buff_active = False
+        self._buff_cast = None
+        self._navigator.reset_transient_state_on_resume(now)
+        self._last_patrol_index = -1
+        self._route_failures = 0
+        self._last_ts = None
+
+    def _cancel_buff(self, now: float, reason: str = "") -> None:
+        """被打断：全松键并把这次 Buff 记为失败（短冷却后重试）。"""
+        cast = self._buff_cast
+        self._arbiter.submit(KeyRequest((), NAV, 0.0))
+        self._arbiter.tick()
+        if cast is not None and self._buff is not None:
+            self._buff.fail(cast, now, reason)
+        self._buff_active = False
+        self._buff_cast = None
+        self._navigator.reset_transient_state_on_resume(now)
+        self._last_patrol_index = -1
+        self._route_failures = 0
+        self._last_ts = None
+
+    def _reload_buff(self) -> None:
+        profile = load_buff_profile(self._buff_profile_path)
+        new_buff = BuffManager(profile)
+        new_guard = KnockbackGuard(load_knockback_params(profile["knockback"]))
+        if self._buff_active:
+            self._cancel_buff(self._clock(), "reload_buff")
+        self._buff = new_buff
+        self._knockback = new_guard
+        self._knockback_hold = False
+        setter = getattr(self._brain, "set_buff", None) if self._brain is not None else None
+        if callable(setter):
+            setter(new_buff)
+        self.buff_error = ""
+
+    # ---- T6.2 物理标定 --------------------------------------------------
+
+    def calibration_state(self) -> dict:
+        session = self._calibration
+        if session is None:
+            return {
+                "active": False,
+                "phase": "idle",
+                "mode": "all",
+                "message": "未开始标定",
+                "progress": 0.0,
+                "result": None,
+                "errors": [],
+            }
+        return session.status(self._clock())
+
+    def _start_calibration(self, payload: dict) -> None:
+        from ui_tools.calibration import CalibrationSession, load_calibration_params
+
+        if self._calibration is not None and self._calibration.active:
+            raise ValueError("标定已在进行中")
+        if self._arbiter.lease_active:
+            raise ValueError("外部接管中，先结束接管再标定")
+        walk = bool(payload.get("walk", True))
+        jump = bool(payload.get("jump", True))
+        if not walk and not jump:
+            raise ValueError("至少选择跑速或跳跃标定")
+        mode = "all" if walk and jump else ("walk" if walk else "jump")
+        snapshot = self._engine.latest_snapshot()
+        if snapshot is None or not snapshot.ready:
+            raise ValueError("状态估计尚未就绪，先等小地图定位稳定")
+
+        params = load_calibration_params(self._calibration_profile_path)
+        physics = read_json(self._profile_path, {}) or {}
+        step = snapshot.measurement_step_px
+        if step is None:
+            step = float(physics.get("measurement_step_px", 1.0))
+        expected_vx = max(
+            1.0,
+            float(physics.get("walk_speed", 125.0))
+            * float(physics.get("speed_pct", 100.0))
+            / 100.0,
+        )
+        picker = None
+        world = snapshot.world
+        if walk:
+            if world.rope_id is not None:
+                raise ValueError("角色挂在绳梯上，请先走到宽平台中央")
+            if world.plat_id is None:
+                raise ValueError("未锁定平台，请站到平地上再标定")
+            topology = getattr(self._engine, "topology", None)
+            platform_map = topology(snapshot.map_id) if callable(topology) else None
+            platform = platform_map.platform(world.plat_id) if platform_map is not None else None
+            if platform is None:
+                raise ValueError("当前地图没有平台拓扑，无法确认跑动空间")
+            width = float(platform.width)
+            min_width = float(params["walk"]["min_platform_width_px"])
+            if width < min_width:
+                raise ValueError(
+                    f"当前平台仅 {width:.0f}px 宽，至少要 {min_width:.0f}px，请换底部大平地"
+                )
+            dy = abs(platform.surface_y_at(world.wx) - world.wy)
+            max_dy = float(params["walk"]["stance_dy_max_px"])
+            if dy > max_dy:
+                raise ValueError(f"角色离平台表面 {dy:.0f}px，请站稳再标定")
+            need = expected_vx * float(params["walk"]["hold_sec"]) * 1.15 + 25.0
+
+            def picker(wx: float, preferred: int) -> int:
+                for direction in (preferred, -preferred):
+                    room = (
+                        (platform.x_max - wx)
+                        if direction > 0
+                        else (wx - platform.x_min)
+                    )
+                    if room >= need:
+                        return direction
+                return 1 if (platform.x_max - wx) >= (wx - platform.x_min) else -1
+
+        # 标定期间机器人必须停手：先暂停，再把仲裁器临时解给标定按键。
+        self._key_test = None
+        if not self._paused:
+            self.pause("calibration")
+        else:
+            self._navigator.reset()
+            if self._brain is not None:
+                self._brain.reset()
+        self._calibration_arbiter_was_paused = self._arbiter.paused
+        if self._calibration_arbiter_was_paused:
+            self._arbiter.resume()
+        self._last_ts = None
+        self._ready_at = None
+        self._calibration_keys = ()
+        self._calibration = CalibrationSession(
+            params,
+            profile=physics,
+            measurement_step_px=float(step),
+            mode=mode,
+            direction_picker=picker,
+            started_at=self._clock(),
+        )
+        self.command_log.append(f"calibration start mode={mode}")
+
+    def _pump_calibration(self, packet) -> None:
+        session = self._calibration
+        if session is None:
+            return
+        now = self._clock()
+        ts = float(packet.ts) if packet is not None else now
+        wx = None if packet is None else packet.raw_wx
+        wy = None if packet is None else packet.raw_wy
+        keys = session.update(now, ts, wx, wy)
+        if session.active:
+            self._arbiter.submit(KeyRequest(tuple(keys), SAFETY, 0.2))
+            self._arbiter.tick()
+            self._calibration_keys = tuple(keys)
+        else:
+            self._finish_calibration()
+
+    def _finish_calibration(self) -> None:
+        """标定结束：全松、恢复仲裁器暂停态；runtime 保持暂停等用户确认结果。"""
+        self._calibration_keys = ()
+        self._arbiter.submit(KeyRequest((), SAFETY, 0.0))
+        self._arbiter.tick()
+        if self._calibration_arbiter_was_paused:
+            self._arbiter.emergency_stop()
+        self._calibration_arbiter_was_paused = False
+        self._key_test = None
+        self._last_ts = None
+        self._ready_at = None
+        self.command_log.append("calibration finished")
+
+    def _cancel_calibration(self) -> None:
+        session = self._calibration
+        if session is None or not session.active:
+            return
+        session.cancel("已取消标定")
+        self._finish_calibration()
+
+    def _reload_physics(self) -> None:
+        """应用新 physics_profile：全量重建运动/物理组件，保持暂停并等待用户恢复。"""
+        if self._buff_active:
+            self._cancel_buff(self._clock(), "reload_physics")
+        self._knockback_hold = False
+        if self._knockback is not None:
+            self._knockback.reset()
+        session = self._calibration
+        if session is not None and session.active:
+            session.cancel("应用新物理参数，已中止标定")
+            self._finish_calibration()
+        if self._mode == "single" and self._base_physics_path is not None:
+            # 标定页只写 mode_profiles/single.json；热重载前重新合并出生效 profile。
+            from mode_profile import materialize_effective_profile
+
+            self._profile_path = materialize_effective_profile(
+                self._mode,
+                base_path=self._base_physics_path,
+                config_dir=self._config_dir,
+            )
+        if not self._paused:
+            self.pause("physics_reload")
+        waypoints = list(getattr(self, "_map_waypoints", ()) or self._patrol.waypoints)
+        actions = CharacterActions(profile_path=self._profile_path)
+        navigator = Navigator(
+            actions=actions,
+            profile_path=self._profile_path,
+            submit=self._arbiter.submit,
+        )
+        patrol = Patrol(profile_path=self._profile_path)
+        patrol.set_waypoints(waypoints)
+        patrol.reset()
+        self._navigator = navigator
+        self._patrol = patrol
+        self._map_waypoints = list(waypoints)
+        self._planner = None
+        self._last_patrol_index = -1
+        self._route_failures = 0
+        self._last_ts = None
+        self._ready_at = None
+        reload = getattr(self._engine, "reload_physics", None)
+        if callable(reload):
+            reload(self._profile_path)
+        if self._brain is not None:
+            self._brain.reset()
+        self.command_log.append("reload_physics")
+
+    def _reload_cv(self) -> None:
+        """标定已保存：热加载 CV 人物模板（只换感知模板，不动运动/战斗状态）。"""
+        reload = getattr(self._engine, "reload_cv", None)
+        if callable(reload):
+            reload()
+        self.command_log.append("reload_cv")
+
+    # ---- 主循环 ---------------------------------------------------------
+
+    def _handle_focus_lost(self) -> None:
+        """单机模式游戏窗口失去焦点：立即全松键并暂停，绝不把按键打进别的窗口。"""
+        if self._paused and self.last_pause_reason == "window_focus_lost":
+            return
+        if self._arbiter.lease_active:
+            # 外部接管中也必须立刻释放已按下的键并结束租约。
+            self._arbiter.emergency_stop()
+            self._arbiter.resume()
+        self._soft_stop("window_focus_lost", error="window_focus_lost")
+        alarm = "watchdog:window_focus_lost"
+        self.alarms.append(alarm)
+        self.alarms = self.alarms[-20:]
+        self.last_alarm = alarm
+        _LOG.warn("runtime", "单机游戏窗口失去焦点：已全松键并暂停；聚焦游戏窗口后手动点“恢复运行”")
+
+    def tick(self, packet, frame) -> None:
+        """每帧调用（视觉线程内）。任何异常都记录并停手，绝不带病发键。"""
+        if not self._running:
+            return
+        try:
+            # 指令必须先于暂停判断：暂停后 UI 仍要能把 resume 递进来。
+            self._consume_commands()
+            # 单机焦点守卫：
+            # - OVERRIDE 租约生效（人工接管/外部接管）时主动把焦点切回游戏窗口
+            #   （单机人工接管=冻结 bot 后在游戏窗口直接操作）；
+            # - 运行态失焦（用户点了 HUD 等）则立即软停手全松键，不抢焦点打断用户操作；
+            # - 双机 CH9329 无窗口焦点概念，整段跳过。
+            if self._mode == "single":
+                manual_preview = (
+                    self._arbiter.lease_active
+                    and getattr(self._arbiter, "override_owner", "") == "manual"
+                )
+                if manual_preview:
+                    # 预览页人工接管：已切换后台窗口消息注入，HUD 保持前台即可，不抢焦点。
+                    pass
+                elif self._arbiter.lease_active:
+                    if not self._input.focus_ok():
+                        try:
+                            self._input.ensure_focus()
+                        except Exception:
+                            pass
+                elif not self._paused and not self._input.focus_ok():
+                    self._handle_focus_lost()
+                    return
+            # 标定/测键都要先于暂停判断：暂停中仍允许人工采样与硬件自检。
+            if self._calibration is not None and self._calibration.active:
+                self._pump_calibration(packet)
+            self._pump_key_test()
+            if self._paused:
+                # 待命/自动软停手下仲裁器未暂停，外部/人工 OVERRIDE 租约仍要出键盘；
+                # 急停时 arbiter.paused=True，tick 只会下发空键位，不会误发。
+                if self._arbiter.lease_active:
+                    self._soft_lease_active = True
+                    self._arbiter.tick()
+                elif self._soft_lease_active:
+                    # 自动软停手期间外部接管结束了：恢复 bot，继续巡逻/打怪。
+                    self._soft_lease_active = False
+                    if self.last_pause_reason in ("patrol_exhausted", "state_not_ready"):
+                        _LOG.info(
+                            "runtime",
+                            f"外部接管结束，自动恢复（来自 {self.last_pause_reason}）",
+                        )
+                        self.resume()
+                return
+            if self._heartbeat is not None:
+                self._heartbeat.touch()
+            self._tick(packet)
+            self._collect_alarms()
+        except FocusLostError:
+            self._handle_focus_lost()
+        except Exception as exc:  # 主循环任何异常（含发包/指令/测键）都必须停手
+            detail = f"{type(exc).__name__}: {exc}"
+            self.last_error = detail
+            self.last_exception = detail
+            self.last_traceback = traceback.format_exc()
+            self.alarms.append(f"exception:{detail}")
+            self.alarms = self.alarms[-20:]
+            self.last_alarm = f"exception:{detail}"
+            # 控制台必须看得到真实异常，否则界面只剩“主循环异常”。
+            print(f"[error] runtime tick: {detail}")
+            print(self.last_traceback)
+            try:
+                self.emergency_stop("exception")
+            except Exception as stop_exc:  # 急停本身出错也不能让异常逃出感知线程
+                print(f"[error] emergency_stop failed: {type(stop_exc).__name__}: {stop_exc}")
+
+    def _combat_may_preempt_runup(self, step, world: WorldState) -> bool:
+        """惯性 JUMP/ROPE_GRAB 助跑：离起跳窗足够远时允许 Combat 先手清怪；
+        进入最后 ``runup_px`` 距离后禁止抢占，避免起跳键被战斗取消或借惯性滑出台沿。"""
+        if step is None:
+            return True
+        if step.action == "ROPE_CHAIN":
+            return False
+        if step.action not in ("JUMP", "ROPE_GRAB") or step.is_static:
+            return True
+        if step.takeoff_range is None:
+            return True
+        if step.dst_x > step.src_x:
+            direction = 1
+        elif step.dst_x < step.src_x:
+            direction = -1
+        else:
+            return True
+        params = getattr(self._navigator, "_params", {})
+        # 旧的保护距离取 runup_px=60 且贴窗口边缘计算：惯性助跑通常正好从
+        # 「窗口边缘 - 60」开始，等于整段助跑全被锁死，途中遇怪也无法抢权。
+        # 现在只保护「预判起跳点 src_x」前 runup_guard_px 的最后一小段，
+        # 其余地面助跑阶段全部放行 Combat 先手清怪。
+        guard = float(params.get("runup_guard_px", 8.0))
+        eff = float(world.eff_x)
+        target = float(step.src_x)
+        if direction > 0:
+            return eff < target - guard
+        return eff > target + guard
+
+    def _predict_world_for_nav(self, snapshot, world: WorldState, now: float) -> WorldState:
+        """把快照世界状态外推到当前控制时刻（补偿 snapshot.ts 到 now 的滞后）。
+
+        实测移动中真实坐标比 ``eff_x`` 还超前 ``vx × snapshot_age``（约 4~10px），
+        窄台起跳窗/绳轴对齐若不补偿，会在起跳指令发出时人已滑出平台沿（P17→P16 反复掉层）。
+        """
+        ts = getattr(snapshot, "ts", None)
+        if ts is None:
+            return world
+        # 上限取按键 TTL（state 完全过期的边界），不能用单帧 _MAX_DT：
+        # 感知快照间隔实测可达 60~75ms，截到 50ms 会把外推量砍掉 3~4px，
+        # 起跳窗刚好从「进窗起跳」变成「到沿才按，客户端来不及响应」（P17→P16 事故）。
+        max_age = float(getattr(self._navigator, "_params", {}).get("key_ttl_sec", 0.0))
+        try:
+            age = max(0.0, min(float(now) - float(ts), max_age))
+        except (TypeError, ValueError):
+            return world
+        dx = float(world.vx) * age
+        dy = float(world.vy) * age
+        if abs(dx) < 0.05 and abs(dy) < 0.05:
+            return world
+        return replace(
+            world,
+            wx=float(world.wx) + dx,
+            wy=float(world.wy) + dy,
+            eff_x=float(world.eff_x) + dx,
+        )
+
+    def _collect_alarms(self) -> None:
+        if self._safety is None:
+            return
+        for alarm in self._safety.pop_alarms():
+            self.alarms.append(alarm)
+            self.last_alarm = alarm
+            print(f"[warn] watchdog: {alarm}")
+        self.alarms = self.alarms[-20:]
+
+    def _tick(self, packet) -> None:
+        now = self._clock()
+        snapshot = self._engine.latest_snapshot()
+        if snapshot is None or not snapshot.ready:
+            if self._ready_at is None:
+                self._ready_at = now
+            elapsed = now - self._ready_at
+            limit = self._state_not_ready_limit()
+            if limit is not None and elapsed >= limit:
+                self.alarms.append("watchdog:state_not_ready")
+                self.last_alarm = "watchdog:state_not_ready"
+                _LOG.warn(
+                    "watchdog",
+                    f"state_not_ready elapsed={elapsed:.1f}s，软停手（允许外部/人工接管）",
+                )
+                self._soft_stop("state_not_ready", error="state_not_ready")
+            elif elapsed > _READY_TIMEOUT_SEC:
+                self.last_error = "state_not_ready"
+            return
+        self._ready_at = None
+        world = snapshot.world
+        self._report_status_bar(world, now)
+        try:
+            self._trace_player(snapshot, now)
+        except Exception:
+            # 排障日志绝不允许把主循环带崩（上一次就是锚点格式写错导致急停）。
+            pass
+
+        dt = 0.0 if self._last_ts is None else min(max(now - self._last_ts, 0.0), _MAX_DT)
+        self._last_ts = now
+        self.ticks += 1
+
+        if snapshot.map_id != self._engine_map_id:
+            if self._buff_active:
+                self._cancel_buff(now, "map_change")
+            self._knockback_hold = False
+            if self._knockback is not None:
+                self._knockback.reset()
+        self._sync_map(snapshot.map_id)
+
+        # T6.3 击退检测：突变且不在合法跳跃/爬绳步骤中 → 进入恢复守卫。
+        step = self._navigator.current_step()
+        # ALIGN 阶段人还站在平台上（哪怕步骤是 JUMP/ROPE_GRAB），此时的速度突变就是
+        # 被怪击退，也要照常触发守卫；否则会被打飞后继续执行旧步骤（P13→P14 事故）。
+        if self._navigator.state == "ALIGN":
+            step_action = "WALK"
+        else:
+            step_action = "" if step is None else step.action
+        if not self._knockback_hold and self._knockback is not None:
+            if self._knockback.observe(world, now, step_action):
+                if self._buff_active:
+                    self._cancel_buff(now, "knockback")
+                self._knockback_hold = True
+                self._navigator.reset_transient_state_on_resume(now)
+                self._last_patrol_index = -1
+                self._route_failures = 0
+
+        # T5.1 外部接管（OverrideGuard 租约）：接管期间 bot 完全停手，
+        # 只让仲裁器维持租约与 OVERRIDE 透传；鼠标/点击由守卫经仲裁器发送。
+        if self._arbiter.lease_active:
+            if not self._override_was_active:
+                self._override_was_active = True
+                _LOG.info("override", "接管租约生效：bot 冻结并清空路线/战斗瞬态")
+                if self._buff_active:
+                    self._cancel_buff(now, "override")
+                self._knockback_hold = False
+                self._navigator.reset_transient_state_on_resume(now)
+                if self._brain is not None:
+                    self._brain.reset()
+                self._last_patrol_index = -1
+                self._route_failures = 0
+            self._arbiter.tick()
+            return
+        if self._override_was_active:
+            # 接管结束：清掉接管前的旧路线与战斗瞬态，禁止续走旧 RouteStep。
+            self._override_was_active = False
+            _LOG.info("override", "接管租约结束：重置导航/Brain，重新规划")
+            self._navigator.reset_transient_state_on_resume(now)
+            if self._brain is not None:
+                self._brain.reset()
+            self._last_patrol_index = -1
+            self._route_failures = 0
+
+        # 测谎完成弹窗：模板命中后点“确认”，弹窗消失后 Safety 自动解除停手。
+        self._maybe_autoclick_lie_detector(world, now)
+
+        # T4.5 四级抢占：Combat 可在站稳且有可攻击目标时临时接管控制权。
+        # T6.3：Buff/Knockback 只改变传给 Brain 的导航状态，不新增优先级。
+        nav_state = (
+            "KNOCKBACK"
+            if self._knockback_hold
+            else ("BUFF" if self._buff_active else self._navigator.state)
+        )
+        step = self._navigator.current_step()
+        nav_busy = _nav_busy_for(
+            "" if step is None else step.action, self._navigator.state
+        )
+        # 路途遇怪优先打怪：只要角色确实站在平台上（不在空中/绳上），且导航没有正在
+        # 执行起跳/下跳/抓绳按键（避免出招空键吞掉跳键），就放开 Combat 抢权。
+        # 这样 WALK/对齐/助跑/站桩等任何寻路途中遇到怪，都会先打完再继续走。
+        nav_result_reason = self._navigator.result().reason
+        if (
+            nav_busy
+            and world.plat_id is not None
+            and world.rope_id is None
+            and abs(float(world.vy)) <= 40.0
+            and nav_result_reason not in _AIRBORNE_ACTION_REASONS
+            and self._combat_may_preempt_runup(step, world)
+        ):
+            nav_busy = False
+        decision = (
+            self._brain.update(world, now, dt, nav_state=nav_state, nav_busy=nav_busy)
+            if self._brain is not None
+            else None
+        )
+        if decision is not None and decision.handover_from and self._brain.handover_resets_nav:
+            # 任何非 Patrol 层交还控制权：清瞬态并强制重新规划，
+            # 绝不续走旧 RouteStep（放完位移技/被击退后继续走会掉台）。
+            self._navigator.reset_transient_state_on_resume(now)
+            # 交出层的最后一帧请求还带 key_ttl 残留（COMBAT/EVENT/SAFETY 都高于 NAV），
+            # 不清掉会压住刚恢复的 NAV 最多 0.2s，表现为交还后停顿一下才动。
+            for layer in (COMBAT, EVENT, SAFETY):
+                self._arbiter.clear_priority(layer)
+            self._last_patrol_index = -1
+            self._route_failures = 0
+        if decision is not None and decision.safety_request is not None:
+            # 不掌权的安全动作（吃药）：按 SAFETY 优先级单独提交，掌权者不变。
+            self._arbiter.submit(decision.safety_request)
+        if (
+            self._buff_active
+            and decision is not None
+            and (decision.is_combat or decision.owner in ("Safety", "Event"))
+        ):
+            # 被打断不算续杯：短冷却后回安全窗口重试。
+            self._cancel_buff(now, f"preempted_by_{decision.owner}")
+        if decision is not None and decision.is_combat:
+            self._tick_combat(packet, world, decision, now)
+            return
+        if decision is not None and decision.owner in ("Safety", "Event"):
+            self._tick_stop(packet, world, decision)
+            return
+
+        # T6.3 击退守卫：期间不判到达、不重规划；退出时再次重置导航瞬态。
+        if self._knockback_hold:
+            ready = self._knockback is None or self._knockback.ready(now, world)
+            if not ready:
+                self._arbiter.submit(KeyRequest((), NAV, 0.2))
+                self._arbiter.tick()
+                result = NavResult("KNOCKBACK", (), 0, 0, reason="knockback_guard")
+                self._record(packet, world, result, priority=NAV)
+                return
+            self._navigator.reset_transient_state_on_resume(now)
+            self._last_patrol_index = -1
+            self._route_failures = 0
+            self._knockback_hold = False
+
+        # T6.3 Buff：非掌权动作，仅在 Patrol 掌权且安全窗口内执行。
+        if self._buff_active:
+            self._tick_buff(now, packet, world)
+            return
+        if decision is not None and decision.buff is not None:
+            self._start_buff(decision.buff, now)
+            self._tick_buff(now, packet, world)
+            return
+
+        if self._navigator.plan is None:
+            if not self._start_route(world, packet):
+                return  # 关键：切换/跳过航点后立刻返回，禁止继续用空路线覆盖
+        step = self._navigator.current_step()
+        result = self._navigator.update(self._predict_world_for_nav(snapshot, world, now), dt)
+        if result.replan:
+            # 失败边回写给规划器：同一条边连续失败会被加权绕行，否则永远重规划同一条路。
+            # 站错平台的重新规划不算这条边失败（是被击退/掉落，不该给边加权）。
+            if step is not None and self._planner is not None and result.reason != "off_src_platform":
+                self._planner.note_failure(step)
+            if self._safety is not None:
+                self._safety.note_replan(now)
+            self._navigator.set_plan(None)
+            self._route_failures += 1
+            if self._route_failures > self._patrol.max_route_attempts:
+                # 同一个航点反复失败：跳过它，避免「规划→撞墙→再规划」死循环。
+                self._patrol.skip_unreachable("too_many_replans")
+                self._route_failures = 0
+                self.last_error = "route_failed"
+            self._last_patrol_index = self._patrol.index
+        elif step is not None and (result.reason == "next_step" or result.finished):
+            # 最后一步走完（reason=done/finished）同样算这次边成功：
+            # 我们的路线大多是「一步到底」，只认 next_step 会让失败计数永久残留，
+            # 表现为「跳明明成功了，失败次数还在涨、边一直被加权」。
+            if self._planner is not None:
+                self._planner.note_success(step)
+            if self._safety is not None:
+                self._safety.note_progress(now)
+            self._route_failures = 0
+
+        self._arbiter.tick()
+        priority = (
+            decision.safety_request.priority
+            if decision is not None and decision.safety_request is not None
+            else NAV
+        )
+        self._record(packet, world, result, priority=priority)
+
+    def _maybe_autoclick_lie_detector(self, world, now: float) -> None:
+        """测谎完成弹窗自动点“确认”。
+
+        只在安全层配置启用、告警命中且当前没有外部租约时执行；点击走
+        ``CommandArbiter.safety_click_at`` 唯一出口。弹窗消失（告警清空）后
+        Safety 不再掌权，巡逻/打怪自动恢复。
+        """
+        safety = self._safety
+        cfg = getattr(safety, "lie_autoclick", None) if safety is not None else None
+        if not cfg or not cfg.get("enabled"):
+            return
+        name = str(cfg.get("alert", "lie_detector_done"))
+        alerts = tuple(getattr(world, "alerts", ()) or ())
+        if name not in alerts:
+            self._lie_click_count = 0
+            self._lie_last_click_at = 0.0
+            self._lie_click_exhausted = False
+            return
+        if self._lie_click_exhausted:
+            return
+        if now - self._lie_last_click_at < float(cfg.get("click_cooldown_sec", 1.0)):
+            return
+        watcher = getattr(self._engine, "alerts", None)
+        match = (
+            watcher.match_of(name)
+            if watcher is not None and hasattr(watcher, "match_of")
+            else None
+        )
+        if match is None:
+            return
+        latest_frame = getattr(self._engine, "latest_frame", None)
+        frame = latest_frame() if callable(latest_frame) else None
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return
+        height, width = frame.shape[:2]
+        ox, oy = cfg.get("button_offset", (0, 0))
+        origin_x, origin_y = cfg.get("frame_origin", (0, 0))
+        screen_w, screen_h = cfg.get("screen_size", (width, height))
+        geometry = self.capture_geometry()
+        if geometry is not None:
+            origin = geometry.get("frame_origin") or geometry.get("origin")
+            screen = geometry.get("screen_size")
+            if origin is not None and len(origin) >= 2:
+                origin_x, origin_y = int(origin[0]), int(origin[1])
+            if screen is not None and len(screen) >= 2:
+                screen_w, screen_h = int(screen[0]), int(screen[1])
+        px = int(match[0]) + int(ox) + int(origin_x)
+        py = int(match[1]) + int(oy) + int(origin_y)
+        if screen_w <= 1 or screen_h <= 1 or not (0 <= px < screen_w and 0 <= py < screen_h):
+            return
+        abs_x = int(round(px / (screen_w - 1) * 4095))
+        abs_y = int(round(py / (screen_h - 1) * 4095))
+        if not self._arbiter.safety_click_at(
+            abs_x,
+            abs_y,
+            str(cfg.get("button", "left")),
+            int(cfg.get("click_count", 1)),
+        ):
+            return
+        self._lie_click_count += 1
+        self._lie_last_click_at = now
+        if self._lie_click_count >= int(cfg.get("max_clicks", 5)):
+            self._lie_click_exhausted = True
+            self.last_alarm = "lie_detector:autoclick_exhausted"
+            self.alarms.append(self.last_alarm)
+            self.alarms = self.alarms[-20:]
+            print("[warn] lie_detector autoclick: max clicks reached")
+
+    def _tick_combat(self, packet, world: WorldState, decision, now: float) -> None:
+        """Combat 掌权：只提交 COMBAT 优先级的 KeyRequest，不驱动 Navigator。
+
+        关键：**每帧都必须提交**，哪怕本帧没有任何键位。
+        Arbitration 按优先级取值，若 Combat 在 CAST_LOCK 期间不提交，
+        arbiter 里上一帧 NAV 的请求（ttl ≤0.2s）仍会生效，角色会在前摇中继续走动。
+        提交空键的 COMBAT 请求可把 NAV 压住并保持全松。
+        """
+        ttl = self._navigator_ttl()
+        request = decision.request
+        if request is None:
+            request = KeyRequest(keys=(), priority=COMBAT, ttl=ttl)
+        self._arbiter.submit(request)
+        self._arbiter.tick()
+        combat = decision.combat
+        if combat is not None and combat.skill and self._safety is not None:
+            # 收益兜底：没有 EXP OCR 时，用「确实放出了技能」作为弱活动信号。
+            # 注意技能名在 CombatDecision 上，BrainDecision 本身没有 skill 字段。
+            self._safety.note_combat(now)
+        if str(decision.reason).startswith("combat:cast:") and self._navigator is not None:
+            # 出招后摇内禁止起跳/抓绳：起跳键会被攻击动画吞掉，导致还站在原台却按了方向键掉下层。
+            brain_combat = getattr(getattr(self._brain, "combat", None), "attack_recovery_sec", 0.0)
+            try:
+                recovery = float(brain_combat or 0.0)
+            except (TypeError, ValueError):
+                recovery = 0.0
+            if recovery > 0.0:
+                self._navigator.block_jumps_until(now + recovery)
+        result = NavResult("COMBAT", tuple(request.keys), 0, 0, reason=decision.reason)
+        self.last_combat_reason = decision.reason
+        self._trace_combat(decision, world, now)
+        priority = (
+            decision.safety_request.priority if decision.safety_request is not None else COMBAT
+        )
+        self._record(packet, world, result, priority=priority)
+
+    def _trace_combat(self, decision, world: WorldState, now: float) -> None:
+        """战斗决策变化写 ``logs/combat_trace.log``（排查空打/不转身用）。
+
+        只在 reason 变化或每 1s 写一行心跳，记录：决策原因、实际按下的键、最近一只
+        可攻击怪的 ``dx/dy/side`` 与「判定时用的角色朝向」，足以判断是不是朝向判据出错。
+        """
+        if decision.reason == self._combat_trace_reason and now - self._combat_trace_at < 1.0:
+            return
+        self._combat_trace_reason = decision.reason
+        self._combat_trace_at = now
+        monsters = [item for item in (world.monsters or ()) if item.get("attackable")]
+        # 关键：要记的是 Combat 真正选中的那只（decision.combat.target_track_id），
+        # 不是「最近的怪」——两者经常不是同一只，按最近怪排错会误判成朝向出错。
+        track_id = 0
+        if decision.combat is not None:
+            track_id = int(getattr(decision.combat, "target_track_id", 0) or 0)
+        chosen = None
+        for item in world.monsters or ():
+            if int(item.get("track_id", 0) or 0) == track_id:
+                chosen = item
+                break
+        detail = f"none attackable={len(monsters)}"
+        if chosen is not None:
+            detail = (
+                f"#{chosen.get('track_id')} {chosen.get('name')}"
+                f" dx={float(chosen.get('dx', 0.0)):.0f}"
+                f" dy={float(chosen.get('dy', 0.0)):.0f}"
+                f" side={chosen.get('side')} facing={chosen.get('facing')}"
+                f" attackable={chosen.get('attackable')} attackable_count={len(monsters)}"
+            )
+        keys = tuple(decision.request.keys) if decision.request is not None else ()
+        # 时间戳只用墙钟：perf_counter 的小数部分与 strftime 的秒数不同源，混用会出现
+        # 「同一秒里毫秒倒退」的假象（上一版日志就是这样）。
+        stamp = time.time()
+        line = (
+            f"{time.strftime('%H:%M:%S', time.localtime(stamp))}"
+            f".{int((stamp % 1) * 1000):03d}"
+            f" reason={decision.reason} keys={keys} target={detail}\n"
+        )
+        try:
+            self._combat_trace_path.parent.mkdir(parents=True, exist_ok=True)
+            if (
+                self._combat_trace_path.exists()
+                and self._combat_trace_path.stat().st_size > 4_000_000
+            ):
+                self._combat_trace_path.write_text("", encoding="utf-8")
+            with self._combat_trace_path.open("a", encoding="utf-8") as handle:
+                handle.write(line)
+        except OSError:
+            pass
+
+    def _trace_player(self, snapshot, now: float) -> None:
+        """玩家框现场记录：``logs/player_trace.log``，5Hz。
+
+        只记「框位 + 来源 + 是否真实命中 + 黄点世界坐标 + vendor 锚点/光流状态」，
+        用于区分「CV 认错人」「YOLO 跳到别人身上」「HUD 保持框过期」三种乱飞原因。
+        """
+        if now - self._player_trace_at < 0.2:
+            return
+        self._player_trace_at = now
+
+        def _feet(item):
+            if not isinstance(item, dict):
+                return "none"
+            value = item.get("feet")
+            try:
+                return f"({float(value[0]):.0f},{float(value[1]):.0f})"
+            except (TypeError, ValueError, IndexError):
+                return "none"
+
+        cv = snapshot.cv_player
+        yolo = snapshot.yolo_player
+        world = snapshot.world
+        vision = getattr(snapshot, "vision", None)
+        diag = {}
+        try:
+            adapter = getattr(self._engine, "cv", None)
+            if adapter is not None:
+                diag = adapter.diagnostics()
+        except Exception:
+            diag = {}
+        minimap = getattr(snapshot, "minimap_view", None)
+        dot = getattr(minimap, "dot", None)
+        try:
+            dot_text = f"({float(dot[0]):.0f},{float(dot[1]):.0f})" if dot is not None else "-"
+        except (TypeError, ValueError, IndexError):
+            dot_text = "-"
+        cv_text = "none"
+        if isinstance(cv, dict):
+            cv_text = (
+                f"{_feet(cv)} src={cv.get('source')} matched={cv.get('matched')}"
+                f" fresh={cv.get('fresh')} conflict={cv.get('conflicted')}"
+                f" gap={cv.get('cv_yolo_gap')}"
+            )
+        yolo_text = "none"
+        if isinstance(yolo, dict):
+            try:
+                score = float(yolo.get("score", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                score = 0.0
+            yolo_text = f"{_feet(yolo)} score={score:.2f} cls={yolo.get('cls')}"
+        anchor = diag.get("guard_anchor")
+        anchor_text = "-"
+        if isinstance(anchor, (tuple, list)) and anchor:
+            # vendor 的锚点结构是 ((screen_x, screen_y), (world_x, world_y), map_id)
+            point = anchor[0]
+            if isinstance(point, (tuple, list)) and len(point) >= 2:
+                try:
+                    anchor_text = f"({float(point[0]):.0f},{float(point[1]):.0f})"
+                except (TypeError, ValueError):
+                    anchor_text = "-"
+        # vendor 的候选点校验：期望位置 vs 实际候选的残差，能直接看出「是不是在拒绝」。
+        decision = diag.get("guard_decision")
+        dec_text = "-"
+
+        def _pair(source, key):
+            value = source.get(key) if isinstance(source, dict) else None
+            try:
+                return f"({float(value[0]):.0f},{float(value[1]):.0f})"
+            except (TypeError, ValueError, IndexError):
+                return "-"
+
+        if isinstance(decision, dict):
+            dec_text = (
+                f"cand={_pair(decision, 'candidate')} exp={_pair(decision, 'expected')}"
+                f" res={_pair(decision, 'residual')}"
+            )
+        stamp = time.time()
+        nav_step = self._navigator.current_step()
+        nav_res = self._navigator.result()
+        step_text = "-"
+        if nav_step is not None:
+            step_text = (
+                f"{nav_step.action}:"
+                f"{'' if nav_step.src_plat_id is None else nav_step.src_plat_id}"
+                f"->{'' if nav_step.dst_plat_id is None else nav_step.dst_plat_id}"
+                f"@{float(nav_step.dst_x):.0f}"
+            )
+        line = (
+            f"{time.strftime('%H:%M:%S', time.localtime(stamp))}"
+            f".{int((stamp % 1) * 1000):03d}"
+            f" cv={cv_text}"
+            f" | yolo={yolo_text}"
+            f" | world=({float(world.wx):.0f},{float(world.wy):.0f})"
+            f" v=({float(world.vx):.0f},{float(world.vy):.0f}) dot={dot_text}"
+            f" | guard anchor={anchor_text} uncertain={diag.get('guard_uncertain')}"
+            f" flow=epoch{diag.get('flow_epoch')}/valid={diag.get('flow_valid')}"
+            f" jumps={diag.get('jump_rejections')} misses={diag.get('misses')}"
+            f" | dec={dec_text}"
+            f" nav={snapshot.nav_state if hasattr(snapshot, 'nav_state') else ''}"
+            f" | step={step_text} keys={nav_res.keys} rsn={nav_res.reason}"
+            f" bridged={getattr(vision, 'bridged', None)}\n"
+        )
+        try:
+            self._player_trace_path.parent.mkdir(parents=True, exist_ok=True)
+            if (
+                self._player_trace_path.exists()
+                and self._player_trace_path.stat().st_size > 12_000_000
+            ):
+                self._player_trace_path.write_text("", encoding="utf-8")
+            with self._player_trace_path.open("a", encoding="utf-8") as handle:
+                handle.write(line)
+        except OSError:
+            pass
+
+    def _tick_stop(self, packet, world: WorldState, decision) -> None:
+        """Safety / Event 掌权：每帧提交停手键位（空键），绝不驱动 Navigator。
+
+        与 Combat 同理：必须每帧提交，否则仲裁器里上一帧 NAV 请求（ttl ≤0.2s）
+        仍会生效，Safety 停手会有一小段「还在走」的窗口。
+        """
+        request = decision.request
+        if request is None:
+            priority = SAFETY if decision.owner == "Safety" else EVENT
+            request = KeyRequest(keys=(), priority=priority, ttl=self._navigator_ttl())
+        self._arbiter.submit(request)
+        self._arbiter.tick()
+        result = NavResult(str(decision.owner).upper(), tuple(request.keys), 0, 0, reason=decision.reason)
+        self._record(packet, world, result, priority=request.priority)
+
+    def _sync_map(self, map_id: int | None) -> None:
+        if map_id == self._engine_map_id:
+            return
+        if self._buff_active:
+            self._cancel_buff(self._clock(), "map_change")
+        self._knockback_hold = False
+        if self._knockback is not None:
+            self._knockback.reset()
+        self._engine_map_id = map_id
+        self._navigator.reset()
+        if self._brain is not None:
+            # 换图清空战斗状态（冷却 / 前摇锁 / 目标锁定），避免跨图误判。
+            self._brain.reset()
+        # 航点按 map_id 独立配置：换图自动换一组，不会拿上一张图的航点乱跑。
+        # 构造时显式传入的航点（测试/程序化用法）在该图没有配置时保留，不被清空。
+        configured = load_waypoints(map_id, self._waypoint_path) if map_id else []
+        if configured or not self._explicit_waypoints:
+            self._patrol.set_waypoints(configured)
+            self._map_waypoints = list(configured)
+        self._patrol.reset()
+        self._planner = None if map_id is None else self._make_planner(map_id)
+
+    def _make_planner(self, map_id: int) -> PathPlanner | None:
+        factory = self._planner_factory or (
+            lambda mid: PathPlanner.from_compiled_dir(mid, profile_path=self._profile_path)
+        )
+        try:
+            planner = factory(map_id)
+        except (OSError, ValueError, KeyError) as exc:
+            self.last_error = f"planner:{type(exc).__name__}: {exc}"
+            return None
+        # T6.1 禁用边：每张图的黑名单在 planner 建好后立刻注入。
+        setter = getattr(planner, "set_disabled_edges", None)
+        if callable(setter):
+            try:
+                setter(load_edge_blacklist(map_id, self._edge_blacklist_path))
+            except (OSError, ValueError):
+                pass
+        return planner
+
+    def _planner_for(self, map_id: int) -> PathPlanner | None:
+        # 同一张图复用同一个 planner，失败边惩罚表才不会每次规划都被清空。
+        if self._planner is not None and self._planner.map_id == map_id:
+            return self._planner
+        self._planner = self._make_planner(map_id)
+        return self._planner
+
+    def _scope_patrol_to_reachable(self, world: WorldState) -> None:
+        """多强连通分量地图：当前航点不可达时，按站立平台裁剪到可达航点子集。
+
+        纯单向落差地图（如蚂蚁洞Ⅰ）上层只能下到下层、无法返回；若沿用固定航点顺序，
+        从下层开始会连续跳过多个上层航点而误判「全部不可达」软停手。这里只在
+        多强连通地图、且存在可达航点时切换到可达子集；单连通图与全部不可达保持原逻辑。
+        """
+        map_id = self._engine_map_id
+        if map_id is None or world.plat_id is None or not self._map_waypoints:
+            return
+        planner = self._planner_for(int(map_id))
+        if planner is None or not callable(getattr(planner, "scc_count", None)):
+            return
+        if planner.scc_count() <= 1:
+            return
+        reachable = planner.reachable_platforms(world.plat_id)
+        if not reachable:
+            return
+        current = self._patrol.current
+        if current is not None and (
+            current.plat_id is None or int(current.plat_id) in reachable
+        ):
+            return
+        subset = [
+            waypoint
+            for waypoint in self._map_waypoints
+            if waypoint.plat_id is None or int(waypoint.plat_id) in reachable
+        ]
+        if not subset:
+            return
+        self._patrol.set_waypoints(subset)
+        self._navigator.reset()
+        self._last_patrol_index = -1
+        self._route_failures = 0
+
+    def _start_route(self, world: WorldState, packet=None) -> bool:
+        """空路线时选下一个航点并规划。返回 True 表示本帧可以继续执行。"""
+        self._scope_patrol_to_reachable(world)
+        decision = self._patrol.update(world, self._clock())
+        if decision.exhausted:
+            _LOG.warn("runtime", "巡逻航点全部不可达：软停手（允许外部/人工接管）")
+            self._soft_stop("patrol_exhausted")
+            return False
+        waypoint = decision.waypoint
+        if waypoint is None:
+            return False
+        if decision.reason == "dwell":
+            # 已在航点热区内等到达防抖：这一帧不要为了补几像素去规划/点按方向键，
+            # 否则打怪结束后会「原地左右走」（用户实测）。等够 arrive_hold_sec 自动推进。
+            self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+            self._arbiter.tick()
+            self._record(
+                packet, world, NavResult("DWELL", (), 0, 0, reason="patrol_dwell")
+            )
+            return False
+        if self._patrol.index != self._wp_log_index:
+            now = self._clock()
+            span = now - self._wp_log_at if self._wp_log_at > 0.0 else 0.0
+            self._wp_log_index = self._patrol.index
+            self._wp_log_at = now
+            _LOG.info(
+                "patrol",
+                f"航点#{self._patrol.index} plat={waypoint.plat_id} x={float(waypoint.x):.0f} "
+                f"距上次={span:.1f}s 到达坐标=({world.wx:.0f},{world.wy:.0f})",
+            )
+        planner = self._planner_for(self._engine_map_id or 0)
+        if planner is None:
+            return False
+        plan = self._plan_to(planner, world, waypoint)
+        self.plans += 1
+        if not plan.steps:
+            # 角色在空中/尚未归属平台（如起跳、下跳、被击退下落）时规划器没有起点
+            # （T3.3 硬门禁 plat_id=None 不跨层投影），这是瞬态而不是航点不可达；
+            # 直接跳过会把连续几帧空中状态误算成多个不可达航点，最终软停手。
+            stats = getattr(planner, "stats", None)
+            reason = str((stats() or {}).get("reason", "")) if callable(stats) else ""
+            if reason == "no_start" and world.plat_id is None and world.rope_id is None:
+                self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+                self._arbiter.tick()
+                self._record(
+                    packet, world, NavResult("IDLE", (), 0, 0, reason="no_start_wait")
+                )
+                return False
+            # 不可达：切下一个航点后必须立刻 return，绝不能被外层空路线覆盖。
+            self._patrol.skip_unreachable("unreachable")
+            return False
+        self._navigator.set_plan(plan)
+        self._last_patrol_index = self._patrol.index
+        return True
+
+    @staticmethod
+    def _plan_to(planner: PathPlanner, world: WorldState, waypoint: Waypoint):
+        if waypoint.plat_id is not None:
+            return planner.plan_to_plat(world, waypoint.plat_id, waypoint.x)
+        target_y = waypoint.y if waypoint.y is not None else world.wy
+        return planner.plan(world, (waypoint.x, target_y))
+
+    def _record(self, packet, world: WorldState, result, priority: int = NAV) -> None:
+        snapshot = self._engine.latest_snapshot()
+        # 录下本帧真正提交给仲裁器的键位，回放时才能看到「当时按了什么」。
+        request = KeyRequest(keys=tuple(result.keys), priority=priority, ttl=self._navigator_ttl())
+        self._recorder.add(
+            ts=float(packet.ts) if packet is not None else self._clock(),
+            world=world,
+            packet=packet,
+            step=self._navigator.current_step(),
+            nav_state=result.state,
+            step_index=result.step_index,
+            step_total=result.step_total,
+            request=request,
+            map_id=self._engine_map_id,
+            perf=None if snapshot is None else snapshot.perf,
+            reason=result.reason,
+        )
+
+    def _install_combat_bounds(self) -> None:
+        """把当前平台横向边界查询注入 Combat（过滤相邻平台的怪，防止追怪摔落）。"""
+        brain = self._brain
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        setter = getattr(combat, "set_platform_bounds", None)
+        if not callable(setter):
+            return
+        engine = self._engine
+
+        def bounds(plat_id: int):
+            topology = getattr(engine, "topology", None)
+            if not callable(topology):
+                return None
+            map_id = getattr(engine, "map_id", None)
+            platform_map = topology(map_id) if map_id is not None else None
+            if platform_map is None:
+                return None
+            platform = platform_map.platform(plat_id)
+            if platform is None:
+                return None
+            return (platform.x_min, platform.x_max)
+
+        setter(bounds)
+        nav_setter = getattr(self._navigator, "set_platform_bounds", None)
+        if callable(nav_setter):
+            nav_setter(bounds)
+
+    def _navigator_ttl(self) -> float:
+        try:
+            return float(self._navigator._params["key_ttl_sec"])  # noqa: SLF001
+        except (AttributeError, KeyError):
+            return 0.2
+
+    # ---- 便捷入口 -------------------------------------------------------
+
+    @classmethod
+    def from_profile(cls, engine, input_service: InputService, map_id: int | None = None, **kwargs):
+        """按 ``config/waypoints.json`` 的 ``map_id`` 组装配航点。"""
+        target = map_id if map_id is not None else getattr(engine, "map_id", None)
+        return cls(engine, input_service, patrol=Patrol(map_id=target, waypoint_path=kwargs.get("waypoint_path")), **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# 可运行入口：python -m runtime
+# ---------------------------------------------------------------------------
+
+
+def _build_source(args, mode: str = "dual", hardware: dict | None = None):
+    from perception.capture_source import (
+        CaptureCardSource,
+        WGCCaptureSource,
+        load_capture_profile,
+        resolve_single_window_handle,
+    )
+
+    if args.source == "card":
+        return CaptureCardSource.from_profile()
+    hardware = hardware or {}
+    capture = load_capture_profile()
+    expected = capture.get("window_size") or (1366, 768)
+    title = args.title or hardware.get("single_window_title") or "冒险岛怀旧服"
+    process = str(hardware.get("single_window_process") or "").strip() or "Maplestory_Classic.exe"
+    hwnd = int(hardware.get("single_window_handle") or 0) or None
+    if hwnd is None:
+        hwnd = resolve_single_window_handle(
+            process, title, (int(expected[0]), int(expected[1]))
+        )
+    return WGCCaptureSource(
+        window_title=title,
+        max_fps=float(args.max_fps),
+        process_name=process,
+        window_handle=hwnd,
+        expected_size=(int(expected[0]), int(expected[1])),
+    )
+
+
+def _build_input(args, source=None, mode: str = "dual", hardware: dict | None = None) -> InputService:
+    # T6.1：硬件页把配置写进 config/hardware_profile.json；命令行参数优先于文件默认值。
+    profile = hardware if hardware is not None else load_hardware_profile()
+    chosen = getattr(args, "transport", None)
+    if chosen in (None, "auto"):
+        transport = "sendinput" if mode == "single" else str(profile["transport"])
+    else:
+        transport = str(chosen)
+    port = args.port or str(profile["port"])
+    baudrate = getattr(args, "baudrate", None) or int(profile["baudrate"])
+    dry = bool(args.dry or profile.get("dry_run"))
+    args.transport, args.port, args.baudrate = transport, port, baudrate
+    if dry and not args.dry:
+        print("[warn] hardware_profile.dry_run=true：本次为空跑模式，不会真正按键")
+    if transport == "sendinput":
+        from input.transport_sendinput import SendInputTransport
+
+        wire_ms = float(profile.get("wire_delay_ms", 2.0)) if mode == "single" else 0.0
+        hwnd = None
+        provider = None
+        if source is not None and hasattr(source, "window_handle"):
+            try:
+                hwnd = int(source.window_handle or 0) or None
+            except Exception:
+                hwnd = None
+            provider = lambda: getattr(source, "window_handle", 0) or None  # noqa: E731
+        return InputService(
+            SendInputTransport(
+                dry_run=dry,
+                wire_delay_sec=max(0.0, wire_ms) / 1000.0,
+                target_hwnd=hwnd,
+                window_provider=provider,
+                require_target=bool(mode == "single" or provider is not None),
+            )
+        )
+    from input.transport_hid import TransportCh9329
+
+    return InputService(TransportCh9329(port=port, baudrate=baudrate, dry_run=dry))
+
+
+def _save_replay(runtime: BotRuntime, log_dir: Path, map_id: int | None, tag: str) -> Path | None:
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    name = f"{map_id or 'unknown'}_{stamp}_{tag}.jsonl"
+    try:
+        path = runtime.export_replay(log_dir / name)
+        removed = prune_replays(log_dir, keep=path)
+        print(f"[replay] 已保存 {len(runtime.recorder)} 帧 -> {path}")
+        if removed:
+            print(f"[replay] 已清理 {len(removed)} 个旧现场（最多保留 20 个）")
+        return path
+    except OSError as exc:
+        print(f"[replay] 保存失败: {exc}")
+        return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    import os
+    import signal
+
+    log_bus = configure_logging(Path(__file__).resolve().parent / "logs")
+    log_bus.info("runtime", f"进程启动 argv={sys.argv[1:]}")
+    # 性能方案一：OpenCV 默认按逻辑核数开线程（本机 28），小图光流/颜色转换会被
+    # 线程池自旋拖到 4~5 个核；降为单线程后光流墙钟基本不变、CPU 大幅下降。
+    try:
+        import cv2
+
+        requested = int(os.environ.get("MAPLEBOT_CV_THREADS", "1"))
+        cv_threads = max(1, min(64, requested))
+        cv2.setNumThreads(cv_threads)
+        log_bus.info(
+            "runtime",
+            f"OpenCV 线程数 = {cv2.getNumThreads()}（MAPLEBOT_CV_THREADS 可覆盖）",
+        )
+    except Exception as exc:
+        log_bus.warn("runtime", f"设置 OpenCV 线程数失败: {type(exc).__name__}: {exc}")
+
+    parser = argparse.ArgumentParser(description="T3.5 运行时主循环（感知→巡航→寻路→运动→仲裁→硬件）")
+    parser.add_argument("--mode", choices=("auto", "dual", "single"), default="auto")
+    parser.add_argument("--source", choices=("auto", "card", "wgc"), default="auto")
+    parser.add_argument("--title", default=None)
+    parser.add_argument("--max-fps", type=float, default=60.0)
+    parser.add_argument("--map-id", type=int, default=None, help="预绑定地图（OCR 失败时兜底）")
+    parser.add_argument("--data-root", default=None)
+    parser.add_argument("--display-scale", type=float, default=1.0)
+    parser.add_argument("--transport", choices=("auto", "ch9329", "sendinput"), default="auto")
+    parser.add_argument("--port", default=None)
+    parser.add_argument("--baudrate", type=int, default=None)
+    parser.add_argument("--dry", action="store_true", help="硬件空跑：不真正发包（联调用）")
+    parser.add_argument("--hud", action="store_true", help="同步打开只读 HUD 便于实机观察")
+    parser.add_argument("--log-dir", default="logs/replays", help="现场 .jsonl 保存目录")
+    parser.add_argument("--waypoints", default=None, help="航点文件（默认 config/waypoints.json）")
+    parser.add_argument("--profile", default=None, help="physics_profile.json 路径")
+    parser.add_argument("--seconds", type=float, default=0.0, help="运行 N 秒后自动收工（0=一直跑）")
+    parser.add_argument("--no-hotkey", action="store_true", help="不注册 F12/Ctrl+F12 热键")
+    parser.add_argument("--no-vision", action="store_true", help="不启用 T4.1 视觉适配层（回归阶段三跑图用）")
+    parser.add_argument("--no-cv", action="store_true", help="不启用 T4.2 CV 人物定位（缺模板时本来就自动降级）")
+    parser.add_argument("--no-combat", action="store_true", help="只跑图不打怪（关闭 T4.5 Combat 抢占）")
+    parser.add_argument("--combat-profile", default=None, help="combat_profile.json 路径")
+    parser.add_argument("--safety-profile", default=None, help="safety_profile.json 路径")
+    parser.add_argument("--event-profile", default=None, help="event_profile.json 路径")
+    parser.add_argument("--watchdog-profile", default=None, help="watchdog_profile.json 路径")
+    parser.add_argument("--no-safety", action="store_true", help="关闭 T5.1 Safety 安全锁与状态栏读取")
+    parser.add_argument("--no-event", action="store_true", help="关闭 T5.3 Event 地图事件（红点/符文/掉落）")
+    parser.add_argument("--no-watchdog", action="store_true", help="关闭 T5.4 异常看门狗（软卡死/零击杀/心跳）")
+    parser.add_argument("--no-override", action="store_true", help="关闭 T5.1 OverrideGuard 外部接管服务")
+    parser.add_argument("--no-buff", action="store_true", help="关闭 T6.3 Buff 定时续杯与击退守卫")
+    parser.add_argument(
+        "--no-shm", action="store_true", help="关闭 LKVM v1 共享内存采集输出（UnifiedMonitor 测谎用）"
+    )
+    parser.add_argument("--shm-profile", default=None, help="shm_profile.json 路径")
+    parser.add_argument("--no-mcp", action="store_true", help="关闭 MCP 诊断服务（AI 读取/受控操作）")
+    parser.add_argument("--mcp-port", type=int, default=None, help="MCP 监听端口（默认取 mcp_profile.json）")
+    parser.add_argument("--mcp-profile", default=None, help="mcp_profile.json 路径")
+    parser.add_argument(
+        "--autostart",
+        action="store_true",
+        help="启动后立即巡逻/打怪；默认进入待命，需在控制面板点“恢复运行”",
+    )
+    parser.add_argument("--offscreen", action="store_true", help="无显示器环境（自检用）")
+    args = parser.parse_args(argv)
+
+    if args.offscreen:
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+    from engine import PerceptionEngine
+    from mode_profile import (
+        materialize_effective_profile,
+        normalize_mode,
+        single_overlay_calibrated,
+    )
+
+    config_dir = Path(__file__).resolve().parent / "config"
+    hardware = load_hardware_profile()
+    mode = normalize_mode(args.mode if args.mode not in (None, "auto") else hardware.get("mode", "dual"))
+    expected_source = "wgc" if mode == "single" else "card"
+    if args.source in (None, "auto"):
+        resolved_source = expected_source
+    else:
+        resolved_source = str(args.source)
+        if resolved_source != expected_source:
+            print(
+                f"[warn] --source {resolved_source} 与运行模式 {mode} 不一致，按命令行调试参数执行"
+            )
+    if args.transport in (None, "auto"):
+        resolved_transport = (
+            "sendinput"
+            if (mode == "single" or resolved_source == "wgc")
+            else str(hardware.get("transport", "ch9329"))
+        )
+    else:
+        resolved_transport = str(args.transport)
+    args.mode = mode
+    args.source = resolved_source
+    args.transport = resolved_transport
+
+    base_profile_path = Path(args.profile) if args.profile else DEFAULT_PROFILE_PATH
+    effective_profile_path = materialize_effective_profile(
+        mode, base_path=base_profile_path, config_dir=config_dir
+    )
+    if mode == "single" and not single_overlay_calibrated(config_dir):
+        shared_lag = read_json(effective_profile_path, {}).get("obs_lag")
+        print(
+            f"[warn] 单机模式尚未做独立物理标定（config/mode_profiles/single.json 缺 obs_lag），"
+            f"当前沿用共享 obs_lag={shared_lag}；请先到标定页跑一次单机标定并应用"
+        )
+
+    source = _build_source(args, mode=mode, hardware=hardware)
+    service = _build_input(args, source=source, mode=mode, hardware=hardware)
+    box: dict[str, BotRuntime] = {}
+
+    # T7.1 LKVM v1 共享内存旁路：供 UnifiedMonitor 以「共享内存采集」读取原始画面。
+    # 建段失败只降级（不影响采集/跑图/打怪），绝不让可选输出阻断主链路。
+    shm_publisher = None
+    if not args.no_shm:
+        try:
+            candidate = ShmFramePublisher(profile_path=args.shm_profile)
+        except Exception as exc:
+            print(f"[warn] LKVM 共享内存输出配置无效（不启用）: {type(exc).__name__}: {exc}")
+        else:
+            if candidate.enabled:
+                shm_publisher = candidate
+            else:
+                print("[info] LKVM 共享内存输出已在 shm_profile.json 中关闭")
+
+    def _state_provider():
+        current = box.get("runtime")
+        if current is None:
+            return ("Idle", "IDLE", {})
+        owner, nav_state = current.control_state()
+        # 第三项：Brain/Combat/Safety/接管/连接运行态，供 HUD 顶栏与视觉监控页显示。
+        return (
+            owner,
+            nav_state,
+            {
+                "combat": current.combat_state(),
+                "override": current.override_state(),
+                "runtime": current.runtime_state(),
+                "shm": None if shm_publisher is None else shm_publisher.state(),
+            },
+        )
+
+    def _heavy_enabled() -> bool:
+        current = box.get("runtime")
+        if current is None:
+            return True
+        checker = getattr(current, "heavy_perception_enabled", None)
+        return True if not callable(checker) else bool(checker())
+
+    engine = PerceptionEngine(
+        source=source,
+        data_root=args.data_root,
+        display_scale=args.display_scale,
+        initial_map_id=args.map_id,
+        keys_provider=service.get_pressed_keys,
+        state_provider=_state_provider,
+        heavy_enabled_provider=_heavy_enabled,
+        publish_hz=15.0,
+        enable_vision=not args.no_vision,
+        enable_cv=not args.no_cv,
+        enable_status_bar=not args.no_safety,
+        enable_alerts=not args.no_safety,
+        safety_profile_path=args.safety_profile,
+        shm_publisher=shm_publisher,
+        physics_profile_path=effective_profile_path,
+    )
+    if engine.vision_error:
+        # 视觉层降级必须看得见，否则「没打怪」会被误判成别的原因。
+        print(f"[warn] 视觉层未启用: {engine.vision_error}")
+    elif engine.vision is not None and engine.vision.provider_note:
+        print(f"[run] YOLO 推理执行器: {engine.vision.provider_note}")
+    if engine.cv_error:
+        print(f"[warn] CV 人物定位未启用: {engine.cv_error}")
+    elif engine.cv is not None and engine.cv.degraded_reason:
+        # 缺模板是预期内的降级：CV 定位缺席，YOLO 主角色框照常工作。
+        print(f"[info] CV 人物定位降级（不影响主链路）: {engine.cv.degraded_reason}")
+    if engine.status_bar_error:
+        print(f"[warn] 状态栏读取未启用（Safety 将无法吃药/遮挡停手）: {engine.status_bar_error}")
+    elif engine.status_bar is not None and engine.status_bar.enabled:
+        print("[run] 状态栏读取: HSV 10Hz 快通道已启用（OCR 未接时自动降级）")
+    if engine.alerts_error:
+        print(f"[warn] 弹窗告警未启用: {engine.alerts_error}")
+    elif engine.alerts is not None and not engine.alerts.available:
+        print(f"[info] 测谎/掉线弹窗模板缺失（降级）: {list(engine.alerts.missing)}")
+    elif engine.alerts is not None and engine.alerts.available:
+        print(f"[run] 弹窗告警模板: {list(engine.alerts.templates)}")
+    if engine.rune_error:
+        print(f"[warn] 符文检测未启用: {engine.rune_error}")
+    elif engine.rune is not None and not engine.rune.available:
+        print(f"[info] 小地图符文模板缺失（降级）: {engine.rune.reason}")
+    elif engine.rune is not None and engine.rune.available:
+        print("[run] 小地图符文模板已加载")
+
+    def _vision_status() -> str:
+        """预览页状态行：实际推理执行器 + CV 降级原因。"""
+        parts: list[str] = []
+        vision = engine.vision
+        if vision is not None and vision.provider_note:
+            parts.append(f"YOLO={vision.provider_note}")
+        if engine.cv_error:
+            parts.append(f"CV={engine.cv_error}")
+        elif engine.cv is not None and engine.cv.degraded_reason:
+            parts.append(f"CV={engine.cv.degraded_reason}")
+        return "  ".join(parts)
+
+    hotkey = None
+    if not args.no_hotkey:
+        from input.hotkey import EmergencyHotkey
+
+        hotkey = EmergencyHotkey(lambda: None)  # 回调在 runtime 建好后替换
+    runtime = BotRuntime(
+        engine,
+        service,
+        profile_path=effective_profile_path,
+        mode=mode,
+        base_physics_path=base_profile_path,
+        config_dir=config_dir,
+        waypoint_path=args.waypoints,
+        combat_profile_path=args.combat_profile,
+        safety_profile_path=args.safety_profile,
+        event_profile_path=args.event_profile,
+        watchdog_profile_path=args.watchdog_profile,
+        enable_combat=not args.no_combat,
+        enable_safety=not args.no_safety,
+        enable_event=not args.no_event,
+        enable_watchdog=not args.no_watchdog,
+        enable_override=not args.no_override,
+        enable_buff=not args.no_buff,
+        hotkey=hotkey,
+        auto_start=args.autostart,
+    )
+    if runtime.brain_error:
+        print(f"[warn] Combat 未启用（只跑图）: {runtime.brain_error}")
+    if runtime.watchdog_error:
+        print(f"[warn] 看门狗未启用: {runtime.watchdog_error}")
+    elif runtime.watchdog is not None:
+        print(f"[run] 异常看门狗已启用: {runtime.watchdog_state()}")
+    if runtime.event_error:
+        print(f"[warn] Event 未启用: {runtime.event_error}")
+    elif runtime.event is not None and runtime.event.enabled:
+        print("[run] Event 地图事件已启用（红点/符文/掉落，按 event_profile 配置）")
+    if runtime.safety_error:
+        print(f"[warn] Safety 未启用: {runtime.safety_error}")
+    elif runtime.safety is not None:
+        safety_state = runtime.safety.state()
+        if safety_state.get("reconnect_error"):
+            print(f"[warn] 断线重连未启用: {safety_state['reconnect_error']}")
+        else:
+            reconnect = safety_state.get("reconnect") or {}
+            if reconnect.get("enabled"):
+                print(
+                    f"[run] 断线重连: {reconnect.get('step_total', 0)} 步"
+                    f" auto={reconnect.get('auto_reconnect')}"
+                )
+    if runtime.override_error:
+        print(f"[warn] OverrideGuard 未启用: {runtime.override_error}")
+    if runtime.buff_error:
+        print(f"[warn] Buff/击退守卫未启用: {runtime.buff_error}")
+    elif runtime._buff is not None and runtime._buff.enabled:  # noqa: SLF001
+        print("[run] Buff 定时续杯已启用（安全窗口内 NAV 优先级执行）")
+        for item in runtime._buff.describe():  # noqa: SLF001
+            if item["enabled"]:
+                print(
+                    f"      - {item['name']}: keys={list(item['keys'])}"
+                    f" 每 {item['interval_sec']:.0f}s，首延迟 {item['first_delay_sec']:.0f}s"
+                )
+    box["runtime"] = runtime
+    if hotkey is not None:
+        # F12 = 收工：先急停全松键，再请求退出（退出路径会再兜一次 key_up_all 并存档）。
+        hotkey._callback = lambda: _request_exit("f12")  # noqa: SLF001
+
+    stop_flag = {"stop": False, "tag": "normal"}
+
+    def _request_exit(tag: str) -> None:
+        if not stop_flag["stop"]:
+            stop_flag["tag"] = tag
+        stop_flag["stop"] = True
+        runtime.emergency_stop(tag)
+
+    def _on_signal(signum, frame) -> None:
+        _request_exit("signal")
+
+    for name in ("SIGINT", "SIGTERM"):
+        if hasattr(signal, name):
+            try:
+                signal.signal(getattr(signal, name), _on_signal)
+            except (ValueError, OSError):
+                pass
+
+    log_dir = Path(args.log_dir)
+    exit_code = 0
+    mcp_server = None
+    app = None
+    try:
+        runtime.start()
+        engine.start()
+        if shm_publisher is not None:
+            shm_state = shm_publisher.state()
+            if not shm_state["active"]:
+                print(
+                    f"[warn] LKVM 共享内存输出启动失败（不影响主链路）: "
+                    f"{shm_publisher.last_error or engine.shm_error or 'unknown'}"
+                )
+            else:
+                print(
+                    f"[run] LKVM 共享内存输出: name={shm_state['name']!r} pid={shm_state['pid']} "
+                    f"slot={shm_state['slot_size']}B @ {shm_state['target_fps']:g}fps"
+                )
+        # MCP 诊断服务：只读快照/日志 + 白名单指令（经 CommandInbox 单通道）。
+        from ui_tools.mcp_server import McpServer, load_mcp_profile
+
+        mcp_profile = load_mcp_profile(args.mcp_profile)
+        if args.mcp_port is not None:
+            mcp_profile["port"] = int(args.mcp_port)
+        if args.no_mcp:
+            mcp_profile["enabled"] = False
+        if mcp_profile["enabled"]:
+            mcp_server = McpServer(
+                runtime_provider=lambda: box.get("runtime"),
+                snapshot_provider=engine.latest_snapshot,
+                frame_provider=engine.latest_frame,
+                command_sink=runtime.command_inbox.post,
+                engine=engine,
+                log_bus=get_bus(),
+                config_dir=Path(__file__).resolve().parent / "config",
+                log_dir=log_dir,
+                host=mcp_profile["host"],
+                port=mcp_profile["port"],
+                token=mcp_profile["token"],
+                allow_commands=mcp_profile["allow_commands"],
+                allow_test_keys=mcp_profile["allow_test_keys"],
+                allow_frame=mcp_profile["allow_frame"],
+            )
+            if mcp_server.start():
+                print(
+                    f"[run] MCP 诊断服务: http://{mcp_server.host}:{mcp_server.port}/mcp "
+                    "（只读快照/日志/画面 + 白名单指令）"
+                )
+            else:
+                print(f"[warn] MCP 未启用: {mcp_server.error}")
+                mcp_server = None
+        if not args.autostart:
+            print(
+                "[run] 已进入待命状态：采集/共享内存/外部接管已启动；"
+                "点控制面板“恢复运行”开始巡逻/打怪（或下次加 --autostart）"
+            )
+        time.sleep(0.15)  # 给热键线程一点时间完成注册，才能报到真实组合
+        if runtime.hotkey_warning:
+            print(f"[warn] {runtime.hotkey_warning}")
+        elif runtime.hotkey is not None and runtime.hotkey.combination:
+            print(f"[run] 急停热键 = {runtime.hotkey.combination}")
+        guard = runtime.override_guard
+        if guard is not None and guard.port:
+            print(f"[run] OverrideGuard 监听 {guard.host}:{guard.port} (NDJSON, OVERRIDE=90 租约)")
+        elif runtime.override_error:
+            print(f"[warn] OverrideGuard 监听失败: {runtime.override_error}")
+        configured = load_waypoints(args.map_id or engine.map_id, args.waypoints)
+        capture_info = engine.capture_status()
+        capture_note = capture_info.get("note") or capture_info.get("backend") or "unknown"
+        print(f"[run] 采集源协商: {capture_note}（实测取帧见 MCP capture_status.pump_fps）")
+        effective_lag = read_json(effective_profile_path, {}).get("obs_lag")
+        print(
+            f"[run] mode={mode} source={args.source} transport={args.transport}"
+            f" obs_lag={effective_lag} dry={args.dry} hud={args.hud} 航点={len(configured)} 个"
+        )
+        if mode == "single":
+            print(
+                f"[run] 单机标定文件: {config_dir / 'mode_profiles' / 'single.json'}"
+                f"（生效 profile: {effective_profile_path.name}）"
+            )
+        if not configured:
+            print("[warn] 当前地图没有配置航点（config/waypoints.json），主循环会直接停手")
+
+        if args.hud:
+            from PySide6 import QtCore, QtWidgets
+
+            from input.manual_control import ManualController
+            from perception.capture_source import load_capture_profile
+            from planner.map_compiler import DEFAULT_COMPILED_ROOT, load_compiler_params
+            from planner.topology_cache import TopologyCache
+            from ui_tools.hud import HudWindow
+
+            try:
+                compiler_params = load_compiler_params(effective_profile_path)
+            except Exception:
+                compiler_params = None
+            cache = TopologyCache(params=compiler_params, compiled_root=DEFAULT_COMPILED_ROOT)
+
+            def compiled_provider(map_id: int):
+                try:
+                    return cache.load(int(map_id))
+                except (OSError, ValueError, KeyError):
+                    return None
+
+            capture = load_capture_profile()
+            if args.source == "card":
+                roi = capture.get("roi") or (0, 0, capture["width"], capture["height"])
+                manual = ManualController(
+                    runtime.arbiter,
+                    frame_size=(int(roi[2]), int(roi[3])),
+                    screen_size=(int(capture["width"]), int(capture["height"])),
+                    frame_origin=(int(roi[0]), int(roi[1])),
+                    geometry_provider=engine.capture_geometry,
+                )
+            else:
+                win = capture.get("window_size") or (1366, 768)
+                single_manual_callback = None
+                if mode == "single":
+                    def single_manual_callback(active: bool) -> bool:  # noqa: ANN001
+                        # 本机游戏只响应前台 SendInput（后台 PostMessage 会被忽略）：
+                        # 接管时保持前台直控，由 HUD 置顶悬浮展示预览并转发鼠标。
+                        service.set_background_input(False)
+                        if active:
+                            return bool(service.ensure_focus())
+                        return True
+                manual = ManualController(
+                    runtime.arbiter,
+                    frame_size=(int(win[0]), int(win[1])),
+                    screen_size=(int(win[0]), int(win[1])),
+                    frame_origin=(0, 0),
+                    geometry_provider=engine.capture_geometry,
+                    input_mode_callback=single_manual_callback,
+                )
+
+            app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
+            window = HudWindow(
+                snapshot_provider=engine.latest_snapshot,
+                topology_provider=engine.topology,
+                compiled_provider=compiled_provider,
+                on_close=lambda: _request_exit("hud_closed"),
+                frame_provider=engine.latest_frame,
+                refresh_hz=15.0,
+                vision_status_provider=_vision_status,
+                command_sink=runtime.command_inbox.post,
+                penalty_provider=runtime.penalties_snapshot,
+                manual=manual,
+                config_dir=config_dir,
+                single_mode=(mode == "single"),
+            )
+            window.show()
+
+            timer = QtCore.QTimer()
+            timer.setInterval(100)
+            started = time.perf_counter()
+
+            def _poll() -> None:
+                elapsed = time.perf_counter() - started
+                if stop_flag["stop"] or (args.seconds > 0 and elapsed >= args.seconds):
+                    if not stop_flag["stop"]:
+                        _request_exit("seconds")
+                    window.close()
+                    app.quit()
+
+            timer.timeout.connect(_poll)
+            timer.start()
+            app.exec()
+        else:
+            started = time.perf_counter()
+            while not stop_flag["stop"]:
+                time.sleep(0.1)
+                if args.seconds > 0 and time.perf_counter() - started >= args.seconds:
+                    _request_exit("seconds")
+    except KeyboardInterrupt:
+        _request_exit("keyboard")
+    except Exception as exc:  # 任何异常都必须收工并存档，绝不留下按住的键
+        print(f"[error] {type(exc).__name__}: {exc}")
+        exit_code = 1
+        _request_exit("exception")
+    finally:
+        # 顺序很关键：先停 MCP 入口，再停主循环并全松键，最后存现场与释放采集/串口。
+        if mcp_server is not None:
+            try:
+                mcp_server.stop()
+            except Exception:
+                pass
+        try:
+            runtime.stop()
+        finally:
+            try:
+                service.key_up_all()
+            finally:
+                try:
+                    service.close()
+                finally:
+                    try:
+                        engine.stop()
+                    finally:
+                        # 兜底：即使 engine.stop 提前抛错，也必须写 pid=0 并释放命名段。
+                        if shm_publisher is not None:
+                            shm_publisher.stop()
+        if shm_publisher is not None and shm_publisher.publishes == 0 and shm_publisher.last_error:
+            print(f"[warn] LKVM 共享内存输出未发布任何帧: {shm_publisher.last_error}")
+        _save_replay(runtime, log_dir, runtime.map_id or args.map_id, stop_flag["tag"])
+        print(f"[exit] tag={stop_flag['tag']} plans={runtime.plans} ticks={runtime.ticks}")
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

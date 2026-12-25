@@ -1,0 +1,264 @@
+{
+  "status_bar": {
+    "enabled": true,
+    "scan_hz": 10.0,
+    "ocr_hz": 1.0,
+    "roi": [
+      0,
+      1,
+      1,
+      0
+    ],
+    "auto_band": [
+      0.62,
+      1.0
+    ],
+    "hp_bar": null,
+    "mp_bar": null,
+    "exp_bar": null,
+    "hp_hsv": [
+      [
+        [
+          0,
+          100,
+          60
+        ],
+        [
+          15,
+          255,
+          255
+        ]
+      ],
+      [
+        [
+          160,
+          100,
+          60
+        ],
+        [
+          180,
+          255,
+          255
+        ]
+      ]
+    ],
+    "mp_hsv": [
+      [
+        90,
+        80,
+        60
+      ],
+      [
+        140,
+        255,
+        255
+      ]
+    ],
+    "exp_hsv": [
+      [
+        35,
+        120,
+        80
+      ],
+      [
+        85,
+        255,
+        255
+      ]
+    ],
+    "min_bar_pixels": 8,
+    "detect_min_pixels": 30,
+    "min_bar_height_px": 3,
+    "max_bar_height_px": 24,
+    "min_bar_width_ratio": 0.05,
+    "pair_max_gap_px": 40,
+    "pair_min_overlap_ratio": 0.6,
+    "pair_max_left_shift_ratio": 0.15,
+    "empty_both_occluded": true,
+    "ocr_enabled": false,
+    "ocr_max_age_sec": 5.0,
+    "ocr_max_deviation_pct": 15.0,
+    "exp_max_jump": 100000000,
+    "auto_min_sub_width_ratio": 0.02,
+    "group_min_fill_ratio": 0.55,
+    "bar_border_px": 2,
+    "_comment": "hp_bar/mp_bar 置空=自动相对布局探测（按当帧画面找同一行 HP/MP/EXP 色条，换客户端皮肤/分辨率不用重新标定）；roi 是状态栏粗定位区域，需覆盖三条色条；若要固定矩形，可填 [nx,ny,nw,nh] 显式标定"
+  },
+  "alerts": {
+    "enabled": false,
+    "scan_hz": 2.0,
+    "threshold": 0.8,
+    "release_scans": 2,
+    "templates": {
+      "lie_detector": "config/templates/lie_detector.png",
+      "lie_detector_done": "config/templates/lie_detector_done.png",
+      "disconnected": "config/templates/disconnected.png",
+      "login_screen": "config/templates/login_screen.png",
+      "notice_popup": "config/templates/notice_popup.png"
+    }
+  },
+  "safety": {
+    "enabled": true,
+    "hp_potion_key": "6",
+    "mp_potion_key": "7",
+    "hp_potion_pct": 55.0,
+    "mp_potion_pct": 10.0,
+    "potion_cooldown_sec": 0.6,
+    "potion_hold_sec": 0.06,
+    "potion_ttl_pad_sec": 0.02,
+    "key_ttl_sec": 0.2,
+    "stop_alerts": [
+      "lie_detector",
+      "lie_detector_done",
+      "disconnected",
+      "login_screen",
+      "notice_popup"
+    ],
+    "status_occluded_grace_sec": 0.8,
+    "dead_hp_pct": 0.5,
+    "dead_confirm_sec": 1.0,
+    "lie_detector_autoclick": {
+      "enabled": false,
+      "alert": "lie_detector_done",
+      "button_offset": [
+        257,
+        129
+      ],
+      "screen_size": [
+        1920,
+        1080
+      ],
+      "frame_origin": [
+        277,
+        167
+      ],
+      "button": "left",
+      "click_count": 1,
+      "click_cooldown_sec": 2.0,
+      "max_clicks": 3
+    },
+    "potion_confirm_sec": 0.1
+  },
+  "reconnect": {
+    "enabled": true,
+    "confirm_frames": 2,
+    "trigger_alerts": [
+      "disconnected",
+      "login_screen"
+    ],
+    "dismiss_alerts": [
+      "notice_popup"
+    ],
+    "dismiss_keys": [
+      "enter"
+    ],
+    "dismiss_hold_sec": 0.06,
+    "dismiss_cooldown_sec": 2.0,
+    "dismiss_max_presses": 5,
+    "auto_reconnect": false,
+    "stop_hold_sec": 0.1,
+    "steps": [
+      {
+        "name": "confirm_popup",
+        "keys": [
+          "enter"
+        ],
+        "hold_sec": 0.06,
+        "wait_sec": 0.8,
+        "timeout_sec": 3.0
+      },
+      {
+        "name": "account_online",
+        "keys": [
+          "enter"
+        ],
+        "hold_sec": 0.06,
+        "wait_sec": 1.2,
+        "timeout_sec": 4.0
+      },
+      {
+        "name": "login",
+        "keys": [
+          "enter"
+        ],
+        "hold_sec": 0.06,
+        "wait_sec": 1.5,
+        "timeout_sec": 5.0
+      },
+      {
+        "name": "select_world",
+        "keys": [
+          "enter"
+        ],
+        "hold_sec": 0.06,
+        "wait_sec": 0.8,
+        "timeout_sec": 5.0
+      },
+      {
+        "name": "select_channel",
+        "keys": [
+          "enter"
+        ],
+        "hold_sec": 0.06,
+        "wait_sec": 0.8,
+        "timeout_sec": 5.0
+      },
+      {
+        "name": "select_character",
+        "keys": [
+          "enter"
+        ],
+        "hold_sec": 0.06,
+        "wait_sec": 1.0,
+        "timeout_sec": 5.0
+      },
+      {
+        "name": "start_game",
+        "keys": [
+          "enter"
+        ],
+        "hold_sec": 0.06,
+        "wait_sec": 2.0,
+        "timeout_sec": 8.0
+      },
+      {
+        "name": "wait_map_ready",
+        "keys": [],
+        "hold_sec": 0.0,
+        "wait_sec": 3.0,
+        "timeout_sec": 10.0
+      }
+    ],
+    "clear_confirm_frames": 3,
+    "finish_hold_sec": 1.0,
+    "finish_timeout_sec": 15.0,
+    "resume_after_fail": true,
+    "map_ready_required": false,
+    "key_ttl_sec": 0.2,
+    "ttl_pad_sec": 0.02
+  },
+  "override": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 47653,
+    "default_ttl_ms": 2000,
+    "min_ttl_ms": 500,
+    "max_ttl_ms": 30000,
+    "watchdog_ms": 30,
+    "move_interval_ms": 16,
+    "max_move_px": 4096,
+    "max_line_bytes": 8192,
+    "frame_size": [
+      1366,
+      768
+    ],
+    "screen_size": [
+      1920,
+      1080
+    ],
+    "frame_origin": [
+      277,
+      167
+    ]
+  }
+}

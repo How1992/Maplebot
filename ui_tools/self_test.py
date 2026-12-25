@@ -1,0 +1,930 @@
+"""T2.6 最小 HUD 自检：快照频率 / 地图绑定 / 只读刷新 / 离屏绘制。
+
+在项目根目录运行：
+    P:\\trae\\Maplebot\\.venv\\Scripts\\python.exe -m ui_tools.self_test
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from PySide6 import QtWidgets
+
+import numpy as np
+
+from contracts import MinimapView, UIStateSnapshot, VisionView, WorldState
+from engine import PerceptionEngine, SnapshotPublisher
+from perception.capture_source import CaptureSource
+from ui_tools.hud import HudWindow
+from world.platform import PlatformMap
+
+_ROOT = Path(__file__).resolve().parent.parent
+_MAP_ID = 104040000
+_DECOR_MAP_ID = 100000000  # 该图含被剔除的装饰物，用于验证灰显
+
+
+class _FakeSource(CaptureSource):
+    def __init__(self) -> None:
+        self._closed = False
+
+    def get_frame(self):
+        return None
+
+    def close(self) -> None:
+        self._closed = True
+
+
+def snapshot_rate() -> str:
+    publisher = SnapshotPublisher(12.0)
+    built = 0
+
+    def build() -> UIStateSnapshot:
+        nonlocal built
+        built += 1
+        return UIStateSnapshot(
+            ts=0.0,
+            control_owner="Idle",
+            pressed_keys=(),
+            world=WorldState(0.0, 0.0, 0.0, 0.0, 0.0, None, None),
+            route=None,
+            nav_state="IDLE",
+            perf={},
+            alerts=(),
+            map_id=None,
+        )
+
+    for index in range(100):
+        publisher.maybe_publish(index * 0.01, build)
+    if publisher.count != 12:
+        raise AssertionError(f"1s 内应发布 12 次，实际 {publisher.count}")
+    if built != 12:
+        raise AssertionError(f"快照构建次数应为 12，实际 {built}")
+    try:
+        SnapshotPublisher(20.0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("超出 10~15Hz 的快照频率应被拒绝")
+    return f"1s 内发布 {publisher.count} 次（12Hz 门控生效）"
+
+
+def engine_map_binding() -> str:
+    engine = PerceptionEngine(source=_FakeSource(), initial_map_id=_MAP_ID)
+    try:
+        if engine.map_id != _MAP_ID:
+            raise AssertionError("初始地图未绑定")
+        if engine.measurement_step_source != "map":
+            raise AssertionError(f"刻度来源应为 map，实际 {engine.measurement_step_source}")
+        if not 15.9 <= engine.measurement_step_px <= 16.2:
+            raise AssertionError(f"刻度未按地图比例尺覆盖: {engine.measurement_step_px}")
+        topology = engine.topology(_MAP_ID)
+        if topology is None or not topology.platforms or not topology.ropes:
+            raise AssertionError("平台/绳梯拓扑未加载")
+        if engine.topology(100000000) is not None:
+            raise AssertionError("map_id 不匹配时不应返回拓扑")
+
+        engine.bind_map(100000000)
+        if engine.topology(100000000) is None:
+            raise AssertionError("切换地图后未重新绑定拓扑")
+        if not 15.0 <= engine.measurement_step_px <= 16.2:
+            raise AssertionError(f"切换地图后刻度未更新: {engine.measurement_step_px}")
+
+        engine.bind_map(None)
+        if engine.topology(None) is not None:
+            raise AssertionError("解绑后拓扑应为 None")
+    finally:
+        engine.stop()
+    return (
+        f"map_id={_MAP_ID} step≈{16.07:.2f} source=map，切换 100000000 后重新绑定，解绑清空"
+    )
+
+
+def _snapshot(platform, ready: bool = True) -> UIStateSnapshot:
+    x = (platform.x_min + platform.x_max) / 2.0
+    y = platform.surface_y_at(x)
+    world = WorldState(
+        wx=x,
+        wy=y,
+        vx=125.0,
+        vy=-40.0,
+        eff_x=x + 4.0,
+        plat_id=platform.plat_id,
+        rope_id=None,
+    )
+    return UIStateSnapshot(
+        ts=1.0,
+        control_owner="Idle",
+        pressed_keys=("right",),
+        world=world,
+        route=None,
+        nav_state="IDLE",
+        perf={"minimap_ms": 0.8, "yolo_ms": 0.0, "cv_ms": 0.0, "obs_lag": 0.02},
+        alerts=(),
+        map_id=_MAP_ID,
+        ready=ready,
+        measurement_step_px=16.07,
+    )
+
+
+def hud_offscreen_paint() -> str:
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    topology = PlatformMap.load(_MAP_ID, _ROOT / "data" / "maps")
+    snapshot = _snapshot(topology.platforms[0])
+    state = {"snapshot": snapshot}
+    calls = {"topology": 0}
+
+    def topology_provider(map_id):
+        calls["topology"] += 1
+        return topology if map_id == _MAP_ID else None
+
+    window = HudWindow(lambda: state["snapshot"], topology_provider, refresh_hz=12.0)
+    try:
+        if not 66 <= window.refresh_interval_ms <= 101:
+            raise AssertionError(f"HUD 刷新间隔越界: {window.refresh_interval_ms}ms")
+        window.show()
+        app.processEvents()
+        window.refresh_once()
+        window.refresh_once()
+        app.processEvents()
+        if calls["topology"] != 1:
+            raise AssertionError(f"同一地图不应重复取拓扑: {calls['topology']}")
+        if window.canvas.missing_platform:
+            raise AssertionError("已锁定平台时不应显示红色告警")
+        image = window.grab()
+        if image.isNull() or image.width() < 600 or image.height() < 300:
+            raise AssertionError("HUD 离屏渲染失败")
+        qimage = image.toImage()
+        colors = set()
+        for px in range(0, qimage.width(), 6):
+            for py in range(0, qimage.height(), 6):
+                colors.add(qimage.pixelColor(px, py).name())
+        if len(colors) < 4:
+            raise AssertionError(f"HUD 画面颜色过于单一，疑似未绘制: {colors}")
+        if "#ffd23f" not in colors:
+            raise AssertionError("未找到角色点颜色 #ffd23f，角色未绘制")
+
+        lost = replace(snapshot, world=replace(snapshot.world, plat_id=None, rope_id=None))
+        state["snapshot"] = lost
+        window.refresh_once()
+        app.processEvents()
+        if not window.canvas.missing_platform:
+            raise AssertionError("plat_id/rope_id 均为 None 时未触发红色告警")
+        if window.grab().isNull():
+            raise AssertionError("告警态离屏渲染失败")
+    finally:
+        window.close()
+        app.processEvents()
+    return (
+        f"refresh={window.refresh_interval_ms}ms, 颜色数≥{len(colors)}, "
+        "锁定高亮正常，None 红色告警正常"
+    )
+
+
+def compiled_overlay() -> str:
+    """T3.1 叠加层：主平台 / 装饰物灰显 / 六类边 + 离线查看。"""
+    from planner.map_compiler import compile_map_file, load_compiler_params
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    map_id = _DECOR_MAP_ID
+    compiled = compile_map_file(map_id, load_compiler_params())
+    decor = compiled.decor_platforms()
+    if not decor:
+        raise AssertionError(f"{map_id} 应至少含 1 个被剔除的装饰物")
+    topology = PlatformMap.load(map_id, _ROOT / "data" / "maps")
+    snapshot = replace(_snapshot(topology.platforms[0]), map_id=map_id)
+    state = {"snapshot": snapshot}
+
+    window = HudWindow(
+        lambda: state["snapshot"],
+        lambda mid: topology if mid == map_id else None,
+        refresh_hz=12.0,
+        compiled_provider=lambda mid: compiled if mid == map_id else None,
+    )
+    try:
+        window.show()
+        app.processEvents()
+        window.refresh_once()
+        app.processEvents()
+        stats = compiled.stats()
+        if f"主平台={stats['main']}" not in window.bottom_label.text():
+            raise AssertionError(f"底栏未显示编译统计: {window.bottom_label.text()}")
+        image = window.grab()
+        if image.isNull():
+            raise AssertionError("编译叠加层离屏渲染失败")
+        qimage = image.toImage()
+        colors = set()
+        # 装饰物线宽 1.6px 且抗锯齿，细线核心色像素很少；逐像素采样才能稳定命中。
+        for px in range(qimage.width()):
+            for py in range(qimage.height()):
+                colors.add(qimage.pixelColor(px, py).name())
+        if "#5a6572" not in colors:
+            raise AssertionError("未找到装饰物灰色 #5a6572，装饰物未灰显")
+        if "#ff9f43" not in colors:
+            raise AssertionError("未找到 JUMP 边颜色 #ff9f43")
+        if "#4da3ff" not in colors:
+            raise AssertionError("未找到 DROP 边颜色 #4da3ff")
+
+        # 离线模式：无快照也要能画出编译产物。
+        offline = HudWindow(
+            lambda: None,
+            lambda mid: None,
+            refresh_hz=12.0,
+            compiled_provider=lambda mid: compiled if mid == map_id else None,
+            offline_map_id=map_id,
+        )
+        try:
+            offline.show()
+            app.processEvents()
+            offline.refresh_once()
+            app.processEvents()
+            if "离线查看" not in offline.top_label.text():
+                raise AssertionError(f"离线模式顶栏异常: {offline.top_label.text()}")
+            if offline.grab().isNull():
+                raise AssertionError("离线模式离屏渲染失败")
+            missing = HudWindow(
+                lambda: None,
+                lambda mid: None,
+                compiled_provider=lambda mid: None,
+                offline_map_id=map_id,
+            )
+            try:
+                missing.refresh_once()
+                if "未找到" not in missing.top_label.text():
+                    raise AssertionError("编译产物缺失时应提示未找到")
+            finally:
+                missing.close()
+        finally:
+            offline.close()
+            app.processEvents()
+    finally:
+        window.close()
+        app.processEvents()
+    return (
+        f"map_id={map_id}: main={stats['main']} decor={stats['decor']} edges={stats['edges']}"
+        "，装饰物灰显 / JUMP / DROP 着色与离线查看均正常"
+    )
+
+
+def measure_analysis() -> str:
+    """obs_lag / vx_max 测量脚本的离线分析逻辑（不碰硬件）。"""
+    import json
+    import tempfile
+
+    from ui_tools.measure_physics import analyse, write_profile
+
+    speed, lag, x0, t_press, hold = 125.0, 0.15, 500.0, 10.0, 1.0
+    samples: list[tuple[float, float]] = []
+    t = t_press - 0.4
+    while t <= t_press + hold + 0.4:
+        if t < t_press + lag:
+            x = x0
+        elif t <= t_press + hold:
+            x = x0 + speed * (t - t_press - lag)
+        else:
+            x = x0 + speed * (hold - lag)
+        samples.append((t, x))
+        t += 1.0 / 60.0
+    result = analyse(samples, t_press, t_press + hold, 0.4, 0.25, 16.0)
+    if abs(result["vx"] - speed) > 1.0:
+        raise AssertionError(f"vx 拟合偏差过大: {result['vx']}")
+    if abs(result["lag"] - lag) > 0.01:
+        raise AssertionError(f"obs_lag 拟合偏差过大: {result['lag']}")
+
+    # 向左走：拟合斜率为负，必须靠 direction 还原成正的速度大小。
+    left = [(t, 2 * x0 - x) for t, x in samples]
+    left_result = analyse(left, t_press, t_press + hold, 0.4, 0.25, 16.0, direction=-1)
+    if abs(left_result["vx"] - speed) > 1.0:
+        raise AssertionError(f"左行 vx 符号未还原: {left_result['vx']}")
+    if abs(left_result["lag"] - lag) > 0.01:
+        raise AssertionError(f"左行 obs_lag 偏差过大: {left_result['lag']}")
+
+    # 撞墙/到平台边提前停住：结尾平台段不能把斜率拉低（实测曾把 126 压到 111px/s）。
+    stopped = list(samples)
+    stop_index = int(len(stopped) * 0.55)
+    frozen_x = stopped[stop_index][1]
+    for index in range(stop_index, len(stopped)):
+        stopped[index] = (stopped[index][0], frozen_x)
+    stopped_result = analyse(stopped, t_press, t_press + hold, 0.4, 0.25, 16.0)
+    if abs(stopped_result["vx"] - speed) > 8.0:
+        raise AssertionError(f"末尾停住时 vx 被拉低: {stopped_result['vx']:.2f}")
+
+    noisy = [(ts, x + (40.0 if index % 2 else -40.0)) for index, (ts, x) in enumerate(samples)]
+    try:
+        analyse(noisy, t_press, t_press + hold, 0.4, 0.25, 16.0)
+    except ValueError as exc:
+        if "baseline" not in str(exc):
+            raise AssertionError(f"baseline 不稳定应报 baseline 错: {exc}") from exc
+    else:
+        raise AssertionError("baseline 抖动超过 2×刻度时必须拒绝该 trial")
+
+    # 键位没生效（角色不动）时不能算出「有效」结果——否则会写回 walk_speed=0.1。
+    frozen = [(t, x0) for t, _ in samples]
+    try:
+        analyse(frozen, t_press, t_press + hold, 0.4, 0.25, 16.0)
+    except ValueError as exc:
+        if "几乎没有移动" not in str(exc):
+            raise AssertionError(f"角色不动应报「几乎没有移动」: {exc}") from exc
+    else:
+        raise AssertionError("角色没移动时必须拒绝该 trial，禁止写回")
+
+    # 小地图跳格造成的荒谬延迟同样要拒绝。
+    jumped = [(t, x - 800.0 if t > t_press else x) for t, x in samples]
+    try:
+        analyse(jumped, t_press, t_press + hold, 0.4, 0.25, 16.0)
+    except ValueError as exc:
+        if "几乎没有移动" not in str(exc) and "合理区间" not in str(exc):
+            raise AssertionError(f"跳格应被拦下: {exc}") from exc
+    else:
+        raise AssertionError("obs_lag 超界时必须拒绝该 trial")
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "physics.json"
+        path.write_text(json.dumps({"walk_speed": 125, "obs_lag": 0.0, "speed_pct": 100}), encoding="utf-8")
+        write_profile(path, 124.36, 0.1424)
+        data = json.loads(path.read_text(encoding="utf-8"))
+    if data != {"walk_speed": 124.4, "obs_lag": 0.142, "speed_pct": 100}:
+        raise AssertionError(f"写回应只改 walk_speed / obs_lag: {data}")
+    return f"合成序列 vx={result['vx']:.2f}px/s obs_lag={result['lag'] * 1000.0:.1f}ms 还原正确，写回只改两个键"
+
+
+def replay_window() -> str:
+    """回放器：帧 → 快照还原、进度条步进、离屏渲染。"""
+    from ui_tools.replay import ReplayWindow, frame_to_snapshot
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    base = {
+        "map_id": _MAP_ID,
+        "plat_id": 0,
+        "rope_id": None,
+        "keys": ["right"],
+        "nav_state": "EXEC",
+        "step_index": 0,
+        "step_total": 2,
+        "step_action": "JUMP",
+        "reason": "jump",
+        "minimap_ms": 1.2,
+        "obs_lag": 0.165,
+    }
+    frames = [
+        {**base, "ts": 10.0 + index * 0.05, "wx": 100.0 + index * 2.0, "wy": 215.0,
+         "vx": 120.0, "vy": 0.0, "eff_x": 105.0 + index * 2.0}
+        for index in range(20)
+    ]
+    topology = PlatformMap.load(_MAP_ID, _ROOT / "data" / "maps")
+    window = ReplayWindow(frames, lambda map_id: topology if map_id == _MAP_ID else None)
+    try:
+        window.show()
+        app.processEvents()
+        snapshot = frame_to_snapshot(frames[0])
+        if snapshot.world.wx != 100.0 or snapshot.pressed_keys != ("right",):
+            raise AssertionError("帧还原快照失败")
+        if snapshot.nav_state != "EXEC" or snapshot.map_id != _MAP_ID:
+            raise AssertionError("快照缺少导航状态或地图")
+        window.step(5)
+        app.processEvents()
+        if window.index != 5 or abs(snapshot.world.wx - 100.0) > 1e-9:
+            raise AssertionError("进度条步进失败")
+        if "执行" not in window.info.text() or "按键=right" not in window.info.text():
+            raise AssertionError(f"顶部信息未刷新: {window.info.text()}")
+        window.step(-100)
+        if window.index != 0:
+            raise AssertionError("越界步进未夹紧")
+        if window.grab().isNull():
+            raise AssertionError("回放窗口离屏渲染失败")
+    finally:
+        window.close()
+        app.processEvents()
+    return f"{len(frames)} 帧可步进、信息刷新正常、越界夹紧、离屏渲染成功"
+
+
+def _count_rgb(
+    image,
+    hex_color: str,
+    tolerance: int = 24,
+    region: tuple[int, int, int, int] | None = None,
+) -> int:
+    """数离屏截图里接近指定颜色的像素数（断言某类叠加真的画出来了）。
+
+    ``region`` 限定 (left, top, right, bottom)，用于断言「某块区域里不该有这种颜色」。
+    """
+    from PySide6 import QtGui
+
+    target = QtGui.QColor(hex_color)
+    if image.format() not in (
+        QtGui.QImage.Format_RGB32,
+        QtGui.QImage.Format_ARGB32,
+        QtGui.QImage.Format_ARGB32_Premultiplied,
+    ):
+        image = image.convertToFormat(QtGui.QImage.Format_RGB32)
+    rows = np.frombuffer(image.constBits(), dtype=np.uint8).reshape(
+        image.height(), image.bytesPerLine()
+    )
+    pixels = rows[:, : image.width() * 4].reshape(image.height(), image.width(), 4).astype(np.int16)
+    if region is not None:
+        left, top, right, bottom = region
+        pixels = pixels[max(0, top) : max(0, bottom), max(0, left) : max(0, right)]
+    # RGB32 小端字节序：B G R A
+    return int(
+        np.count_nonzero(
+            (np.abs(pixels[..., 2] - target.red()) <= tolerance)
+            & (np.abs(pixels[..., 1] - target.green()) <= tolerance)
+            & (np.abs(pixels[..., 0] - target.blue()) <= tolerance)
+        )
+    )
+
+
+def vision_tab() -> str:
+    """T4.6 视觉融合预览页：底图 + 三态怪框 + 玩家框/脚底 + CV 十字 + 掌权/战斗/视觉状态。"""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    topology = PlatformMap.load(_MAP_ID, _ROOT / "data" / "maps")
+    base = _snapshot(topology.platforms[0])
+    batch_ts = base.ts - 0.03
+
+    def _fused(
+        track_id: int,
+        bbox: tuple[float, float, float, float],
+        *,
+        attackable: bool,
+        extrapolated: bool,
+        misses: int,
+        reason: str,
+    ) -> dict:
+        x1, y1, x2, y2 = bbox
+        return {
+            "track_id": track_id,
+            "cls": 0,
+            "name": "蜗牛",
+            "score": 0.91,
+            "bbox": bbox,
+            "cx": (x1 + x2) / 2.0,
+            "cy": (y1 + y2) / 2.0,
+            "dx": 40.0,
+            "dy": 10.0,
+            "side": "front",
+            "height": "level",
+            "distance": 41.2,
+            "obs_ts": batch_ts,
+            "frame_id": 1,
+            "obs_age": 0.03,
+            "misses": misses,
+            "is_fresh": attackable,
+            "extrapolated": extrapolated,
+            "bridged": False,
+            "attackable": attackable,
+            "gate_reason": reason,
+            "player_source": "yolo",
+            "facing": "right",
+        }
+
+    fused = (
+        _fused(7, (100.0, 200.0, 140.0, 260.0), attackable=True, extrapolated=False, misses=0, reason=""),
+        _fused(8, (240.0, 200.0, 280.0, 260.0), attackable=False, extrapolated=True, misses=2, reason="extrapolated"),
+        _fused(9, (380.0, 200.0, 420.0, 260.0), attackable=False, extrapolated=False, misses=21, reason="misses_exceeded"),
+    )
+    snapshot = replace(
+        base,
+        world=replace(base.world, monsters=list(fused)),
+        control_owner="Combat",
+        combat={
+            "owner": "Combat",
+            "reason": "cast:aoe_burst",
+            "skill": "aoe_burst",
+            "cast_locked": True,
+            "cooldowns": {"aoe_burst": 3.4},
+            "handovers": 2,
+            "reach": {
+                "skill": "normal_attack",
+                "key": "ctrl",
+                "reach_x": 130.0,
+                "behind_x": 130.0,
+                "up": 60.0,
+                "down": 60.0,
+            },
+        },
+        vision=VisionView(
+            frame_id=2,
+            batch_ts=batch_ts,
+            batch_frame_id=1,
+            camera_dx=4.0,
+            camera_dy=-2.0,
+            flow_inlier_ratio=0.9,
+            bridged=True,
+            usable_for_attack=True,
+        ),
+        detections=(),
+        yolo_player={
+            "cls": 8,
+            "facing": "right",
+            "score": 0.88,
+            "bbox": (600.0, 300.0, 640.0, 380.0),
+            "cx": 620.0,
+            "cy": 340.0,
+            "feet": (620.0, 380.0),
+            "obs_ts": batch_ts,
+            "frame_id": 1,
+            "bridged": True,
+            "state": "live",
+        },
+        cv_player={
+            "feet": (622.0, 381.0),
+            "bbox": (600, 300, 40, 80),
+            "feature_bbox": (606, 312, 24, 20),
+            "nametag_bbox": (598.0, 382.0, 52.0, 21.0),
+            "facing": "right",
+            "source": "nametag_text",
+            "fresh": True,
+            "matched": True,
+            "obs_ts": batch_ts,
+            "frame_id": 1,
+            "yolo_facing": "right",
+            "facing_agree": True,
+        },
+        frame_size=(1366, 768),
+        minimap_view=MinimapView(
+            inner_box=(40, 40, 200, 130),
+            scroll_offset_x=0.0,
+            scroll_offset_y=0.0,
+            matched_x=True,
+            matched_y=True,
+            match_score=0.92,
+            match_reason="matched",
+            dot=(90.0, 70.0),
+        ),
+    )
+    frame = np.full((768, 1366, 3), (40, 60, 80), np.uint8)
+    window = HudWindow(
+        lambda: snapshot,
+        lambda map_id: topology,
+        refresh_hz=12.0,
+        frame_provider=lambda max_width=960: frame,
+        vision_status_provider=lambda: "CV 模板缺失（降级）",
+    )
+    try:
+        window.show()
+        window.tabs.setCurrentIndex(1)
+        app.processEvents()
+        window.refresh_once()
+        app.processEvents()
+        image = window.grab()
+        if image.isNull():
+            raise AssertionError("视觉页离屏渲染失败")
+        text = window.vision_label.text()
+        if "融合目标=3" not in text or "可攻击 1" not in text:
+            raise AssertionError(f"视觉页底栏未刷新: {text}")
+        if "掌权=打怪" not in text:
+            raise AssertionError(f"底栏未显示掌权层: {text}")
+        qimage = image.toImage()
+        colors = set()
+        for px in range(0, qimage.width(), 3):
+            for py in range(0, qimage.height(), 3):
+                colors.add(qimage.pixelColor(px, py).name())
+        # 三态怪框 + 玩家框 + CV 脚底 + 掌权层配色都必须真实绘制出来。
+        for expected in ("#3fbf7f", "#8a97a6", "#c05a5a", "#ffd23f", "#4dd0e1"):
+            if expected not in colors:
+                raise AssertionError(f"视觉页缺少 {expected}（三态怪框/玩家框/CV 脚底未绘制）")
+        # 标定框必须按源码语义分色显示：名牌=橙、特征=品红、脚底十字=红。
+        for expected in ("#ff9f43", "#ff70ff", "#ff4d4f"):
+            if expected not in colors:
+                raise AssertionError(f"视觉页缺少 {expected}（名牌框/特征框/脚底十字未绘制）")
+        # 源码 preview 的第一层叠加：小地图内画布框（绿）+ 人物黄点圈。
+        for expected in ("#3cf028", "#ffff00"):
+            if expected not in colors:
+                raise AssertionError(f"视觉页缺少 {expected}（小地图框/黄点未绘制）")
+        # T4.6 技能判定框：攻击范围必须真的画出来（锚点=CV 脚底、朝向决定前后）。
+        if "#6ea8ff" not in colors:
+            raise AssertionError("视觉页缺少 #6ea8ff（攻击范围框未绘制）")
+
+        # 蓝图 T4.2「YOLO 漏检时 CV 顶上」：CV 标定框始终可见（虚线）。
+        # 预览叠加层保持：YOLO 短暂漏检（异步推理间隙/单帧漏检）时沿用最近有效框，
+        # 不立刻闪烁消失；超过保持窗口仍无新检测才隐藏。
+        cyan_before = _count_rgb(image.toImage(), "#4dd0e1")
+        if cyan_before < 80:
+            raise AssertionError(f"CV 标定框必须始终绘制（青色只有 {cyan_before}px）")
+        window._snapshot_provider = lambda: replace(snapshot, yolo_player=None)  # noqa: SLF001
+        window.refresh_once()
+        app.processEvents()
+        fallback = window.grab().toImage()
+        if _count_rgb(fallback, "#4dd0e1") < 80:
+            raise AssertionError("YOLO 漏检时 CV 兜底框必须仍在")
+        yellow = _count_rgb(fallback, "#ffd23f")
+        if yellow <= 200:
+            raise AssertionError(f"YOLO 短暂漏检时应沿用最近有效框，避免闪烁（仅 {yellow}px）")
+        # 超过保持窗口仍无新检测：YOLO 框隐藏，CV 兜底仍绘制。
+        window.vision_canvas._held_yolo_at -= 10.0  # noqa: SLF001
+        window.refresh_once()
+        app.processEvents()
+        expired = window.grab().toImage()
+        if _count_rgb(expired, "#ffd23f") > 200:
+            raise AssertionError("超过保持窗口后不应残留黄色玩家框")
+        if _count_rgb(expired, "#4dd0e1") < 80:
+            raise AssertionError("YOLO 框过期后 CV 兜底框必须仍在")
+        # 回归：CV 的 bbox 是 vendor 口径 (x, y, w, h)，不是 YOLO 的角点。
+        # 若当角点画，(600,300,40,80) 会被画成 (40,80)-(600,300) 横跨半屏的一大块，
+        # 左上角区域就会出现青色；正确画法下那里什么都没有。
+        corner = _count_rgb(
+            fallback,
+            "#4dd0e1",
+            region=(0, 0, fallback.width() // 4, fallback.height() // 4),
+        )
+        if corner > 20:
+            raise AssertionError(f"CV 兜底框位置错误：左上角出现了 {corner}px 青色（bbox 被当成角点画了）")
+    finally:
+        window.close()
+        app.processEvents()
+    return "三态怪框 + 玩家框/脚底 + CV 十字/兜底框 + 掌权与战斗状态均已绘制"
+
+
+def link_status_display() -> str:
+    """T7.1 连接状态行：共享内存出帧 + 外部接管端口（HUD 顶栏 + 控制面板）。"""
+    from ui_tools.labels import link_status_parts
+
+    expected = (
+        (
+            {"enabled": True, "active": True, "seq": 12, "last_error": ""},
+            {"enabled": True, "listening": True, "port": 47653},
+            ["ok", "warn"],
+        ),
+        (
+            {"enabled": True, "active": True, "seq": 3, "last_error": ""},
+            {
+                "enabled": True,
+                "listening": True,
+                "port": 47653,
+                "owner_connected": True,
+                "lease_ms": 1800,
+            },
+            ["ok", "ok"],
+        ),
+        (
+            {"enabled": True, "active": False, "last_error": "FileExistsError: occupied"},
+            {"enabled": False, "active": False},
+            ["error", "off"],
+        ),
+        (None, None, ["off", "off"]),
+    )
+    for shm_info, override_info, levels in expected:
+        parts = link_status_parts(shm_info, override_info)
+        if [level for _, level in parts] != levels:
+            raise AssertionError(f"连接级别不符: {parts} != {levels}")
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    topology = PlatformMap.load(_MAP_ID, _ROOT / "data" / "maps")
+    snapshot = replace(
+        _snapshot(topology.platforms[0]),
+        shm={
+            "enabled": True,
+            "active": True,
+            "seq": 42,
+            "name": "LocalKVM_Frame_v1",
+            "target_fps": 30.0,
+        },
+        override={
+            "enabled": True,
+            "listening": True,
+            "port": 47653,
+            "owner_connected": True,
+            "lease_ms": 1800,
+        },
+    )
+    state = {"snapshot": snapshot}
+    window = HudWindow(
+        lambda: state["snapshot"],
+        lambda mid: topology if mid == _MAP_ID else None,
+    )
+    try:
+        window.show()
+        app.processEvents()
+        window.refresh_once()
+        app.processEvents()
+        hud_text = window.link_label.text()
+        for needle in ("共享内存 出帧中 seq=42", "外部接管 已连接 租约1.8s"):
+            if needle not in hud_text:
+                raise AssertionError(f"HUD 连接行缺少 {needle}: {hud_text}")
+        panel_text = window.panel._link_label.text()  # noqa: SLF001 - 只读断言
+        for needle in ("共享内存 出帧中", "外部接管 已连接"):
+            if needle not in panel_text:
+                raise AssertionError(f"控制面板连接行缺少 {needle}: {panel_text}")
+        tip = window.panel._link_label.toolTip()  # noqa: SLF001
+        if "LocalKVM_Frame_v1" not in tip or "47653" not in tip:
+            raise AssertionError(f"连接提示缺少段名/端口: {tip}")
+
+        state["snapshot"] = replace(
+            snapshot,
+            shm={"enabled": False, "active": False},
+            override={"enabled": False, "active": False},
+        )
+        window.refresh_once()
+        app.processEvents()
+        if "已关闭" not in window.link_label.text():
+            raise AssertionError("HUD 关闭态未显示「已关闭」")
+        if "已关闭" not in window.panel._link_label.text():  # noqa: SLF001
+            raise AssertionError("控制面板关闭态未显示「已关闭」")
+        if window.grab().isNull():
+            raise AssertionError("连接状态行离屏渲染失败")
+    finally:
+        window.close()
+        app.processEvents()
+    return "连接行四态（出帧+已连接 / 监听中 / 失败 / 关闭）与 tooltip 在 HUD 与控制面板均正确"
+
+
+def action_coverage() -> str:
+    """每种构图动作都必须有 HUD 颜色与中文标签，防止新动作在预览图上「隐形」。"""
+    from planner import map_compiler as mc
+    from ui_tools.hud import _EDGE_COLORS
+    from ui_tools.labels import ACTION_TEXT
+
+    actions = {
+        mc.ACTION_WALK,
+        mc.ACTION_JUMP,
+        mc.ACTION_DROP,
+        mc.ACTION_DOWN_JUMP,
+        mc.ACTION_CLIMB,
+        mc.ACTION_CLIMB_DOWN,
+        mc.ACTION_ROPE_GRAB,
+        mc.ACTION_ROPE_CHAIN,
+    }
+    if set(_EDGE_COLORS) != actions:
+        raise AssertionError(f"HUD 颜色表与动作集合不一致: {set(_EDGE_COLORS) ^ actions}")
+    if set(ACTION_TEXT) != actions:
+        raise AssertionError(f"中文标签表与动作集合不一致: {set(ACTION_TEXT) ^ actions}")
+    compiled = mc.compile_map_file(104040000, mc.load_compiler_params())
+    used = {edge.action for edge in compiled.edges}
+    missing = used - set(_EDGE_COLORS)
+    if missing:
+        raise AssertionError(f"实机图使用了没有颜色的动作: {missing}")
+    return f"7 类动作颜色/标签齐全；104040000 实际使用 {sorted(used)}"
+
+
+def snapshot_stall_display() -> str:
+    """T7.2：感知快照停滞红色提示 + 启动待命按钮/文案。"""
+    import time as _time
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    topology = PlatformMap.load(_MAP_ID, _ROOT / "data" / "maps")
+    snapshot = replace(_snapshot(topology.platforms[0]), ts=_time.perf_counter())
+    state = {"snapshot": snapshot}
+    window = HudWindow(
+        lambda: state["snapshot"],
+        lambda mid: topology if mid == _MAP_ID else None,
+    )
+    try:
+        window.show()
+        app.processEvents()
+        window.refresh_once()
+        app.processEvents()
+        if window.stale_label.isVisible():
+            raise AssertionError("新快照不应显示停滞告警")
+        # 模拟“快照对象不再更新”：把最近一次到达时间往前拨 5 秒。
+        window._last_snapshot_at = _time.perf_counter() - 5.0  # noqa: SLF001
+        window.refresh_once()
+        app.processEvents()
+        hud_text = window.stale_label.text()
+        if not window.stale_label.isVisible() or "感知快照停滞" not in hud_text:
+            raise AssertionError(f"HUD 未显示快照停滞告警: {hud_text}")
+        panel_text = window.panel._stale_label.text()  # noqa: SLF001
+        if not window.panel._stale_label.isVisible() or "感知快照停滞" not in panel_text:  # noqa: SLF001
+            raise AssertionError(f"控制面板未显示快照停滞告警: {panel_text}")
+        # 新快照到达后告警应自动消失。
+        state["snapshot"] = replace(snapshot, ts=_time.perf_counter())
+        window.refresh_once()
+        app.processEvents()
+        if window.stale_label.isVisible() or window.panel._stale_label.isVisible():  # noqa: SLF001
+            raise AssertionError("新快照到达后停滞告警未消失")
+
+        # 启动待命：掌权=Idle，但恢复按钮可用、暂停按钮禁用、文案明确。
+        standby = replace(
+            snapshot,
+            control_owner="Idle",
+            runtime={"paused": True, "pause_reason": "startup", "last_error": ""},
+        )
+        window.panel.refresh(standby)
+        if "待命" not in window.panel._owner_label.text():  # noqa: SLF001
+            raise AssertionError(f"待命文案错误: {window.panel._owner_label.text()}")  # noqa: SLF001
+        if not window.panel._resume_button.isEnabled():  # noqa: SLF001
+            raise AssertionError("待命时恢复按钮必须可用")
+        if window.panel._pause_button.isEnabled():  # noqa: SLF001
+            raise AssertionError("待命时暂停按钮应禁用")
+        if "待命" not in window.panel._pause_reason_label.text():  # noqa: SLF001
+            raise AssertionError(f"待命原因错误: {window.panel._pause_reason_label.text()}")  # noqa: SLF001
+
+        # 运行中切待命（允许外部接管）：按钮状态与文案同步切换。
+        runtime_standby = replace(
+            snapshot,
+            control_owner="Idle",
+            runtime={"paused": True, "pause_reason": "standby", "last_error": ""},
+        )
+        window.panel.refresh(runtime_standby)
+        if "允许外部接管" not in window.panel._owner_label.text():  # noqa: SLF001
+            raise AssertionError(
+                f"运行待命文案错误: {window.panel._owner_label.text()}"  # noqa: SLF001
+            )
+        if window.panel._standby_button.isEnabled():  # noqa: SLF001
+            raise AssertionError("已待命时待命按钮应禁用")
+        if not window.panel._resume_button.isEnabled():  # noqa: SLF001
+            raise AssertionError("运行待命时恢复按钮必须可用")
+        if "允许外部接管" not in window.panel._pause_reason_label.text():  # noqa: SLF001
+            raise AssertionError(
+                f"运行待命原因错误: {window.panel._pause_reason_label.text()}"  # noqa: SLF001
+            )
+    finally:
+        window.close()
+        app.processEvents()
+    return "快照停滞红色告警可显示/自动消失；启动待命/运行待命按钮与文案正确"
+
+
+def manual_preview_button() -> str:
+    """预览页“人工接管”按钮：begin/续租/结束，按钮与状态文案同步。"""
+    import time as _time
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    topology = PlatformMap.load(_MAP_ID, _ROOT / "data" / "maps")
+    snapshot = replace(_snapshot(topology.platforms[0]), ts=_time.perf_counter())
+
+    class _FakeManual:
+        def __init__(self) -> None:
+            self.active = False
+            self.keys = frozenset()
+
+        def begin(self):
+            self.active = True
+            return True, ""
+
+        def end(self) -> None:
+            self.active = False
+
+        def renew(self) -> bool:
+            return self.active
+
+        def set_keys(self, keys) -> None:
+            self.keys = frozenset(keys or ())
+
+    manual = _FakeManual()
+    window = HudWindow(
+        lambda: snapshot,
+        lambda mid: topology if mid == _MAP_ID else None,
+        manual=manual,
+    )
+    try:
+        window.show()
+        app.processEvents()
+        if not window.manual_button.isEnabled():
+            raise AssertionError("带 manual 控制器时人工接管按钮应可用")
+        window.manual_button.click()
+        app.processEvents()
+        if not manual.active or not window.manual_button.isChecked():
+            raise AssertionError("点击人工接管未进入接管态")
+        if "人工接管中" not in window.manual_status.text():
+            raise AssertionError(f"接管状态文案错误: {window.manual_status.text()}")
+        window._manual_tick()  # noqa: SLF001
+        window._end_manual()  # noqa: SLF001
+        if manual.active or window.manual_button.isChecked():
+            raise AssertionError("结束接管未释放租约/按钮未复位")
+    finally:
+        window.close()
+        app.processEvents()
+    return "人工接管按钮 begin/续租/结束与状态文案正确"
+
+
+_TESTS = (
+    ("snapshot_rate", snapshot_rate),
+    ("engine_binding", engine_map_binding),
+    ("hud_paint", hud_offscreen_paint),
+    ("link_status", link_status_display),
+    ("snapshot_stall", snapshot_stall_display),
+    ("manual_button", manual_preview_button),
+    ("compiled_overlay", compiled_overlay),
+    ("action_coverage", action_coverage),
+    ("vision_tab", vision_tab),
+    ("measure", measure_analysis),
+    ("replay", replay_window),
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="T2.6 最小 HUD 自检")
+    parser.add_argument("--only", choices=[name for name, _ in _TESTS], default=None)
+    args = parser.parse_args(argv)
+    failures = 0
+    for name, test in _TESTS:
+        if args.only and name != args.only:
+            continue
+        try:
+            print(f"[PASS] {name}: {test()}")
+        except Exception as exc:
+            failures += 1
+            print(f"[FAIL] {name}: {exc}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

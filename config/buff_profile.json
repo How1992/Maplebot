@@ -1,0 +1,49 @@
+{
+  "_comment": "T6.3 Buff 定时续杯 + 击退守卫配置。默认不启用具体 Buff，避免误按技能键；在 UI 中勾选/配置后热重载。window.allowed_nav_states 覆盖移动/跳跃状态后，走动与空中也会补 Buff（绳索上始终不补）。",
+  "enabled": true,
+  "min_gap_sec": 0.8,
+  "retry_delay_sec": 2.0,
+  "window": {
+    "allowed_nav_states": [
+      "IDLE",
+      "SETTLE"
+    ],
+    "stable_frames": 1,
+    "max_vx_px": 300.0,
+    "max_vy_px": 500.0,
+    "require_platform": false
+  },
+  "buffs": [
+    {
+      "name": "宠物药",
+      "keys": [
+        "home"
+      ],
+      "interval_sec": 1800.0,
+      "first_delay_sec": 3.0,
+      "press_sec": 0.06,
+      "cast_lock_sec": 0.6,
+      "enabled": true
+    }
+  ],
+  "knockback": {
+    "enabled": true,
+    "vx_spike_px": 260.0,
+    "vy_spike_px": 220.0,
+    "max_step_px": 80.0,
+    "guard_sec": 0.15,
+    "stable_vx_px": 40.0,
+    "stable_vy_px": 40.0,
+    "stable_frames": 2,
+    "force_exit_sec": 1.0,
+    "ignore_actions": [
+      "JUMP",
+      "DROP",
+      "DOWN_JUMP",
+      "CLIMB",
+      "CLIMB_DOWN",
+      "ROPE_GRAB",
+      "ROPE_CHAIN"
+    ]
+  }
+}

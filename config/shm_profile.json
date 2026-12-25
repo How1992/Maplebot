@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "name": "LocalKVM_Frame_v1",
+  "max_width": 1920,
+  "max_height": 1080,
+  "max_bpp": 3,
+  "publish_fps": 30.0
+}

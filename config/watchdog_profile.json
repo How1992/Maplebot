@@ -1,0 +1,37 @@
+{
+  "enabled": true,
+  "key_ttl_sec": 0.2,
+  "ttl_pad_sec": 0.02,
+  "soft_stuck": {
+    "enabled": true,
+    "window_sec": 16.0,
+    "area_px": 100.0,
+    "replan_threshold": 3,
+    "min_samples": 30,
+    "max_escapes": 2,
+    "escape_hold_sec": 0.6,
+    "escape_cooldown_sec": 3.0,
+    "escape_keys_left": [
+      "left",
+      "alt"
+    ],
+    "escape_keys_right": [
+      "right",
+      "alt"
+    ],
+    "on_exhausted": "stop"
+  },
+  "zero_kill": {
+    "enabled": true,
+    "remind_sec": 600.0,
+    "cooldown_sec": 300.0,
+    "consider_combat_casts": true
+  },
+  "heartbeat": {
+    "enabled": true,
+    "tick_stall_sec": 6.0,
+    "startup_grace_sec": 8.0,
+    "check_interval_sec": 0.5,
+    "state_not_ready_sec": 12.0
+  }
+}

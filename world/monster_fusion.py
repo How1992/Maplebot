@@ -1,0 +1,436 @@
+"""第 2 层打怪坐标系融合（T4.3）：把第 1 层的怪物框换算成人怪相对关系。
+
+职责边界：
+- 只消费 ``ObservationPacket``（怪物框 / 玩家框 / 视觉段）与 ``WorldState``，
+  输出填好相对坐标的 ``WorldState.monsters``；
+- **不做**索敌决策、不提交 ``KeyRequest``、不碰 ``input/``（Combat 属 T4.5）；
+- 纯 Python 无 IO，可离线单测与回放。
+
+坐标口径（主画面像素，原点左上，Y 向下）::
+
+    role_feet = (feet_x, feet_y)          角色脚底（CV 优先，YOLO 兜底）
+    monster   = (cx, cy)                  怪物框中心
+    dx = cx - feet_x                      正 = 画面右侧
+    dy = feet_y - cy                      正 = 角色**上方**
+
+``dx/dy`` 保留屏幕符号（便于 HUD 与排错），语义分类另给两个字段：
+
+- ``side``：朝向已知时为 ``front`` / ``back``，朝向未知时退化为 ``right`` / ``left``；
+- ``height``：``above`` / ``level`` / ``below``（阈值来自 ``combat_profile.fusion``）。
+
+攻击门禁（``attackable``，任一不满足即 False，原因写 ``gate_reason``）：
+
+1. 帧级：``ObservationPacket.vision.usable_for_attack``
+   —— T4.1 已内含「光流位移 ≤ ``attack_bridge_tolerance_px``」的容差判定，
+   **微动帧照常放行**；本层不再重复用框级 ``bridged`` 判死，否则会把
+   0 < 位移 ≤ 容差 的可攻击帧误杀（``bridged`` 仅作渲染/诊断标记）；
+2. 时效：``packet.ts - obs_ts <= max_obs_age_sec``；
+3. 漏检：MOT 轨迹的 ``misses <= max_misses``（T4.4，防打尸体/空挥）；
+4. 锚点：能拿到角色脚底与朝向（拿不到就没法算身前身后，不得攻击）。
+
+``is_fresh`` 只认真实模型命中：光流外推帧（``extrapolated=True``）不刷新 ``obs_ts``，
+自然在门禁 2 上过期。
+"""
+
+from __future__ import annotations
+
+import json
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from contracts import ObservationPacket, WorldState
+
+DEFAULT_COMBAT_PROFILE = Path(__file__).resolve().parent.parent / "config" / "combat_profile.json"
+
+_REQUIRED_FUSION_KEYS = (
+    "lateral_deadband_px",
+    "above_min_px",
+    "below_min_px",
+    "max_obs_age_sec",
+    "max_misses",
+    "require_usable_for_attack",
+)
+
+FRONT = "front"
+BACK = "back"
+RIGHT = "right"
+LEFT = "left"
+CENTER = "center"
+ABOVE = "above"
+LEVEL = "level"
+BELOW = "below"
+# CV 左右特征分差低于该值 = 特征区域左右对称，CV 分不出朝向，改用 YOLO 朝向类兜底。
+WEAK_FACING_MARGIN = 0.03
+
+
+def load_combat_profile(path: Path | str | None = None) -> dict:
+    """读取战斗配置；缺段缺字段直接报错，不在代码里兜底默认值。"""
+    target = Path(path) if path is not None else DEFAULT_COMBAT_PROFILE
+    profile = json.loads(target.read_text(encoding="utf-8"))
+    fusion = profile.get("fusion")
+    if not isinstance(fusion, dict):
+        raise ValueError("combat_profile 缺少 fusion 段")
+    missing = [key for key in _REQUIRED_FUSION_KEYS if key not in fusion]
+    if missing:
+        raise ValueError(f"combat_profile.fusion 缺少字段: {missing}")
+    return profile
+
+
+@dataclass(frozen=True)
+class MonsterTarget:
+    """主画面像素坐标下的一只怪 + 人怪相对关系。"""
+
+    cls: int
+    name: str
+    score: float
+    bbox: tuple[float, float, float, float]
+    cx: float
+    cy: float
+    dx: float
+    dy: float
+    side: str
+    height: str
+    distance: float
+    obs_ts: float
+    frame_id: int
+    obs_age: float
+    bridged: bool
+    attackable: bool
+    gate_reason: str
+    player_source: str
+    facing: str
+    track_id: int = 0
+    misses: int = 0
+    is_fresh: bool = False
+    extrapolated: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """写入 ``WorldState.monsters`` 的字典形态（契约要求 list[dict]）。"""
+        return {
+            "track_id": self.track_id,
+            "cls": self.cls,
+            "name": self.name,
+            "score": self.score,
+            "bbox": self.bbox,
+            "cx": self.cx,
+            "cy": self.cy,
+            "dx": self.dx,
+            "dy": self.dy,
+            "side": self.side,
+            "height": self.height,
+            "distance": self.distance,
+            "obs_ts": self.obs_ts,
+            "frame_id": self.frame_id,
+            "obs_age": self.obs_age,
+            "misses": self.misses,
+            "is_fresh": self.is_fresh,
+            "extrapolated": self.extrapolated,
+            "bridged": self.bridged,
+            "attackable": self.attackable,
+            "gate_reason": self.gate_reason,
+            "player_source": self.player_source,
+            "facing": self.facing,
+        }
+
+    @classmethod
+    def from_dict(cls, item: dict[str, Any]) -> "MonsterTarget":
+        """由 ``WorldState.monsters`` 的字典还原（第 4 层 Combat 消费用）。"""
+        return cls(
+            cls=int(item["cls"]),
+            name=str(item.get("name", "")),
+            score=float(item.get("score", 0.0)),
+            bbox=tuple(float(value) for value in item["bbox"]),
+            cx=float(item["cx"]),
+            cy=float(item["cy"]),
+            dx=float(item.get("dx", 0.0)),
+            dy=float(item.get("dy", 0.0)),
+            side=str(item.get("side", CENTER)),
+            height=str(item.get("height", LEVEL)),
+            distance=float(item.get("distance", 0.0)),
+            obs_ts=float(item.get("obs_ts", 0.0)),
+            frame_id=int(item.get("frame_id", 0)),
+            obs_age=float(item.get("obs_age", 0.0)),
+            bridged=bool(item.get("bridged", False)),
+            attackable=bool(item.get("attackable", False)),
+            gate_reason=str(item.get("gate_reason", "")),
+            player_source=str(item.get("player_source", "none")),
+            facing=str(item.get("facing", "unknown")),
+            track_id=int(item.get("track_id", 0)),
+            misses=int(item.get("misses", 0)),
+            is_fresh=bool(item.get("is_fresh", False)),
+            extrapolated=bool(item.get("extrapolated", False)),
+        )
+
+
+@dataclass(frozen=True)
+class _Anchor:
+    """角色锚点：脚底坐标 + 朝向 + 来源。"""
+
+    feet_x: float
+    feet_y: float
+    facing: str  # left / right / center / unknown
+    source: str  # cv / yolo
+
+
+class MonsterFusion:
+    """把一帧的怪物框融合成带相对坐标的 ``WorldState.monsters``。
+
+    ``profile`` 可注入（单测构造）；缺配置时构造抛 ``ValueError``，
+    由上层决定是否降级为「不融合」。
+    """
+
+    def __init__(self, profile: dict | None = None, profile_path: Path | str | None = None) -> None:
+        data = dict(profile) if profile is not None else load_combat_profile(profile_path)
+        fusion = data["fusion"]
+        missing = [key for key in _REQUIRED_FUSION_KEYS if key not in fusion]
+        if missing:
+            raise ValueError(f"combat_profile.fusion 缺少字段: {missing}")
+        self._deadband = float(fusion["lateral_deadband_px"])
+        self._above = float(fusion["above_min_px"])
+        self._below = float(fusion["below_min_px"])
+        self._max_age = float(fusion["max_obs_age_sec"])
+        self._max_misses = int(fusion["max_misses"])
+        self._require_usable = bool(fusion["require_usable_for_attack"])
+
+    # ---- 每帧融合 -------------------------------------------------------
+
+    def resolve(
+        self,
+        world: WorldState,
+        packet: ObservationPacket,
+        tracked: list[dict] | None = None,
+    ) -> WorldState:
+        """返回填好 ``monsters`` 的 ``WorldState``（不改动其余字段）。
+
+        ``tracked`` 为 T4.4 ``MonsterTracker.update()`` 的输出（带 track_id/misses）；
+        不传时退化为直接用当帧原始检测（无 MOT，fresh 仅看时效）。
+        """
+        return replace(
+            world, monsters=[item.to_dict() for item in self.targets(packet, tracked)]
+        )
+
+    def targets(
+        self,
+        packet: ObservationPacket,
+        tracked: list[dict] | None = None,
+    ) -> list[MonsterTarget]:
+        """一帧的全部怪物目标（含不可攻击的，``attackable`` 标记原因）。"""
+        anchor = self.anchor(packet)
+        usable, usable_reason = self._frame_gate(packet)
+        items = packet.monsters if tracked is None else tracked
+        targets: list[MonsterTarget] = []
+        for item in items or ():
+            try:
+                target = self._build(item, packet, anchor, usable, usable_reason)
+            except (KeyError, TypeError, ValueError):
+                # 单条脏数据不得让整帧融合失败。
+                continue
+            targets.append(target)
+        # 稳定的次级排序：可攻击优先、分高优先、距离近优先（同输入同输出，便于回放）。
+        targets.sort(key=lambda t: (not t.attackable, -t.score, t.distance))
+        return targets
+
+    # ---- 锚点 -----------------------------------------------------------
+
+    @staticmethod
+    def anchor(packet: ObservationPacket) -> _Anchor | None:
+        """角色锚点：CV 优先（带攻击锁与双门限朝向），YOLO 兜底。
+
+        朝向再补一层兜底（实机日志暴露）：CV 的左右特征分如果几乎相等
+        （`facing_margin < WEAK_FACING_MARGIN`），说明标定的特征区域左右对称
+        （例如圈了整个帽子），CV 永远分不出左右、会一直报同一个方向。
+        这时改用 YOLO 的「主角色_左/右」类给朝向，脚底仍用 CV 的。
+        """
+        cv_player = packet.cv_player or {}
+        feet = cv_player.get("feet")
+        player = packet.yolo_player or {}
+        yolo_facing = str(player.get("facing") or "")
+        # CV 锚点可用性：
+        # - world_camera 模式的「黄点+镜头估算」(world_camera_estimate) 由小地图世界位移
+        #   与背景光流逐帧推进，是参考源码在遮挡/移动时保持连续跟随的正式输出；
+        #   在 YOLO 主角色框漏检时允许它当锚点，否则会频繁 no_player_anchor → 全红框、
+        #   Combat 交还 Patrol、攻击断档。
+        # - retained / feature_pending / 不新鲜 / 冲突态(瞬移重定位)仍拒绝，防止用旧位置空挥。
+        cv_source = str(cv_player.get("source") or "").lower()
+        cv_conflicted = bool(cv_player.get("conflicted", False))
+        is_world_estimate = cv_source == "world_camera_estimate" and not cv_conflicted
+        cv_stale = cv_conflicted or (
+            not is_world_estimate
+            and (
+                cv_player.get("fresh") is False
+                or cv_player.get("matched") is False
+                or any(
+                    token in cv_source for token in ("estimate", "retained", "feature_pending")
+                )
+            )
+        )
+        if feet is not None and len(feet) == 2 and not cv_stale:
+            facing = str(cv_player.get("facing") or "unknown")
+            margin = float(cv_player.get("facing_margin", 0.0) or 0.0)
+            if margin < WEAK_FACING_MARGIN and yolo_facing in ("left", "right"):
+                return _Anchor(
+                    feet_x=float(feet[0]),
+                    feet_y=float(feet[1]),
+                    facing=yolo_facing,
+                    source="cv_feet+yolo_facing",
+                )
+            return _Anchor(
+                feet_x=float(feet[0]),
+                feet_y=float(feet[1]),
+                facing=facing,
+                source="cv",
+            )
+        feet = player.get("feet")
+        if feet is not None and len(feet) == 2:
+            return _Anchor(
+                feet_x=float(feet[0]),
+                feet_y=float(feet[1]),
+                facing=str(player.get("facing") or "unknown"),
+                source="yolo",
+            )
+        return None
+
+    # ---- 门禁 -----------------------------------------------------------
+
+    def _frame_gate(self, packet: ObservationPacket) -> tuple[bool, str]:
+        """帧级攻击门禁：视觉段不可攻击时不放行任何目标。"""
+        if not self._require_usable:
+            return True, ""
+        vision = packet.vision
+        if vision is None:
+            return False, "no_vision"
+        if not vision.usable_for_attack:
+            return False, vision.reset_reason or "frame_unusable"
+        return True, ""
+
+    def _build(
+        self,
+        item: dict,
+        packet: ObservationPacket,
+        anchor: _Anchor | None,
+        usable: bool,
+        usable_reason: str,
+    ) -> MonsterTarget:
+        cx = float(item["cx"])
+        cy = float(item["cy"])
+        obs_ts = float(item["obs_ts"])
+        obs_age = max(0.0, float(packet.ts) - obs_ts)
+        bridged = bool(item.get("bridged", False))
+        misses = int(item.get("misses", 0))
+        extrapolated = bool(item.get("extrapolated", False))
+        state = str(item.get("state", "live")).strip().lower()
+        # is_fresh 只认真实模型命中：外推帧不刷新 obs_ts，自然在时效门禁上过期。
+        is_fresh = (not extrapolated) and obs_age <= self._max_age and misses <= self._max_misses
+
+        if anchor is None:
+            # 没有角色锚点：用画面坐标占位，dx/dy 记为 0 并显式标记不可攻击。
+            target = MonsterTarget(
+                cls=int(item["cls"]),
+                name=str(item.get("name", "")),
+                score=float(item.get("score", 0.0)),
+                bbox=tuple(float(v) for v in item["bbox"]),
+                cx=cx,
+                cy=cy,
+                dx=0.0,
+                dy=0.0,
+                side=CENTER,
+                height=LEVEL,
+                distance=0.0,
+                obs_ts=obs_ts,
+                frame_id=int(item.get("frame_id", 0)),
+                obs_age=obs_age,
+                bridged=bridged,
+                attackable=False,
+                gate_reason="no_player_anchor",
+                player_source="none",
+                facing="unknown",
+                track_id=int(item.get("track_id", 0)),
+                misses=misses,
+                is_fresh=False,
+                extrapolated=extrapolated,
+            )
+            return target
+
+        dx = cx - anchor.feet_x
+        dy = anchor.feet_y - cy
+        reason = usable_reason
+        if usable and extrapolated:
+            # 光流外推框只用于渲染连续性，严禁触发攻击（五-2）。
+            reason = "extrapolated"
+        if usable and not reason and state in ("dying", "dead"):
+            # 五-2：死亡怪物只渲染/消散，不吸引单体或 AoE 技能。
+            reason = "dying"
+        if usable and not reason and obs_age > self._max_age:
+            reason = "stale_observation"
+        if usable and not reason and misses > self._max_misses:
+            reason = "misses_exceeded"
+        attackable = usable and not reason and is_fresh
+        return MonsterTarget(
+            cls=int(item["cls"]),
+            name=str(item.get("name", "")),
+            score=float(item.get("score", 0.0)),
+            bbox=tuple(float(v) for v in item["bbox"]),
+            cx=cx,
+            cy=cy,
+            dx=dx,
+            dy=dy,
+            side=self._side(dx, anchor.facing),
+            height=self._height(dy),
+            distance=(dx * dx + dy * dy) ** 0.5,
+            obs_ts=obs_ts,
+            frame_id=int(item.get("frame_id", 0)),
+            obs_age=obs_age,
+            bridged=bridged,
+            attackable=attackable,
+            gate_reason=reason,
+            player_source=anchor.source,
+            facing=anchor.facing,
+            track_id=int(item.get("track_id", 0)),
+            misses=misses,
+            is_fresh=is_fresh,
+            extrapolated=extrapolated,
+        )
+
+    def _side(self, dx: float, facing: str) -> str:
+        """身前/身后：朝向已知按朝向判，未知退化为左右，侧向死区内记 center。"""
+        if abs(dx) <= self._deadband:
+            return CENTER
+        if facing == "right":
+            return FRONT if dx > 0 else BACK
+        if facing == "left":
+            return FRONT if dx < 0 else BACK
+        return RIGHT if dx > 0 else LEFT
+
+    def _height(self, dy: float) -> str:
+        if dy > self._above:
+            return ABOVE
+        if dy < -self._below:
+            return BELOW
+        return LEVEL
+
+    # ---- 诊断 -----------------------------------------------------------
+
+    @staticmethod
+    def summary(targets: list[MonsterTarget]) -> dict[str, int]:
+        """「身前几只、身后几只、头顶几只」——供 HUD 与验收直读。"""
+        counts = {
+            FRONT: 0,
+            BACK: 0,
+            RIGHT: 0,
+            LEFT: 0,
+            CENTER: 0,
+            ABOVE: 0,
+            LEVEL: 0,
+            BELOW: 0,
+        }
+        for target in targets:
+            if target.side in counts:
+                counts[target.side] += 1
+            if target.height in counts:
+                counts[target.height] += 1
+        counts["total"] = len(targets)
+        counts["attackable"] = sum(1 for target in targets if target.attackable)
+        counts["fresh"] = sum(1 for target in targets if target.is_fresh)
+        return counts

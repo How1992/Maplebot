@@ -1,0 +1,685 @@
+"""第 4 层 Combat 决策（T4.5）：站稳 → 索敌 → 选技 → 出招 / 走位。
+
+职责边界（严格遵守单向数据流与第 6 层唯一出口）：
+
+- **只消费** ``WorldState``（融合后的 ``monsters`` 带 ``attackable``/``dx``/``dy``）；
+- **只产出** ``KeyRequest(priority=COMBAT)``，由 :class:`brain.brain.Brain` 交给
+  ``CommandArbiter``；本模块不 import ``input/``、不碰 ``InputService``；
+- 纯 Python 无 IO，时间由调用方传入，可离线单测与回放。
+
+攻击链路的硬约束：
+
+1. **站姿门禁**：必须 ``plat_id`` 有值、``rope_id`` 为空、``|vy| <= stand_max_vy_px``
+   —— 绝不在空中/挂绳/起跳瞬间插队放技能；
+2. **只打可攻击目标**：``target.attackable`` 由 T4.3/T4.4 保证（非桥接大位移、
+   未过期、misses 未超限、非光流外推）；
+3. **CAST_LOCK**：出招后的 ``cast_lock_ms`` 内不提交任何移动键，并锁朝向
+   （可选回调，对接 ``CvPlayerAdapter.lock_facing``）；
+4. **hold-attack 宽限**：有效目标短暂消失时保持控制权不清算，
+   防单帧漏检导致停手/来回切换；
+5. **锁定保持**：选中目标后 ``lock_hold_sec`` 内不换目标，防高频切目标。
+
+技能键位/冷却/前摇/站位扫描参数全部来自 ``combat_profile.json``。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from contracts import COMBAT, KeyRequest, WorldState
+from world.monster_fusion import MonsterTarget
+from brain.skills import (
+    MODE_AOE,
+    SkillBook,
+    SkillChoice,
+    SkillSpec,
+    best_aoe_stand,
+    in_skill_box,
+    load_skill_book,
+)
+
+DEFAULT_COMBAT_PROFILE = Path(__file__).resolve().parent.parent / "config" / "combat_profile.json"
+
+_REQUIRED_KEYS = (
+    "stand_max_vy_px",
+    "min_targets",
+    "hold_attack_sec",
+    "lock_hold_sec",
+    "chase_budget_sec",
+    "chase_abort_cooldown_sec",
+    "chase_range_px",
+    "key_ttl_sec",
+    "aoe_scan_step_px",
+    "aoe_scan_radius_px",
+    "cast_lock_poll_sec",
+)
+
+KEY_LEFT = "left"
+KEY_RIGHT = "right"
+
+
+def load_combat_params(path: Path | str | None = None) -> dict:
+    """读取 ``combat_profile.combat`` 段的标量参数；缺字段直接报错。"""
+    target = Path(path) if path is not None else DEFAULT_COMBAT_PROFILE
+    profile = json.loads(target.read_text(encoding="utf-8"))
+    section = profile.get("combat")
+    if not isinstance(section, dict):
+        raise ValueError("combat_profile 缺少 combat 段")
+    missing = [key for key in _REQUIRED_KEYS if key not in section]
+    if missing:
+        raise ValueError(f"combat_profile.combat 缺少字段: {missing}")
+    params = {key: float(section[key]) for key in _REQUIRED_KEYS}
+    # AoE 走位预算/冷却为可选配置：未显式配置时由 Combat 回退到追怪同名字段，
+    # 真实 combat_profile.json 显式声明这两个字段。
+    for key in ("aoe_reposition_budget_sec", "aoe_reposition_cooldown_sec"):
+        value = section.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            params[key] = float(value)
+    # 追怪垂直带（可选）：dy 正=目标中心在角色脚底上方。同层怪的 dy 约 15~45px，
+    # 相邻上下层约 ±(层间距-怪物半高)，用窄带把追怪限制在同一平台，避免追到隔壁层摔落。
+    for key in ("chase_dy_min_px", "chase_dy_max_px", "attack_recovery_sec", "edge_knockback_margin_px", "edge_guard_oneshot_max_px"):
+        value = section.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            params[key] = float(value)
+    params["min_targets"] = max(1, int(params["min_targets"]))
+    oneshot_names = section.get("edge_guard_oneshot_names")
+    if isinstance(oneshot_names, (list, tuple)):
+        params["edge_guard_oneshot_names"] = [str(item) for item in oneshot_names]
+    if params["key_ttl_sec"] <= 0:
+        raise ValueError("combat.key_ttl_sec 必须为正")
+    return params
+
+
+@dataclass(frozen=True)
+class CombatDecision:
+    """一帧决策结果；``active=False`` 表示交还 Patrol。"""
+
+    active: bool
+    request: KeyRequest | None
+    reason: str
+    target_track_id: int | None = None
+    skill: str = ""
+    aoe_stand_x: float | None = None
+    cast_locked: bool = False
+
+
+class Combat:
+    """Combat 状态机。``face_lock`` 为可选回调 ``(facing, duration_sec) -> None``。"""
+
+    def __init__(
+        self,
+        skills: SkillBook | None = None,
+        params: dict | None = None,
+        profile_path: Path | str | None = None,
+        *,
+        face_lock=None,
+    ) -> None:
+        self._params = dict(params) if params is not None else load_combat_params(profile_path)
+        missing = [key for key in _REQUIRED_KEYS if key not in self._params]
+        if missing:
+            raise ValueError(f"combat_profile.combat 缺少字段: {missing}")
+        self._skills = skills if skills is not None else load_skill_book(profile_path)
+        self._face_lock = face_lock
+        # 当前平台横向边界查询（可选）：(plat_id) -> (x_min, x_max) | None。
+        # 由组合根注入，用于过滤相邻平台的怪，避免追怪时走出当前平台边缘摔落。
+        self._platform_bounds = None
+        self._p = {
+            key: float(value)
+            for key, value in self._params.items()
+            if key != "edge_guard_oneshot_names"
+        }
+        # 出招后的动作后摇时长（秒）：期间禁止起跳/抓绳，否则起跳键会被出招动画吞掉。
+        self.attack_recovery_sec = float(self._params.get("attack_recovery_sec", 0.78))
+        # 被击退安全边距：目标在一侧时，若反方向平台余量不足该值则不接战，
+        # 交给 Patrol 先往目标方向走离边缘（防止在 P7 右缘被僵尸击退掉台）。
+        self.edge_knockback_margin_px = float(self._params.get("edge_knockback_margin_px", 0.0))
+        # 贴着平台边缘但近身处是一击必杀怪（刺蘑菇 300HP，普攻 310+）：
+        # 仍然立刻开打秒掉，站着让 Patrol 往内走反而会迎面撞上被推下台
+        # （P12 落地被刺蘑菇往左推下左沿、P8 绳顶被刺蘑菇往右推下右沿）。
+        # 多段血量的无魂蘑菇不在此列，仍按边距策略先走离边缘。
+        names = self._params.get("edge_guard_oneshot_names")
+        self.edge_guard_oneshot_names = frozenset(
+            str(item) for item in names
+        ) if isinstance(names, (list, tuple)) else frozenset()
+        self.edge_guard_oneshot_max_px = float(
+            self._params.get("edge_guard_oneshot_max_px", 0.0)
+        )
+        # 转身参数：技能只打前方，怪在身后必须先转身再出招（老配置不写也能跑）。
+        self._p["turn_deadband_px"] = float(self._params.get("turn_deadband_px", 12.0))
+        # 0.8s 覆盖常见攻击后摇：后摇里方向键无效，给太短会在「转不动」和「再挥一刀」
+        # 之间死循环，表现就是一直朝一个方向空打。
+        self._p["turn_max_sec"] = float(self._params.get("turn_max_sec", 0.8))
+        self._p["turn_block_sec"] = float(self._params.get("turn_block_sec", 0.6))
+        # 追怪方向粘滞：避免左右两边各有一只怪时每帧翻方向（左右抽）。
+        self._p["chase_hold_sec"] = float(self._params.get("chase_hold_sec", 0.35))
+        # AoE 走位预算/冷却：老配置或测试夹具未写时复用追怪参数（全部来自配置，无硬编码）。
+        self._p["aoe_reposition_budget_sec"] = float(
+            self._params.get("aoe_reposition_budget_sec", self._p["chase_budget_sec"])
+        )
+        self._p["aoe_reposition_cooldown_sec"] = float(
+            self._params.get("aoe_reposition_cooldown_sec", self._p["chase_abort_cooldown_sec"])
+        )
+
+        self._cooldowns: dict[str, float] = {}
+        self._cast_lock_until = 0.0
+        self._last_attack_at = float("-inf")
+        self._locked_track_id: int | None = None
+        self._lock_until = 0.0
+        self._chase_until = 0.0
+        self._chase_abort_until = 0.0
+        self._chase_track_id = 0
+        self._chase_hold_until = 0.0
+        self._aoe_until = 0.0
+        self._aoe_abort_until = 0.0
+        self._turn_started_at = 0.0
+        self._turn_block_until = 0.0
+        self._last_skill = ""
+        self.last_reason = ""
+
+    # ---- 只读状态 -------------------------------------------------------
+
+    @property
+    def skills(self) -> SkillBook:
+        return self._skills
+
+    def set_platform_bounds(self, provider) -> None:
+        """注入当前平台边界查询；None 表示关闭同平台过滤（兼容单测）。"""
+        self._platform_bounds = provider
+
+    @property
+    def last_skill(self) -> str:
+        """最近一次出招的技能名（空串表示还没放过招）。"""
+        return self._last_skill
+
+    @property
+    def cast_locked(self) -> bool:
+        """最近一次 update 时前摇锁是否仍生效；实时判定用 ``is_cast_locked(now)``。"""
+        return self._cast_lock_until > 0.0
+
+    def is_cast_locked(self, now: float) -> bool:
+        """按当前时钟判断是否处于出招前摇锁内。"""
+        return now < self._cast_lock_until
+
+    def cooldown_remaining(self, now: float) -> dict[str, float]:
+        return {
+            name: max(0.0, deadline - now)
+            for name, deadline in self._cooldowns.items()
+            if deadline > now
+        }
+
+    def reach_box(self) -> dict | None:
+        """当前（或最近出招）技能的判定框，供 T4.6 预览叠「攻击范围」。
+
+        优先最近一次真正出招的技能；还没放过招就取表里优先级最高的那个——
+        预览里看到的框就是 Combat 判断「怪在不在框内」用的同一组数值。
+        """
+        skills = tuple(self._skills.skills)
+        if not skills:
+            return None
+        chosen = next((item for item in skills if item.name == self._last_skill), skills[0])
+        box = chosen.box
+        return {
+            "skill": chosen.name,
+            "key": chosen.key,
+            "reach_x": float(box.reach_x),
+            "behind_x": float(box.behind_x),
+            "up": float(box.reach_y_up),
+            "down": float(box.reach_y_down),
+        }
+
+    def reset(self) -> None:
+        """急停 / 人工接管 / 换图：清前摇锁、锁定、追怪预算与冷却，绝不带着旧状态回 Patrol。"""
+        self._cast_lock_until = 0.0
+        self._last_attack_at = float("-inf")
+        self._locked_track_id = None
+        self._lock_until = 0.0
+        self._chase_until = 0.0
+        self._chase_abort_until = 0.0
+        self._chase_track_id = 0
+        self._chase_hold_until = 0.0
+        self._aoe_until = 0.0
+        self._aoe_abort_until = 0.0
+        self._turn_started_at = 0.0
+        self._turn_block_until = 0.0
+        self._last_skill = ""
+        self._cooldowns.clear()
+        self.last_reason = ""
+
+    def release_control(self) -> None:
+        """正常交还 Patrol：只清瞬态，保留技能冷却与防抖截止时刻。
+
+        保留 ``_cooldowns`` / ``_chase_abort_until`` / ``_aoe_abort_until`` /
+        ``_turn_block_until``：交还后这些计时仍须生效，否则冷却被清空，
+        追怪/转身/AoE 防抖形同虚设（交还当帧就会再次触发）。
+        """
+        self._cast_lock_until = 0.0
+        self._last_attack_at = float("-inf")
+        self._locked_track_id = None
+        self._lock_until = 0.0
+        self._chase_until = 0.0
+        self._chase_track_id = 0
+        self._chase_hold_until = 0.0
+        self._aoe_until = 0.0
+        self._turn_started_at = 0.0
+
+    # ---- 每帧决策 -------------------------------------------------------
+
+    def update(self, world: WorldState, now: float, dt: float = 0.0) -> CombatDecision:
+        """返回本帧是否掌权、以及要提交的键位（可能为空键=只锁不按）。"""
+        # 前摇锁到期即清零，避免只读属性 cast_locked 在首次出招后永远为 True。
+        if self._cast_lock_until > 0.0 and now >= self._cast_lock_until:
+            self._cast_lock_until = 0.0
+        # 1) 站姿门禁：空中 / 挂绳 / 起跳瞬间一律不出招。
+        if not self._grounded(world):
+            self._clear_target()
+            return self._decision(False, None, "not_grounded")
+
+        targets = self._targets(world)
+        if not targets:
+            # 没有任何融合目标：直接交还（由 hold-attack 例外在下方处理）。
+            if self._in_hold_attack(now):
+                return self._decision(True, None, "hold_attack_empty", cast_locked=self._in_cast_lock(now))
+            self._clear_target()
+            return self._decision(False, None, "no_target")
+
+        # 2) CAST_LOCK：前摇期间只锁朝向，不提交移动键。
+        if self._in_cast_lock(now):
+            target = self._locked_or_best(targets)
+            if target is not None and not self._facing_mismatch(target):
+                self._lock_facing(target, now)
+            return self._decision(
+                True,
+                None,
+                "cast_lock",
+                target=target,
+                skill=self._last_skill,
+                cast_locked=True,
+            )
+
+        # 3) 选技（含冷却与框内目标数校验）。
+        choice = self._skills.select(targets, now, self._cooldowns)
+        if choice is None:
+            # 3.5) AoE 聚怪走位：原地因目标数不足被过滤时，若挪到扫描出的最优站位
+            #      能达到 aoe_min_targets，先走位再出招（不再依赖 select 原地先达标）。
+            for pending in self._aoe_pending_choices(targets, now):
+                reposition = self._reposition_for_aoe(world, targets, pending, now)
+                if reposition is not None:
+                    return reposition
+            self._aoe_until = 0.0
+            # 4) 框内无目标：先尝试追怪（带预算与冷却），否则 hold-attack 宽限。
+            chase = self._chase(world, targets, now)
+            if chase is not None:
+                return chase
+            if self._in_hold_attack(now):
+                return self._decision(True, None, "hold_attack")
+            self._clear_target()
+            return self._decision(False, None, "out_of_range")
+
+        # 5) AoE 技能：当前站位覆盖不足时，先走到扫描出的最优站位再放。
+        skill = choice.skill
+        if skill.mode == MODE_AOE:
+            reposition = self._reposition_for_aoe(world, targets, choice, now)
+            if reposition is not None:
+                return reposition
+        else:
+            self._aoe_until = 0.0
+
+        target = self._pick_target(choice, targets, now)
+        if target is None:
+            self._clear_target()
+            return self._decision(False, None, "no_attackable_in_box")
+
+        # 4.5) 先转身再出招：技能只打前方，怪在身后时直接出招就是朝空气挥。
+        turn = self._turn_request(target, now)
+        if turn is not None:
+            return turn
+
+        # 先落前摇锁再锁朝向：锁定时长要覆盖整个 cast_lock 窗口。
+        self._cast_lock_until = now + skill.cast_lock_sec
+        if not self._facing_mismatch(target):
+            # 只有「确实朝着目标」才锁朝向。锁是告诉 CV「现在朝这边」而不是真的转角色，
+            # 对着身后的怪硬锁会把 CV 的朝向判据也带偏（正是「一直空挥不转身」的成因）。
+            self._lock_facing(target, now)
+        self._last_attack_at = now
+        self._last_skill = skill.name
+        self._cooldowns[skill.name] = now + skill.cooldown_sec
+        self._lock_target(target, now)
+        request = KeyRequest(keys=(skill.key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
+        return self._decision(
+            True, request, f"cast:{skill.name}", target=target, skill=skill.name
+        )
+
+    # ---- 判定辅助 -------------------------------------------------------
+
+    def _grounded(self, world: WorldState) -> bool:
+        """站稳：有平台、不在绳上、垂直速度足够小（排除起跳/下落瞬间）。"""
+        if world.plat_id is None:
+            return False
+        if world.rope_id is not None:
+            return False
+        return abs(float(world.vy)) <= self._p["stand_max_vy_px"]
+
+    def _targets(self, world: WorldState) -> list[MonsterTarget]:
+        """索敌不按当前平台横向边界过滤：隔壁/上下层小平台（P13/P14/P15 等）的怪
+        只要落在技能判定框（reach_x / behind_x / reach_y_up / reach_y_down）内就允许出招。
+        是否真的在框内由 ``SkillBook.select`` 的 ``in_skill_box`` 判定。"""
+        result: list[MonsterTarget] = []
+        bounds = self._current_platform_bounds(world)
+        for item in world.monsters or ():
+            try:
+                target = MonsterTarget.from_dict(item)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if bounds is not None and self.edge_knockback_margin_px > 0.0 and abs(target.dx) > 12.0:
+                lo, hi = bounds
+                margin = self.edge_knockback_margin_px
+                # 目标在左 → 受击被推向右，需要右侧平台余量；目标在右同理。
+                # 贴边接战容易被接触击退推下台（实机 P13 右缘被僵尸推落到 P14、
+                # P16 左缘被推落到 P17 都是这么来的），先交给 Patrol 走离边缘。
+                # 例外：近身的一击必杀怪（刺蘑菇）立刻打死，比走位更安全。
+                oneshot = (
+                    self.edge_guard_oneshot_max_px > 0.0
+                    and target.name in self.edge_guard_oneshot_names
+                    and abs(target.dx) <= self.edge_guard_oneshot_max_px
+                )
+                if not oneshot:
+                    if target.dx < 0.0 and (hi - float(world.wx)) < margin:
+                        continue
+                    if target.dx > 0.0 and (float(world.wx) - lo) < margin:
+                        continue
+            result.append(target)
+        return result
+
+    def _current_platform_bounds(self, world: WorldState) -> tuple[float, float] | None:
+        provider = self._platform_bounds
+        if provider is None or world.plat_id is None:
+            return None
+        try:
+            value = provider(world.plat_id)
+        except Exception:
+            return None
+        if value is None:
+            return None
+        try:
+            lo, hi = value
+            return float(lo), float(hi)
+        except (TypeError, ValueError):
+            return None
+
+    def _in_cast_lock(self, now: float) -> bool:
+        return now < self._cast_lock_until
+
+    def _in_hold_attack(self, now: float) -> bool:
+        return (now - self._last_attack_at) <= self._p["hold_attack_sec"]
+
+    def _facing_mismatch(self, target: MonsterTarget) -> bool:
+        """目标是否在角色「背后」（水平方向与当前朝向相反，且超出转身死区）。
+
+        朝向未知（center/unknown）时不做判断：此时无法安全转身，交给技能框兜底。
+        """
+        facing = target.facing
+        if facing not in ("left", "right"):
+            return False
+        if abs(target.dx) < self._p["turn_deadband_px"]:
+            return False
+        return (target.dx > 0) != (facing == "right")
+
+    def _turn_request(self, target: MonsterTarget, now: float) -> CombatDecision | None:
+        """出招前先转身：按方向键把角色转向目标，转过来才允许出招。
+
+        为什么不能只靠 ``lock_facing_during_attack``：那个锁只是告诉 CV「现在朝这边」，
+        并不会真的转角色；一旦对着身后的怪出招，锁还会把 CV 的朝向判据一起带偏，
+        于是下一帧仍判「朝前」，形成「永远朝一个方向空挥、怪就在身后也不转身」。
+
+        转身失败（多半是攻击后摇里方向键无效）时**绝不继续出招**：这一轮放弃并让出
+        控制权 ``turn_block_sec``，走位本身会把角色转过去，比朝空气挥强得多。
+        """
+        if not self._facing_mismatch(target):
+            self._turn_started_at = 0.0
+            return None
+        if now < self._turn_block_until:
+            return self._decision(False, None, "turn_blocked", target=target)
+        if self._turn_started_at <= 0.0:
+            self._turn_started_at = now
+        elif now - self._turn_started_at > self._p["turn_max_sec"]:
+            self._turn_started_at = 0.0
+            self._turn_block_until = now + self._p["turn_block_sec"]
+            return self._decision(False, None, "turn_blocked", target=target)
+        key = KEY_RIGHT if target.dx > 0 else KEY_LEFT
+        request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
+        return self._decision(True, request, f"turn_{key}", target=target)
+
+    def _locked_or_best(self, targets: list[MonsterTarget]) -> MonsterTarget | None:
+        attackable = [t for t in targets if t.attackable]
+        if not attackable:
+            return None
+        if self._locked_track_id is not None:
+            for target in attackable:
+                if target.track_id == self._locked_track_id:
+                    return target
+        return max(attackable, key=lambda t: (t.score, -t.distance))
+
+    def _pick_target(
+        self, choice: SkillChoice, targets: list[MonsterTarget], now: float
+    ) -> MonsterTarget | None:
+        """优先用锁定目标（仍需在框内且可攻击），否则挑分最高/最近的。"""
+        inside = choice.targets
+        if self._locked_track_id is not None and now < self._lock_until:
+            for target in inside:
+                if target.track_id == self._locked_track_id:
+                    return target
+        if not inside:
+            return None
+        return max(inside, key=lambda t: (t.score, -t.distance))
+
+    def _lock_target(self, target: MonsterTarget, now: float) -> None:
+        if target.track_id <= 0:
+            # 没有 MOT id（未启用追踪）时退化为按帧选择，不做锁定保持。
+            self._locked_track_id = None
+            self._lock_until = 0.0
+            return
+        if target.track_id != self._locked_track_id:
+            self._locked_track_id = target.track_id
+            self._lock_until = now + self._p["lock_hold_sec"]
+
+    def _clear_target(self) -> None:
+        self._locked_track_id = None
+        self._lock_until = 0.0
+        self._aoe_until = 0.0
+
+    def _lock_facing(self, target: MonsterTarget | None, now: float) -> None:
+        """技能前摇锁朝向：交给 CV 适配层，缺失时静默跳过（不影响出招）。"""
+        if self._face_lock is None or target is None:
+            return
+        facing = "right" if target.dx > 0 else ("left" if target.dx < 0 else None)
+        if facing is None:
+            return
+        try:
+            self._face_lock(facing, max(0.0, self._cast_lock_until - now) or self._p["cast_lock_poll_sec"])
+        except Exception:
+            # 锁朝向失败绝不能阻断出招（CV 层可降级）。
+            pass
+
+    # ---- 追怪 / AoE 走位 -------------------------------------------------
+
+    def _chase(self, world: WorldState, targets: list[MonsterTarget], now: float) -> CombatDecision | None:
+        """框内无目标但在追击范围内：朝最近目标走（带预算与冷却）。
+
+        两条硬约束（都是实机日志暴露的问题）：
+        1. **垂直过滤**：只追当前层能打到的怪。日志里出现过 ``dy=268`` 的楼上花蘑菇，
+           追它只会一直往墙/平台边缘走；上下容差直接用技能的 ``reach_y_up/down`` + 余量。
+        2. **方向粘滞**：默认每帧重选最近怪，左右两边各有一只时会左右抽。这里对同一只
+           目标保持 ``chase_hold_sec``，期间不换目标、不翻方向。
+        """
+        if now < self._chase_abort_until:
+            return None
+        dy_min, dy_max = self._chase_dy_band()
+        bounds = self._current_platform_bounds(world)
+        attackable = []
+        for t in targets:
+            if not t.attackable or not (dy_min <= t.dy <= dy_max):
+                continue
+            # 追怪仍限制在当前平台范围内：跨平台怪只允许原地框内输出，不能追过去（会走空/掉台）。
+            if bounds is not None:
+                lo, hi = bounds
+                world_x = float(world.wx) + t.dx
+                if world_x < lo - 24.0 or world_x > hi + 24.0:
+                    continue
+            attackable.append(t)
+        if not attackable:
+            self._chase_track_id = 0
+            return None
+        chosen = None
+        if self._chase_track_id > 0 and now < self._chase_hold_until:
+            chosen = next((t for t in attackable if t.track_id == self._chase_track_id), None)
+        if chosen is None:
+            chosen = min(attackable, key=lambda t: t.distance)
+            self._chase_track_id = chosen.track_id
+            self._chase_hold_until = now + self._p["chase_hold_sec"]
+        if chosen.distance > self._p["chase_range_px"]:
+            return None
+        if self._chase_until <= 0.0:
+            self._chase_until = now + self._p["chase_budget_sec"]
+        if now > self._chase_until:
+            # 预算耗尽：放弃追击并进入冷却，避免贴着空气墙来回抽搐。
+            self._chase_until = 0.0
+            self._chase_track_id = 0
+            self._chase_abort_until = now + self._p["chase_abort_cooldown_sec"]
+            return self._decision(False, None, "chase_budget_exhausted")
+        if abs(chosen.dx) < self._p["turn_deadband_px"]:
+            # 正上方/正下方（水平偏移在死区内）：不硬按某个方向原地蹭，
+            # 保持掌权原地等目标移动，由上面的追击预算兜底防永久停摆。
+            return self._decision(True, None, "chase_aligned", target=chosen)
+        key = KEY_RIGHT if chosen.dx > 0 else KEY_LEFT
+        request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
+        return self._decision(True, request, "chase", target=chosen)
+
+    def _chase_dy_band(self) -> tuple[float, float]:
+        """追击的垂直带 (min, max)；配置优先，未配置时回退旧口径（框 + 24px 余量）。"""
+        if "chase_dy_min_px" in self._p and "chase_dy_max_px" in self._p:
+            return self._p["chase_dy_min_px"], self._p["chase_dy_max_px"]
+        box = self.reach_box()
+        limit = 96.0 if not box else max(float(box["up"]), float(box["down"])) + 24.0
+        return -limit, limit
+
+    def _aoe_pending_choices(
+        self, targets: list[MonsterTarget], now: float
+    ) -> list[SkillChoice]:
+        """原地选不出技能时，列出可尝试聚怪走位的 ``aoe_only`` 技能候选。
+
+        只收因 ``aoe_min_targets`` 门槛被过滤、且冷却已就绪的技能；当前框内
+        已达标的不收（那是 ``select()`` 的正常路径）。
+        """
+        pending: list[SkillChoice] = []
+        for skill in self._skills.skills:
+            if skill.mode != MODE_AOE:
+                continue
+            if now < self._cooldowns.get(skill.name, 0.0):
+                continue
+            inside = tuple(
+                target
+                for target in targets
+                if target.attackable and in_skill_box(target, skill.box)
+            )
+            if len(inside) >= skill.aoe_min_targets:
+                continue
+            pending.append(SkillChoice(skill=skill, targets=inside))
+        return pending
+
+    def _reposition_for_aoe(
+        self,
+        world: WorldState,
+        targets: list[MonsterTarget],
+        choice: SkillChoice,
+        now: float,
+    ) -> CombatDecision | None:
+        """AoE 站位不足时先走位：扫描最优站位，朝它移动一帧。
+
+        与 ``_chase()`` 对称的预算与冷却兜底：``best_aoe_stand()`` 可能给出当前
+        平台不可达的站位（受同高隔壁平台或空气墙影响），不能一直顶着平台边缘空走。
+        扫描范围同时受当前平台边界钳位；预算耗尽后进入 ``aoe_reposition_cooldown_sec``
+        冷却，冷却期内跳过 AoE 走位微调，回退为原地正常出手/常规决策。
+        """
+        if now < self._aoe_abort_until:
+            self._aoe_until = 0.0
+            return None
+        player_cx = _player_cx(targets)
+        if player_cx is None:
+            self._aoe_until = 0.0
+            return None
+        bounds = self._current_platform_bounds(world)
+        x_min = x_max = None
+        if bounds is not None:
+            lo, hi = bounds
+            wx = float(world.wx)
+            # 平台边界是世界坐标，扫描线在主画面坐标上进行，按角色当前偏移换算。
+            # 刚切图/wx 尚未同步时 wx 可能落在当前平台范围外：放弃钳位退回无边界
+            # 扫描，避免拿错位的边界把全部候选站位钳掉（滚动镜头大图尤其要防）。
+            if math.isfinite(wx) and math.isfinite(player_cx) and lo <= wx <= hi:
+                offset = player_cx - wx
+                x_min = lo + offset
+                x_max = hi + offset
+        stand = best_aoe_stand(
+            targets,
+            choice.skill.box,
+            player_cx,
+            step_px=self._p["aoe_scan_step_px"],
+            radius_px=self._p["aoe_scan_radius_px"],
+            x_min=x_min,
+            x_max=x_max,
+        )
+        required = max(1, choice.skill.aoe_min_targets)
+        if stand.count <= len(choice.targets) or stand.count < required:
+            self._aoe_until = 0.0
+            return None  # 当前站位已是最优 / 挪位也达不到门槛，走常规决策
+        delta = stand.x - player_cx
+        if abs(delta) < self._p["aoe_scan_step_px"]:
+            self._aoe_until = 0.0
+            return None
+        if self._aoe_until <= 0.0:
+            self._aoe_until = now + self._p["aoe_reposition_budget_sec"]
+        if now > self._aoe_until:
+            # 预算耗尽：放弃本次 AoE 走位并进入冷却，本帧回退为原地正常出手/决策。
+            self._aoe_until = 0.0
+            self._aoe_abort_until = now + self._p["aoe_reposition_cooldown_sec"]
+            return None
+        key = KEY_RIGHT if delta > 0 else KEY_LEFT
+        request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
+        return self._decision(
+            True, request, "aoe_reposition", skill=choice.skill.name, aoe_stand_x=stand.x
+        )
+
+    # ---- 输出 -----------------------------------------------------------
+
+    def _decision(
+        self,
+        active: bool,
+        request: KeyRequest | None,
+        reason: str,
+        *,
+        target: MonsterTarget | None = None,
+        skill: str = "",
+        aoe_stand_x: float | None = None,
+        cast_locked: bool = False,
+    ) -> CombatDecision:
+        self.last_reason = reason
+        return CombatDecision(
+            active=active,
+            request=request,
+            reason=reason,
+            target_track_id=None if target is None else target.track_id,
+            skill=skill,
+            aoe_stand_x=aoe_stand_x,
+            cast_locked=cast_locked,
+        )
+
+
+def _player_cx(targets: list[MonsterTarget]) -> float | None:
+    """由任一目标反推角色主画面 x（`cx - dx`），无目标时 None。"""
+    for target in targets:
+        return target.cx - target.dx
+    return None

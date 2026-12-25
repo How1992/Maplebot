@@ -1,0 +1,81 @@
+{
+  "model_path": "D:\\Xmapauto\\moxing\\detect_20261221_121208\\weights\\best.onnx",
+  "meta_path": "",
+  "providers": [
+    "DmlExecutionProvider",
+    "CPUExecutionProvider"
+  ],
+  "provider_options": {
+    "DmlExecutionProvider": {
+      "device_id": 0
+    }
+  },
+  "session_options": {
+    "intra_op_num_threads": 2
+  },
+  "imgsz": 800,
+  "conf_threshold": 0.75,
+  "nms_iou": 0.45,
+  "max_det": 30,
+  "monster_class_ids": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13
+  ],
+  "drop_class_ids": [],
+  "player_facing": {
+    "14": "left",
+    "15": "right",
+    "16": "center"
+  },
+  "hud_exclusion_rect": [
+    0.0,
+    0.86,
+    1.0,
+    0.14
+  ],
+  "exclude_minimap": true,
+  "inference_interval_sec": 0.05,
+  "max_batch_age_sec": 0.5,
+  "max_bridge_frames": 30,
+  "attack_bridge_tolerance_px": 12.0,
+  "player_gate_min_px": 220.0,
+  "player_gate_speed_px_per_sec": 900.0,
+  "cv_player": {
+    "template_dir": "assets/templates",
+    "inference_interval_sec": 0.03,
+    "max_result_age_sec": 0.5,
+    "attack_lock_sec": 0.45,
+    "player_localization_mode": "legacy",
+    "max_step_speed_px_per_sec": 900.0,
+    "max_step_min_px": 90.0,
+    "cv_yolo_max_gap_px": 80.0,
+    "min_feet_y_px": 28.0
+  },
+  "rune": {
+    "enabled": true,
+    "template_path": "assets/templates/rune_minimap.png",
+    "threshold": 0.8,
+    "scan_hz": 4.0
+  },
+  "flow": {
+    "width": 480,
+    "preset": "fast",
+    "grid_step": 16,
+    "inlier_tolerance_px": 3.0,
+    "min_inlier_ratio": 0.35,
+    "camera_jump_px": 60.0,
+    "max_offset_px": 400.0
+  }
+}

@@ -1,0 +1,2729 @@
+"""T6.1/T6.2 右侧配置区：五业务 Tab + 物理标定 Tab。
+
+职责边界（与《UI架构》一致）：
+
+- 只读状态：通过 ``snapshot_provider`` 拿 10~15Hz 的 ``UIStateSnapshot``，
+  通过 ``penalty_provider`` 拿失败边惩罚表的只读副本；
+- 写配置：只做小体积 JSON 的原子写（``ui_tools.config_io``），然后调用
+  ``command_sink(kind, payload)`` 往 ``CommandInbox`` 投递一条指令；
+- **绝不** import runtime/engine，也绝不调用 Navigator / StateEstimator / InputService。
+
+「即时生效」分两类：
+- 打怪/技能、安全阈值、事件、航点、禁用边：保存后立即 post reload 指令热生效；
+- YOLO 模型、采集卡、状态栏 ROI、告警模板、硬件串口：保存后下次启动生效，
+  面板上明确标注，避免误以为已经切换。
+"""
+
+from __future__ import annotations
+
+import html
+import math
+import time
+
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from brain.buff import DEFAULT_PROFILE_PATH as DEFAULT_BUFF_PROFILE_PATH
+from input.keymap import normalize_keys
+from logbus import ERROR, WARN, get_bus
+from planner.skill_catalog import (
+    DEFAULT_BUFF_RENEW_LEAD_SEC,
+    DEFAULT_CATALOG_PATH,
+    SKILL_COLUMNS,
+    SKILL_MODE_AOE,
+    SKILL_MODE_COEXIST,
+    SKILL_MODE_SINGLE,
+    Catalog,
+    build_buff_entries,
+    build_combat_entries,
+    job_name,
+)
+from ui_tools.config_io import (
+    CONFIG_DIR,
+    edge_key_from_list,
+    edge_key_to_list,
+    load_character_profile,
+    load_edge_blacklist,
+    load_hardware_profile,
+    load_map_waypoints,
+    read_json,
+    save_character_profile,
+    save_edge_blacklist,
+    save_hardware_profile,
+    save_map_waypoints,
+    save_physics_profile,
+    write_json_atomic,
+)
+from ui_tools.labels import (
+    RESULT_LABELS,
+    SNAPSHOT_STALE_SEC,
+    action_label,
+    buff_phase_label,
+    calib_phase_label,
+    link_status_parts,
+    owner_label,
+    skill_mode_label,
+    skill_mode_value,
+    snapshot_stale_text,
+)
+from ui_tools.theme import SPACE_MD, SPACE_SM, SPACE_XS, apply_theme, color as theme_color
+
+_OWNER_COLORS = {
+    "Safety": "#ff4d4f",
+    "Event": "#ffd23f",
+    "Combat": "#ff9f43",
+    "Patrol": "#3fbf7f",
+    "Override": "#4dd0e1",
+    "Emergency": "#ff4d4f",
+    "Idle": "#4da3ff",
+}
+_TEXT = theme_color("text")
+_MUTED = theme_color("muted")
+_OK = theme_color("success")
+_WARN = theme_color("warning")
+_ERROR = theme_color("danger")
+
+_PAUSE_REASONS = {
+    "startup": "启动后待命（未自动巡逻/打怪，点“恢复运行”开始）",
+    "standby": "待命（允许外部接管，不会自动巡逻/打怪）",
+    "emergency:state_not_ready": "感知长时间未就绪（检查游戏窗口 / 采集卡 / 小地图）",
+    "emergency:perception_stall": "感知线程心跳超时（采集断流或主循环卡死）",
+    "emergency:exception": "主循环异常（具体见 last_error 日志）",
+    "emergency:f12": "手动急停（F12）",
+    "emergency:ui": "手动急停（界面按钮）",
+    "emergency:patrol_exhausted": "巡逻航点全部不可达",
+    "patrol_exhausted": "巡逻航点全部不可达，已停手（允许外部/人工接管）",
+    "pause:ui": "手动暂停（界面按钮）",
+    "ui": "手动暂停（界面按钮）",
+    "state_not_ready": "感知长时间未就绪，已停手（允许外部/人工接管，检查游戏窗口/采集卡/小地图）",
+}
+
+
+def _reason_text(reason: str) -> str:
+    reason = str(reason or "").strip()
+    if not reason:
+        return "原因未知（可能是人工暂停或看门狗触发）"
+    if reason.startswith("emergency:exception"):
+        detail = reason.split("|", 1)[1].strip() if "|" in reason else ""
+        return f"主循环异常：{detail}" if detail else "主循环异常（具体见控制台 Traceback）"
+    return _PAUSE_REASONS.get(reason, reason)
+
+
+def _as_float(text: Any, default: float = 0.0) -> float:
+    try:
+        return float(str(text).strip())
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _as_int(text: Any, default: int = 0) -> int:
+    try:
+        return int(float(str(text).strip()))
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _as_bool(text: Any) -> bool:
+    return str(text).strip().lower() in ("1", "true", "yes", "on", "是")
+
+
+def _rect_text(value: Any) -> str:
+    if isinstance(value, (list, tuple)) and len(value) == 4:
+        return ",".join(str(round(float(item), 4)) for item in value)
+    return ""
+
+
+def _rect_value(text: str) -> list[float] | None:
+    parts = [part.strip() for part in str(text).split(",") if part.strip()]
+    if len(parts) != 4:
+        return None
+    try:
+        return [float(part) for part in parts]
+    except ValueError:
+        return None
+
+
+class ControlPanel(QtWidgets.QWidget):
+    """右侧配置栏：业务五 Tab + 物理标定 + 保存/热重载 + 单步测键。"""
+
+    def __init__(
+        self,
+        *,
+        snapshot_provider: Callable[[], Any] | None = None,
+        command_sink: Callable[[str, dict], Any] | None = None,
+        penalty_provider: Callable[[], dict] | None = None,
+        on_render_toggle: Callable[[bool], None] | None = None,
+        config_dir: Path | str | None = None,
+        frame_provider: Callable[[], Any] | None = None,
+        log_bus: Any | None = None,
+        skill_catalog_path: Path | str | None = None,
+        parent: QtWidgets.QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        apply_theme()
+        self._snapshot_provider = snapshot_provider
+        self._sink = command_sink
+        self._penalty_provider = penalty_provider
+        self._on_render_toggle = on_render_toggle
+        self._frame_provider = frame_provider
+        # 日志页：只读统一日志总线的增量，不碰引擎；测试可注入独立总线。
+        self._log_bus = log_bus if log_bus is not None else get_bus()
+        self._log_seq = 0
+        self._config_dir = Path(config_dir) if config_dir is not None else CONFIG_DIR
+        self._vision_path = self._config_dir / "vision_profile.json"
+        self._capture_path = self._config_dir / "capture_profile.json"
+        self._combat_path = self._config_dir / "combat_profile.json"
+        self._safety_path = self._config_dir / "safety_profile.json"
+        self._event_path = self._config_dir / "event_profile.json"
+        self._waypoint_path = self._config_dir / "waypoints.json"
+        self._blacklist_path = self._config_dir / "edge_blacklist.json"
+        self._hardware_path = self._config_dir / "hardware_profile.json"
+        self._physics_path = self._config_dir / "physics_profile.json"
+        self._buff_path = self._config_dir / "buff_profile.json"
+        self._character_path = self._config_dir / "character_profile.json"
+        self._skill_catalog_path = (
+            Path(skill_catalog_path) if skill_catalog_path is not None else DEFAULT_CATALOG_PATH
+        )
+        self._catalog: Catalog | None = None
+        self._catalog_error = ""
+        self._character_profile: dict[str, Any] = load_character_profile(self._character_path)
+        self._job_loading = False
+        self._filling_tables = False
+        self._skill_meta: list[dict[str, Any]] = []
+        self._skill_default_ranges: list[tuple[float, float, float, float] | None] = []
+        self._buff_meta: list[dict[str, Any]] = []
+        self._map_id: int | None = None
+        self._waypoints: list[dict[str, Any]] = []
+        self._blacklist: set[tuple] = set()
+        self._calibration_info: dict = {}
+        self._last_calib_result = None
+        self._last_penalty_at = 0.0
+        self._last_owner = ""
+        self._last_link_text = ""
+        self._key_test_buttons: list[QtWidgets.QPushButton] = []
+        self._perception_fields: dict[str, QtWidgets.QWidget] = {}
+        self._capture_fields: dict[str, QtWidgets.QWidget] = {}
+        self._combat_fields: dict[str, QtWidgets.QWidget] = {}
+        self._skill_table: QtWidgets.QTableWidget
+        self._safety_fields: dict[str, QtWidgets.QWidget] = {}
+        self._alert_fields: dict[str, QtWidgets.QWidget] = {}
+        self._hardware_fields: dict[str, QtWidgets.QWidget] = {}
+        self._waypoint_table: QtWidgets.QTableWidget
+        self._penalty_table: QtWidgets.QTableWidget
+        self._blacklist_list: QtWidgets.QListWidget
+        self._map_label = QtWidgets.QLabel("当前地图：—")
+        self._map_label.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
+
+        self.setMinimumWidth(400)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACE_SM)
+
+        # 顶栏状态卡：掌权徽章 + 启停/急停 + 连接/告警（指令仍只经 command_sink）。
+        status_card = QtWidgets.QFrame()
+        status_card.setObjectName("card")
+        status_outer = QtWidgets.QVBoxLayout(status_card)
+        status_outer.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_SM)
+        status_outer.setSpacing(SPACE_XS)
+
+        header = QtWidgets.QHBoxLayout()
+        header.setSpacing(SPACE_SM)
+        self._owner_label = QtWidgets.QLabel("掌权=—")
+        self._owner_label.setStyleSheet(
+            f"color:{_TEXT}; font-weight:600;"
+            f" border:1px solid {theme_color('border_strong')};"
+            " border-radius:9px; padding:2px 10px; background:transparent;"
+        )
+        header.addWidget(self._owner_label)
+        header.addStretch(1)
+        self._resume_button = QtWidgets.QPushButton("恢复运行")
+        self._resume_button.setObjectName("primary")
+        self._standby_button = QtWidgets.QPushButton("待命")
+        self._standby_button.setObjectName("ghost")
+        self._pause_button = QtWidgets.QPushButton("暂停")
+        self._pause_button.setObjectName("ghost")
+        self._emergency_button = QtWidgets.QPushButton("急停")
+        self._emergency_button.setObjectName("danger")
+        self._resume_button.setToolTip("解除暂停/急停并重新开始巡逻")
+        self._standby_button.setToolTip("不打怪/不巡逻，但允许 Gpctrk2 等外部接管鼠标")
+        self._pause_button.setToolTip("全松键并停止移动，感知与统计继续运行")
+        self._emergency_button.setToolTip("最高优先级：全松键、清路线、暂停引擎")
+        self._resume_button.clicked.connect(self._post_resume)
+        self._standby_button.clicked.connect(self._post_standby)
+        self._pause_button.clicked.connect(self._post_pause)
+        self._emergency_button.clicked.connect(self._post_emergency)
+        for button in (
+            self._resume_button,
+            self._standby_button,
+            self._pause_button,
+            self._emergency_button,
+        ):
+            header.addWidget(button)
+        status_outer.addLayout(header)
+        # T7.1 连接状态：LKVM 共享内存出帧 + 外部接管端口（只读快照，不碰引擎）。
+        self._link_label = QtWidgets.QLabel("连接：—")
+        self._link_label.setTextFormat(QtCore.Qt.RichText)
+        self._link_label.setWordWrap(True)
+        self._link_label.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
+        self._link_label.setToolTip("共享内存出帧状态 / 外部接管端口连接状态")
+        self._link_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+        )
+        status_outer.addWidget(self._link_label)
+        # 采集/感知线程停滞的红色告警：快照超过阈值没更新时必须显式可见。
+        self._stale_label = QtWidgets.QLabel("")
+        self._stale_label.setWordWrap(True)
+        self._stale_label.setStyleSheet(f"color:{_ERROR}; font-size:11px; font-weight:bold;")
+        self._stale_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+        )
+        self._stale_label.hide()
+        status_outer.addWidget(self._stale_label)
+        self._resume_button.setEnabled(False)
+        self._standby_button.setEnabled(False)
+        self._pause_reason_label = QtWidgets.QLabel("")
+        self._pause_reason_label.setWordWrap(True)
+        # 宽度提示不可撑大右侧面板，否则长原因会把文字挤到窗口外。
+        self._pause_reason_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+        )
+        self._pause_reason_label.setStyleSheet(f"color:{_ERROR}; font-size:11px;")
+        self._pause_reason_label.hide()
+        status_outer.addWidget(self._pause_reason_label)
+        self._resume_requested_at: float | None = None
+        layout.addWidget(status_card)
+
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setObjectName("panelTabs")
+        self.tabs.setDocumentMode(True)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.addTab(self._build_perception_tab(), "感知与模型")
+        self.tabs.addTab(self._build_combat_tab(), "打怪与技能")
+        self.tabs.addTab(self._build_map_tab(), "地图与航点")
+        self.tabs.addTab(self._build_safety_tab(), "安全与测谎")
+        self.tabs.addTab(self._build_hardware_tab(), "硬件与双机")
+        self.tabs.addTab(self._build_calibration_tab(), "物理标定")
+        self.tabs.addTab(self._build_log_tab(), "日志")
+        layout.addWidget(self.tabs, 1)
+        self.status = QtWidgets.QLabel("就绪：配置改动按“生效方式”提示")
+        self.status.setWordWrap(True)
+        self.status.setStyleSheet(self._status_qss(_MUTED))
+        layout.addWidget(self.status)
+
+        self._load_all()
+
+    # ---- 指令与状态上报 -------------------------------------------------
+
+    def _command(self, kind: str, payload: dict | None = None) -> None:
+        if self._sink is None:
+            return
+        try:
+            self._sink(kind, dict(payload or {}))
+        except Exception as exc:  # UI 线程绝不因指令通道异常崩溃
+            self._status(f"指令投递失败: {type(exc).__name__}: {exc}", _ERROR)
+
+    @staticmethod
+    def _status_qss(color: str) -> str:
+        """底部状态条：统一底板 + 按级别着色。"""
+        return (
+            f"color:{color}; font-size:11px;"
+            f" background:{theme_color('surface_raised')};"
+            f" border:1px solid {theme_color('border')};"
+            " border-radius:6px; padding:6px 8px;"
+        )
+
+    def _status(self, text: str, color: str = _OK) -> None:
+        self.status.setText(text)
+        self.status.setStyleSheet(self._status_qss(color))
+
+    @staticmethod
+    def _link_html(shm: Any, override: Any) -> str:
+        """连接摘要：共享内存出帧 + 外部接管端口，按级别着色。"""
+        colors = {"ok": _OK, "warn": _WARN, "off": _MUTED, "error": _ERROR}
+        body = " · ".join(
+            f'<span style="color:{colors.get(level, _MUTED)}">{text}</span>'
+            for text, level in link_status_parts(shm, override)
+        )
+        return f'<span style="color:{_MUTED}">连接：</span>{body}'
+
+    @staticmethod
+    def _link_tooltip(shm: Any, override: Any) -> str:
+        shm_info = dict(shm or {})
+        override_info = dict(override or {})
+        shm_text = (
+            f"共享内存：{'启用' if shm_info.get('enabled') else '未启用'}"
+            f"  段名={shm_info.get('name', '—')}"
+            f"  pid={shm_info.get('pid', 0)}"
+            f"  槽={shm_info.get('slot_size', 0)}B"
+            f"  seq={shm_info.get('seq', 0)}"
+            f"  发布={shm_info.get('publishes', 0)}"
+            f"  丢弃={shm_info.get('skipped', 0)}"
+            f"  目标帧率={float(shm_info.get('target_fps') or 0.0):g}fps"
+            f"  错误={shm_info.get('last_error') or '无'}"
+        )
+        override_text = (
+            f"外部接管：{'启用' if override_info.get('enabled') else '未启用'}"
+            f"  监听={'是' if override_info.get('listening') else '否'}"
+            f"  端口={override_info.get('port', 0)}"
+            f"  已连接={'是' if override_info.get('owner_connected') else '否'}"
+            f"  租约={float(override_info.get('lease_ms') or 0.0):.0f}ms"
+            f"  命令={override_info.get('commands', 0)}"
+            f"  拒绝={override_info.get('rejected', 0)}"
+        )
+        return f"{shm_text}\n{override_text}"
+
+    def _post_pause(self) -> None:
+        self._resume_requested_at = None
+        self._command("pause", {"reason": "ui"})
+        self._status("已请求暂停（全松键）", _WARN)
+
+    def _post_standby(self) -> None:
+        self._resume_requested_at = None
+        self._command("standby", {"reason": "ui"})
+        self._status("已请求进入待命（不打怪，允许外部接管）", _WARN)
+
+    def _post_resume(self) -> None:
+        self._resume_requested_at = time.perf_counter()
+        self._command("resume")
+        self._status("已请求恢复运行，等待引擎确认…", _WARN)
+
+    def _post_emergency(self) -> None:
+        self._resume_requested_at = None
+        self._command("emergency", {"reason": "ui"})
+        self._status("已请求急停（全松键 + 清路线）", _ERROR)
+
+    # ---- 构建控件助手 ---------------------------------------------------
+
+    @staticmethod
+    def _line(value: Any = "") -> QtWidgets.QLineEdit:
+        return QtWidgets.QLineEdit("" if value is None else str(value))
+
+    @staticmethod
+    def _spin(value: float, low: float, high: float, step: float = 1.0, decimals: int = 2):
+        widget = QtWidgets.QDoubleSpinBox()
+        widget.setRange(low, high)
+        widget.setDecimals(decimals)
+        widget.setSingleStep(step)
+        widget.setValue(float(value))
+        return widget
+
+    @staticmethod
+    def _int_spin(value: int, low: int, high: int, step: int = 1):
+        widget = QtWidgets.QSpinBox()
+        widget.setRange(low, high)
+        widget.setSingleStep(step)
+        widget.setValue(int(value))
+        return widget
+
+    @staticmethod
+    def _check(text: str, checked: bool) -> QtWidgets.QCheckBox:
+        widget = QtWidgets.QCheckBox(text)
+        widget.setChecked(bool(checked))
+        return widget
+
+    @staticmethod
+    def _form() -> QtWidgets.QFormLayout:
+        layout = QtWidgets.QFormLayout()
+        layout.setLabelAlignment(QtCore.Qt.AlignRight)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
+        return layout
+
+    @staticmethod
+    def _hint(text: str) -> QtWidgets.QLabel:
+        label = QtWidgets.QLabel(text)
+        label.setWordWrap(True)
+        label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        label.setStyleSheet(f"color:{_MUTED};")
+        return label
+
+    def _save_button(self, slot, text: str = "保存") -> QtWidgets.QPushButton:
+        button = QtWidgets.QPushButton(text)
+        button.clicked.connect(slot)
+        return button
+
+    @staticmethod
+    def _tab_page(title: str, layout: QtWidgets.QLayout | None = None) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        outer = QtWidgets.QVBoxLayout(page)
+        outer.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_MD)
+        outer.setSpacing(SPACE_SM)
+        head = QtWidgets.QLabel(title)
+        head.setStyleSheet(f"color:{_TEXT}; font-weight:600; font-size:13px;")
+        outer.addWidget(head)
+        if layout is not None:
+            outer.addLayout(layout)
+        return page
+
+    @staticmethod
+    def _card(title: str, hint: str = "") -> tuple[QtWidgets.QFrame, QtWidgets.QVBoxLayout]:
+        """卡片容器：返回 (卡片, 内容布局)，内容布局用于放表单/表格。"""
+        card = QtWidgets.QFrame()
+        card.setObjectName("card")
+        body = QtWidgets.QVBoxLayout(card)
+        body.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
+        body.setSpacing(SPACE_SM)
+        head = QtWidgets.QLabel(title)
+        head.setObjectName("cardTitle")
+        body.addWidget(head)
+        if hint:
+            note = QtWidgets.QLabel(hint)
+            note.setObjectName("cardHint")
+            note.setWordWrap(True)
+            body.addWidget(note)
+        return card, body
+
+    @staticmethod
+    def _footer(*buttons: QtWidgets.QWidget) -> QtWidgets.QHBoxLayout:
+        """卡片底部按钮行：右对齐，主操作放最右。"""
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(SPACE_SM)
+        row.addStretch(1)
+        for button in buttons:
+            row.addWidget(button)
+        return row
+
+    @staticmethod
+    def _scroll(page: QtWidgets.QWidget) -> QtWidgets.QScrollArea:
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setWidget(page)
+        return scroll
+
+    def _confirm(self, text: str, slot) -> None:
+        """危险操作二次确认；取消时不触发任何指令。"""
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "确认操作",
+            text,
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No,
+        )
+        if answer == QtWidgets.QMessageBox.Yes:
+            slot()
+
+    @staticmethod
+    def _polish_table(table: QtWidgets.QTableWidget) -> None:
+        table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(28)
+
+    @staticmethod
+    def _fit_table_columns(table: QtWidgets.QTableWidget) -> None:
+        table.resizeColumnsToContents()
+        header = table.horizontalHeader()
+        for column in range(table.columnCount()):
+            width = max(table.sizeHintForColumn(column), header.sectionSizeHint(column)) + 12
+            table.setColumnWidth(column, max(26, width))
+
+    # ---- Tab 1：感知与模型 ----------------------------------------------
+
+    def _build_perception_tab(self) -> QtWidgets.QWidget:
+        page = self._tab_page("感知与模型 · 保存后下次启动生效")
+
+        model_card, model_body = self._card("模型推理")
+        model_form = self._form()
+        self._perception_fields = {
+            "model_path": self._line(),
+            "providers": self._line(),
+            "imgsz": self._int_spin(800, 320, 1920, 32),
+            "conf_threshold": self._spin(0.35, 0.01, 0.99, 0.01, 3),
+            "nms_iou": self._spin(0.45, 0.01, 0.99, 0.01, 3),
+            "max_det": self._int_spin(100, 1, 300),
+            "hud_exclusion_rect": self._line(),
+            "exclude_minimap": self._check("小地图区域从怪物推理中排除", True),
+        }
+        model_form.addRow("模型路径（best.onnx / 模型目录 / best.pt）", self._perception_fields["model_path"])
+        model_form.addRow("推理执行器（逗号分隔）", self._perception_fields["providers"])
+        model_form.addRow("输入尺寸（imgsz）", self._perception_fields["imgsz"])
+        model_form.addRow("置信度阈值", self._perception_fields["conf_threshold"])
+        model_form.addRow("重叠抑制 IoU", self._perception_fields["nms_iou"])
+        model_form.addRow("最大检测数", self._perception_fields["max_det"])
+        model_form.addRow("HUD 排除区（x,y,w,h）", self._perception_fields["hud_exclusion_rect"])
+        model_form.addRow(self._perception_fields["exclude_minimap"])
+        model_body.addLayout(model_form)
+
+        capture_card, capture_body = self._card("采集卡")
+        capture_form = self._form()
+        self._capture_fields = {
+            "device_index": self._int_spin(0, 0, 16),
+            "backend": self._line("dshow"),
+            "width": self._int_spin(1920, 320, 7680, 16),
+            "height": self._int_spin(1080, 240, 4320, 16),
+            "fps": self._int_spin(60, 1, 240),
+            "roi": self._line(),
+        }
+        capture_form.addRow("设备序号", self._capture_fields["device_index"])
+        capture_form.addRow("采集后端（dshow/msmf）", self._capture_fields["backend"])
+        capture_form.addRow("采集宽度", self._capture_fields["width"])
+        capture_form.addRow("采集高度", self._capture_fields["height"])
+        capture_form.addRow("采集帧率", self._capture_fields["fps"])
+        capture_form.addRow("采集区域 x,y,w,h", self._capture_fields["roi"])
+        capture_body.addLayout(capture_form)
+
+        preview_card, preview_body = self._card("预览与省流")
+        self._render_check = self._check("挂机时关闭画面渲染（省流，仅影响预览）", False)
+        self._render_check.toggled.connect(self._on_render_toggled)
+        preview_body.addWidget(self._render_check)
+
+        page.layout().addWidget(model_card)
+        page.layout().addWidget(capture_card)
+        page.layout().addWidget(preview_card)
+        page.layout().addLayout(
+            self._footer(self._save_button(self._save_perception, "保存感知/采集配置"))
+        )
+        page.layout().addWidget(
+            self._hint("模型、执行器、采集卡句柄不能热插拔；保存后需重启程序才会切换。")
+        )
+        page.layout().addStretch(1)
+        return page
+
+    def _save_perception(self) -> None:
+        try:
+            vision = read_json(self._vision_path, {}) or {}
+            vision.update(
+                model_path=str(self._perception_fields["model_path"].text()).strip(),
+                providers=[
+                    item.strip()
+                    for item in str(self._perception_fields["providers"].text()).split(",")
+                    if item.strip()
+                ],
+                imgsz=int(self._perception_fields["imgsz"].value()),
+                conf_threshold=float(self._perception_fields["conf_threshold"].value()),
+                nms_iou=float(self._perception_fields["nms_iou"].value()),
+                max_det=int(self._perception_fields["max_det"].value()),
+                exclude_minimap=bool(self._perception_fields["exclude_minimap"].isChecked()),
+            )
+            rect = _rect_value(str(self._perception_fields["hud_exclusion_rect"].text()))
+            if rect is not None:
+                vision["hud_exclusion_rect"] = rect
+            write_json_atomic(self._vision_path, vision)
+
+            capture = read_json(self._capture_path, {}) or {}
+            capture.update(
+                device_index=int(self._capture_fields["device_index"].value()),
+                backend=str(self._capture_fields["backend"].text()).strip() or "dshow",
+                width=int(self._capture_fields["width"].value()),
+                height=int(self._capture_fields["height"].value()),
+                fps=int(self._capture_fields["fps"].value()),
+            )
+            roi = _rect_value(str(self._capture_fields["roi"].text()))
+            if roi is not None:
+                capture["roi"] = [int(round(value)) for value in roi]
+            write_json_atomic(self._capture_path, capture)
+        except Exception as exc:
+            self._status(f"保存失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._status("已保存感知/采集配置（模型与采集卡：下次启动生效）", _WARN)
+
+    def _on_render_toggled(self, checked: bool) -> None:
+        if self._on_render_toggle is not None:
+            self._on_render_toggle(bool(checked))
+
+    # ---- Tab 2：打怪与技能 ----------------------------------------------
+
+    def _build_combat_tab(self) -> QtWidgets.QWidget:
+        page = self._tab_page("打怪与技能 · 保存后立即热重载")
+
+        job_card, job_body = self._card("角色与职业", "选择职业后载入对应技能与 Buff；勾选要用的并填写按键后保存。")
+        job_row = QtWidgets.QHBoxLayout()
+        job_row.setSpacing(SPACE_SM)
+        job_row.addWidget(QtWidgets.QLabel("职业"))
+        self._job_combo = QtWidgets.QComboBox()
+        self._job_combo.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self._job_combo.currentIndexChanged.connect(self._on_job_changed)
+        job_row.addWidget(self._job_combo, 1)
+        job_body.addLayout(job_row)
+
+        option_row = QtWidgets.QHBoxLayout()
+        option_row.setSpacing(SPACE_SM)
+        self._include_prev_check = self._check("含前置职业", True)
+        self._include_prev_check.toggled.connect(self._on_job_option_changed)
+        option_row.addWidget(self._include_prev_check)
+        option_row.addWidget(QtWidgets.QLabel("续杯提前"))
+        self._buff_lead_spin = self._spin(DEFAULT_BUFF_RENEW_LEAD_SEC, 0.0, 120.0, 0.5, 1)
+        self._buff_lead_spin.setSuffix("秒")
+        self._buff_lead_spin.setFixedWidth(78)
+        option_row.addWidget(self._buff_lead_spin)
+        self._load_job_button = self._save_button(self._on_load_job_clicked, "重新载入")
+        option_row.addWidget(self._load_job_button)
+        option_row.addStretch(1)
+        job_body.addLayout(option_row)
+        self._job_note = self._hint("正在读取技能目录…")
+        self._job_note.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        job_body.addWidget(self._job_note)
+
+        param_card, param_body = self._card("打怪参数")
+        form = self._form()
+        specs = (
+            ("stand_max_vy_px", 40.0, 0.0, 500.0, 1.0),
+            ("min_targets", 1.0, 1.0, 20.0, 1.0),
+            ("hold_attack_sec", 0.1, 0.0, 2.0, 0.01),
+            ("lock_hold_sec", 0.15, 0.0, 3.0, 0.01),
+            ("chase_budget_sec", 1.2, 0.0, 10.0, 0.1),
+            ("chase_abort_cooldown_sec", 2.0, 0.0, 30.0, 0.1),
+            ("chase_range_px", 320.0, 0.0, 2000.0, 10.0),
+            ("key_ttl_sec", 0.15, 0.02, 1.0, 0.01),
+            ("aoe_scan_step_px", 10.0, 1.0, 100.0, 1.0),
+            ("aoe_scan_radius_px", 200.0, 0.0, 1000.0, 10.0),
+        )
+        self._combat_fields = {}
+        labels = {
+            "stand_max_vy_px": "站立最大竖直速度（px/s）",
+            "min_targets": "触发攻击的最少目标数",
+            "hold_attack_sec": "攻击保持窗口（秒）",
+            "lock_hold_sec": "索敌锁定保持（秒）",
+            "chase_budget_sec": "追怪时间预算（秒）",
+            "chase_abort_cooldown_sec": "追怪放弃冷却（秒）",
+            "chase_range_px": "追怪最大距离（px）",
+            "key_ttl_sec": "按键请求有效期（秒）",
+            "aoe_scan_step_px": "群攻站位扫描步长（px）",
+            "aoe_scan_radius_px": "群攻站位扫描半径（px）",
+        }
+        for key, value, low, high, step in specs:
+            widget = self._spin(value, low, high, step, 3 if step < 1 else 1)
+            widget.setToolTip(key)
+            self._combat_fields[key] = widget
+            form.addRow(labels.get(key, key), widget)
+        self._brain_fields = {
+            "safety_enabled": self._check("安全锁", True),
+            "event_enabled": self._check("地图事件", True),
+            "combat_enabled": self._check("打怪", True),
+        }
+        for key, widget in self._brain_fields.items():
+            form.addRow(widget)
+        param_body.addLayout(form)
+
+        skill_card, skill_body = self._card(
+            "技能列表",
+            "勾选“启用”的技能才会写入运行时；双击单元格修改按键/范围等，改完点“保存并热重载”。",
+        )
+        self._skill_table = QtWidgets.QTableWidget(0, len(SKILL_COLUMNS))
+        self._skill_table.setHorizontalHeaderLabels(
+            ["启用", "技能名", "键", "模式", "前", "后", "上", "下", "前摇", "冷却", "优先", "群攻"]
+        )
+        header = self._skill_table.horizontalHeader()
+        header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(24)
+        self._skill_table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        self._skill_table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        self._skill_table.setMinimumHeight(150)
+        self._polish_table(self._skill_table)
+        self._skill_table.itemChanged.connect(self._on_skill_table_item_changed)
+        skill_body.addWidget(self._skill_table)
+        self._skill_count_label = self._hint("已启用 0 / 共 0")
+        skill_body.addWidget(self._skill_count_label)
+        skill_body.addLayout(
+            self._footer(
+                self._save_button(self._add_skill_row, "添加技能"),
+                self._save_button(self._delete_skill_row, "删除选中技能"),
+                self._save_button(self._save_combat, "保存并热重载"),
+            )
+        )
+        skill_body.addWidget(
+            self._hint(
+                "技能前摇（cast_lock_ms）与射程直接决定“会不会背对怪空放”；"
+                "客户端 WZ 缺少范围的技能会标为 0，启用前需手填一次。"
+            )
+        )
+
+        buff_card, buff_body = self._card(
+            "Buff 定时续杯",
+            "Buff 在配置允许的导航状态内执行（默认可在移动/跳跃中补，绳索上不补）；"
+            "被 Safety/Event/Combat 打断不计为已续杯，短冷却后重试。",
+        )
+        self._buff_fields = {
+            "enabled": self._check("启用 Buff 定时续杯", False),
+            "stable_frames": self._int_spin(6, 1, 120),
+            "max_vx_px": self._spin(25.0, 0.0, 500.0, 1.0, 1),
+            "max_vy_px": self._spin(25.0, 0.0, 500.0, 1.0, 1),
+            "min_gap_sec": self._spin(1.0, 0.0, 60.0, 0.1, 2),
+            "retry_delay_sec": self._spin(2.0, 0.0, 120.0, 0.5, 1),
+            "knockback_enabled": self._check("启用击退/受击恢复守卫", True),
+            "knockback_guard_sec": self._spin(0.6, 0.0, 10.0, 0.1, 2),
+            "knockback_stable_frames": self._int_spin(4, 1, 120),
+        }
+        buff_labels = {
+            "stable_frames": "安全窗口稳定帧数",
+            "max_vx_px": "安全窗口最大水平速度（px/s）",
+            "max_vy_px": "安全窗口最大竖直速度（px/s）",
+            "min_gap_sec": "Buff 最小间隔（秒）",
+            "retry_delay_sec": "被打断后重试冷却（秒）",
+            "knockback_guard_sec": "击退守卫时长（秒）",
+            "knockback_stable_frames": "击退恢复稳定帧数",
+        }
+        buff_body.addWidget(self._buff_fields["enabled"])
+        for key in ("stable_frames", "max_vx_px", "max_vy_px", "min_gap_sec", "retry_delay_sec"):
+            buff_body.addWidget(self._labeled(buff_labels[key], self._buff_fields[key]))
+        self._buff_table = QtWidgets.QTableWidget(0, 7)
+        buff_header = self._buff_table.horizontalHeader()
+        self._buff_table.setHorizontalHeaderLabels(
+            ["名称", "按键", "周期(秒)", "首延", "按键", "硬直", "启用"]
+        )
+        buff_header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        buff_header.setStretchLastSection(False)
+        buff_header.setMinimumSectionSize(24)
+        self._buff_table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        self._buff_table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        self._buff_table.setMinimumHeight(130)
+        self._polish_table(self._buff_table)
+        buff_body.addWidget(self._buff_table)
+        buff_body.addLayout(
+            self._footer(
+                self._save_button(self._add_buff_row, "添加 Buff"),
+                self._save_button(self._delete_buff_row, "删除选中 Buff"),
+                self._save_button(self._save_buff, "保存 Buff 并热重载"),
+            )
+        )
+        self._buff_status = self._hint("Buff 状态：—")
+        buff_body.addWidget(self._buff_status)
+
+        knockback_card, knockback_body = self._card(
+            "击退 / 受击恢复", "检测到位置或速度突变时暂停打怪与巡逻，站稳后自动退出。"
+        )
+        knockback_body.addWidget(self._buff_fields["knockback_enabled"])
+        knockback_body.addWidget(
+            self._labeled(buff_labels["knockback_guard_sec"], self._buff_fields["knockback_guard_sec"])
+        )
+        knockback_body.addWidget(
+            self._labeled(
+                buff_labels["knockback_stable_frames"],
+                self._buff_fields["knockback_stable_frames"],
+            )
+        )
+
+        page.layout().addWidget(job_card)
+        page.layout().addWidget(param_card)
+        page.layout().addWidget(skill_card)
+        page.layout().addWidget(buff_card)
+        page.layout().addWidget(knockback_card)
+        page.layout().addStretch(1)
+        return self._scroll(page)
+
+    @staticmethod
+    def _labeled(text: str, widget: QtWidgets.QWidget) -> QtWidgets.QWidget:
+        box = QtWidgets.QWidget()
+        box.setObjectName("row")
+        layout = QtWidgets.QHBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACE_SM)
+        label = QtWidgets.QLabel(text)
+        label.setStyleSheet(f"color:{_MUTED};")
+        layout.addWidget(label)
+        layout.addWidget(widget, 1)
+        return box
+
+    def _save_combat(self) -> None:
+        try:
+            profile = read_json(self._combat_path, {}) or {}
+            combat = profile.get("combat")
+            if not isinstance(combat, dict):
+                combat = {}
+                profile["combat"] = combat
+            for key, widget in self._combat_fields.items():
+                value = float(widget.value())
+                combat[key] = int(value) if key == "min_targets" else value
+            skills = self._collect_skills()
+            enabled_count = sum(1 for item in skills if item.get("enabled", True))
+            if not skills:
+                self._status("至少保留一个技能，否则 Combat 无法加载", _ERROR)
+                return
+            if not enabled_count:
+                self._status("至少勾选启用一个技能，否则 Combat 无法加载", _ERROR)
+                return
+            combat["skills"] = skills
+            brain = profile.get("brain")
+            if not isinstance(brain, dict):
+                brain = {}
+                profile["brain"] = brain
+            for key, widget in self._brain_fields.items():
+                brain[key] = bool(widget.isChecked())
+            write_json_atomic(self._combat_path, profile)
+            self._save_character_from_ui()
+        except ValueError as exc:
+            self._status(f"保存失败: {exc}", _ERROR)
+            return
+        except Exception as exc:
+            self._status(f"保存失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._command("reload_combat")
+        self._status(
+            f"已保存打怪与技能配置（启用 {enabled_count}/{len(skills)} 个技能），已请求热重载",
+            _OK,
+        )
+
+    def _init_job_selector(self) -> None:
+        self._character_profile = load_character_profile(self._character_path)
+        try:
+            self._catalog = Catalog.load(self._skill_catalog_path)
+            self._catalog_error = ""
+        except Exception as exc:
+            self._catalog = None
+            self._catalog_error = f"{type(exc).__name__}: {exc}"
+        self._job_loading = True
+        self._job_combo.blockSignals(True)
+        self._job_combo.clear()
+        self._job_combo.addItem("请选择职业…", None)
+        if self._catalog is not None:
+            for jid, jname in self._catalog.jobs():
+                self._job_combo.addItem(f"{jname}（{jid}）", jid)
+        profile = self._character_profile
+        saved_job = profile.get("job_id")
+        index = self._job_combo.findData(saved_job) if saved_job is not None else -1
+        self._job_combo.setCurrentIndex(index if index >= 0 else 0)
+        self._job_combo.blockSignals(False)
+        self._include_prev_check.blockSignals(True)
+        self._include_prev_check.setChecked(bool(profile.get("include_previous_jobs", True)))
+        self._include_prev_check.blockSignals(False)
+        self._buff_lead_spin.blockSignals(True)
+        self._buff_lead_spin.setValue(
+            float(profile.get("buff_renew_lead_sec", DEFAULT_BUFF_RENEW_LEAD_SEC))
+        )
+        self._buff_lead_spin.blockSignals(False)
+        self._job_loading = False
+        if self._catalog is None:
+            self._job_combo.setEnabled(False)
+            self._load_job_button.setEnabled(False)
+            self._job_note.setText(f"技能目录不可用：{self._catalog_error}")
+            return
+        self._load_job_button.setEnabled(True)
+        if saved_job is not None and index >= 0:
+            self._load_job_skills(manual=False)
+        else:
+            self._job_note.setText("请选择职业载入对应技能与 Buff")
+
+    def _save_character_from_ui(self) -> None:
+        profile = dict(self._character_profile)
+        if self._catalog is not None:
+            job_id = self._job_combo.currentData()
+            if job_id is not None:
+                profile["job_id"] = int(job_id)
+                profile["job_name"] = job_name(int(job_id))
+            else:
+                profile["job_id"] = None
+                profile["job_name"] = ""
+        profile["include_previous_jobs"] = bool(self._include_prev_check.isChecked())
+        profile["buff_renew_lead_sec"] = float(self._buff_lead_spin.value())
+        save_character_profile(profile, self._character_path)
+        self._character_profile = load_character_profile(self._character_path)
+
+    def _current_job_id(self) -> int | None:
+        if not hasattr(self, "_job_combo"):
+            return None
+        value = self._job_combo.currentData()
+        try:
+            return None if value is None else int(value)
+        except (TypeError, ValueError):
+            return None
+
+    def _on_job_changed(self, *_args) -> None:
+        if self._job_loading:
+            return
+        if self._current_job_id() is None:
+            self._job_note.setText("请选择职业载入对应技能与 Buff")
+            return
+        self._load_job_skills(manual=True)
+
+    def _on_job_option_changed(self, *_args) -> None:
+        if self._job_loading:
+            return
+        if self._catalog is not None and self._current_job_id() is not None:
+            self._load_job_skills(manual=True)
+
+    def _on_load_job_clicked(self) -> None:
+        if self._catalog is None:
+            self._status(f"技能目录不可用: {self._catalog_error}", _ERROR)
+            return
+        if self._current_job_id() is None:
+            self._status("先选择职业", _WARN)
+            return
+        self._load_job_skills(manual=True)
+
+    def _load_job_skills(self, *, manual: bool = True) -> None:
+        if self._catalog is None or self._job_loading:
+            return
+        job_id = self._current_job_id()
+        if job_id is None:
+            return
+        include_prev = bool(self._include_prev_check.isChecked())
+        lead_sec = float(self._buff_lead_spin.value())
+        entries = build_combat_entries(
+            self._catalog,
+            job_id,
+            self._current_skills_loose(),
+            include_previous=include_prev,
+        )
+        buffs = build_buff_entries(
+            self._catalog,
+            job_id,
+            self._current_buffs_loose(),
+            lead_sec=lead_sec,
+            include_previous=include_prev,
+        )
+        self._job_loading = True
+        try:
+            self._fill_skill_table(entries)
+            self._fill_buff_table(buffs)
+        finally:
+            self._job_loading = False
+        counts = self._catalog.filtered_counts(job_id, include_prev)
+        ignored = {
+            key: counts.get(key, 0)
+            for key in ("passive", "movement", "other")
+            if counts.get(key, 0)
+        }
+        ignored_text = (
+            "；忽略 "
+            + "、".join(
+                f"{ {'passive': '被动', 'movement': '移动', 'other': '其他'}.get(key, key) }{value}"
+                for key, value in ignored.items()
+            )
+            if ignored
+            else ""
+        )
+        self._job_note.setText(
+            f"{job_name(job_id)}（{job_id}）· 技能 {len(entries)} 行 / Buff {len(buffs)} 行{ignored_text}"
+        )
+        self._update_skill_count()
+        if manual:
+            self._status(f"已载入职业「{job_name(job_id)}」", _WARN)
+
+    def _on_skill_table_item_changed(self, item) -> None:
+        if self._filling_tables:
+            return
+        if item is not None and item.column() == 0:
+            self._update_skill_count()
+
+    @staticmethod
+    def _check_item(checked: bool) -> QtWidgets.QTableWidgetItem:
+        item = QtWidgets.QTableWidgetItem("")
+        item.setFlags(
+            QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsUserCheckable
+        )
+        item.setCheckState(QtCore.Qt.Checked if checked else QtCore.Qt.Unchecked)
+        return item
+
+    def _row_enabled(self, row: int) -> bool:
+        item = self._skill_table.item(row, 0)
+        return bool(item is not None and item.checkState() == QtCore.Qt.Checked)
+
+    def _update_skill_count(self) -> None:
+        if not hasattr(self, "_skill_count_label"):
+            return
+        total = self._skill_table.rowCount()
+        enabled = sum(1 for row in range(total) if self._row_enabled(row))
+        self._skill_count_label.setText(f"已启用 {enabled} / 共 {total}")
+        color = _ERROR if total and enabled == 0 else _MUTED
+        self._skill_count_label.setStyleSheet(f"color:{color};")
+
+    def _collect_skills(self, *, strict: bool = True) -> list[dict[str, Any]]:
+        skills: list[dict[str, Any]] = []
+        seen_names: set[str] = set()
+        seen_keys: dict[str, str] = {}
+
+        def fail(row: int, name: str, message: str) -> None:
+            if strict:
+                raise ValueError(f"第 {row + 1} 行 {name or '（空名）'}：{message}")
+
+        for row in range(self._skill_table.rowCount()):
+            def cell(column: int) -> str:
+                item = self._skill_table.item(row, column)
+                return "" if item is None else item.text().strip()
+
+            def number(column: int, field: str, default: float) -> float:
+                text = cell(column)
+                if not text:
+                    if strict and enabled:
+                        fail(row, name, f"{field}缺失")
+                    return float(default)
+                try:
+                    value = float(text)
+                except ValueError:
+                    if strict and enabled:
+                        fail(row, name, f"{field}不是数字（{text!r}）")
+                    return float(default)
+                if not math.isfinite(value):
+                    if strict and enabled:
+                        fail(row, name, f"{field}不是有限数值")
+                    return float(default)
+                return value
+
+            enabled = self._row_enabled(row)
+            name = cell(1)
+            if not name:
+                continue
+            if strict:
+                if name in seen_names:
+                    fail(row, name, "技能名重复")
+                seen_names.add(name)
+            key = cell(2).strip().lower()
+            mode_text = cell(3)
+            mode = skill_mode_value(mode_text) if mode_text else SKILL_MODE_SINGLE
+            if strict and enabled and mode not in (
+                SKILL_MODE_SINGLE,
+                SKILL_MODE_AOE,
+                SKILL_MODE_COEXIST,
+            ):
+                fail(row, name, f"模式非法（{mode_text}）")
+            if key:
+                try:
+                    canonical = next(iter(normalize_keys([key])))
+                except ValueError as exc:
+                    if strict and enabled:
+                        fail(row, name, str(exc))
+                    canonical = key
+                if strict and enabled:
+                    if canonical in seen_keys:
+                        fail(row, name, f"按键 {key} 与技能「{seen_keys[canonical]}」重复")
+                    seen_keys[canonical] = name
+            elif strict and enabled:
+                fail(row, name, "已启用但未填写按键")
+            reach_x = number(4, "前射程", 120.0 if strict else 0.0)
+            behind_x = number(5, "后射程", 0.0)
+            reach_y_up = number(6, "上射程", 80.0 if strict else 0.0)
+            reach_y_down = number(7, "下射程", 60.0 if strict else 0.0)
+            cast_lock = number(8, "前摇(毫秒)", 300.0 if strict else 0.0)
+            cooldown = number(9, "冷却(毫秒)", 0.0)
+            priority_text = cell(10)
+            priority = _as_int(priority_text, 10) if priority_text else 10
+            aoe_text = cell(11)
+            aoe_min = _as_int(aoe_text, 1) if aoe_text else 1
+            if strict and enabled:
+                if min(reach_x, behind_x, reach_y_up, reach_y_down) < 0:
+                    fail(row, name, "射程不得为负")
+                if reach_x + behind_x + reach_y_up + reach_y_down <= 0:
+                    fail(row, name, "射程缺失/无效（请填写四向射程或取消启用）")
+                if cast_lock < 0 or cooldown < 0:
+                    fail(row, name, "前摇/冷却不得为负")
+                if priority_text and not priority_text.lstrip("-").isdigit():
+                    fail(row, name, f"优先不是整数（{priority_text!r}）")
+                if aoe_text and not aoe_text.lstrip("-").isdigit():
+                    fail(row, name, f"群攻数不是整数（{aoe_text!r}）")
+                if aoe_min < 1:
+                    fail(row, name, "群攻数必须 ≥ 1")
+            meta = dict(self._skill_meta[row]) if row < len(self._skill_meta) else {}
+            entry: dict[str, Any] = dict(meta)
+            entry.update(
+                {
+                    "name": name,
+                    "key": key,
+                    "enabled": bool(enabled),
+                    "mode": mode or SKILL_MODE_SINGLE,
+                    "reach_x_px": reach_x,
+                    "behind_x_px": behind_x,
+                    "reach_y_up_px": reach_y_up,
+                    "reach_y_down_px": reach_y_down,
+                    "cast_lock_ms": cast_lock,
+                    "cooldown_ms": cooldown,
+                    "priority": priority,
+                    "aoe_min_targets": max(1, aoe_min),
+                }
+            )
+            entry.setdefault("display_name", name)
+            if meta.get("skill_id") is not None:
+                entry["skill_id"] = meta["skill_id"]
+            current_ranges = (reach_x, behind_x, reach_y_up, reach_y_down)
+            defaults = (
+                self._skill_default_ranges[row]
+                if row < len(self._skill_default_ranges)
+                else None
+            )
+            changed_ranges = defaults is not None and tuple(
+                round(value, 3) for value in current_ranges
+            ) != tuple(round(float(value), 3) for value in defaults)
+            if changed_ranges or (
+                meta.get("range_source") == "missing" and sum(current_ranges) > 0
+            ):
+                entry["range_source"] = "manual"
+                entry["calibrated"] = True
+            if "range_source" not in entry:
+                entry["range_source"] = (
+                    "manual" if sum(current_ranges) > 0 else "missing"
+                )
+            skills.append(entry)
+        return skills
+
+    def _current_skills_loose(self) -> list[dict[str, Any]]:
+        try:
+            return self._collect_skills(strict=False)
+        except Exception:
+            return []
+
+    def _current_buffs_loose(self) -> list[dict[str, Any]]:
+        try:
+            return self._collect_buffs(strict=False)
+        except Exception:
+            return []
+
+    def _add_skill_row(self) -> None:
+        row = self._skill_table.rowCount()
+        self._filling_tables = True
+        self._skill_table.insertRow(row)
+        defaults = (
+            "new_skill",
+            "ctrl",
+            "单体",
+            "120",
+            "0",
+            "80",
+            "60",
+            "300",
+            "0",
+            "10",
+            "1",
+        )
+        self._skill_table.setItem(row, 0, self._check_item(True))
+        for column, value in enumerate(defaults, start=1):
+            self._skill_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
+        self._skill_meta.append({})
+        self._skill_default_ranges.append(None)
+        self._filling_tables = False
+        self._fit_table_columns(self._skill_table)
+        self._update_skill_count()
+
+    def _delete_skill_row(self) -> None:
+        row = self._skill_table.currentRow()
+        if row >= 0:
+            self._skill_table.removeRow(row)
+            if row < len(self._skill_meta):
+                self._skill_meta.pop(row)
+            if row < len(self._skill_default_ranges):
+                self._skill_default_ranges.pop(row)
+            self._update_skill_count()
+
+    # ---- Buff 配置（T6.3） ----------------------------------------------
+
+    def _add_buff_row(self) -> None:
+        row = self._buff_table.rowCount()
+        self._buff_table.insertRow(row)
+        defaults = ("new_buff", "f1", "120", "3", "0.06", "0.6", "1")
+        for column, value in enumerate(defaults):
+            self._buff_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
+        self._buff_meta.append({})
+        self._fit_table_columns(self._buff_table)
+
+    def _delete_buff_row(self) -> None:
+        row = self._buff_table.currentRow()
+        if row >= 0:
+            self._buff_table.removeRow(row)
+            if row < len(self._buff_meta):
+                self._buff_meta.pop(row)
+
+    def _fill_buff_table(self, buffs: list[dict]) -> None:
+        columns = (
+            "name",
+            "keys",
+            "interval_sec",
+            "first_delay_sec",
+            "press_sec",
+            "cast_lock_sec",
+            "enabled",
+        )
+        self._buff_meta = []
+        self._filling_tables = True
+        try:
+            self._buff_table.setRowCount(len(buffs))
+            for row, item in enumerate(buffs):
+                for column, key in enumerate(columns):
+                    if key == "keys":
+                        value = ",".join(str(part) for part in (item.get("keys") or ()))
+                    elif key == "enabled":
+                        value = "1" if item.get("enabled") else "0"
+                    else:
+                        value = item.get(key, "")
+                    cell = QtWidgets.QTableWidgetItem(str(value))
+                    if key == "name":
+                        tip = []
+                        if item.get("skill_id") is not None:
+                            tip.append(f"技能ID={item.get('skill_id')}")
+                        if item.get("buff_time_sec") is not None:
+                            tip.append(f"客户端时长={item.get('buff_time_sec')}s")
+                        if item.get("source"):
+                            tip.append(f"来源={item.get('source')}")
+                        cell.setToolTip(" · ".join(tip))
+                    self._buff_table.setItem(row, column, cell)
+                meta = {k: v for k, v in item.items() if k not in columns}
+                self._buff_meta.append(meta)
+        finally:
+            self._filling_tables = False
+        self._fit_table_columns(self._buff_table)
+
+    def _collect_buffs(self, *, strict: bool = True) -> list[dict]:
+        result: list[dict] = []
+        seen_names: set[str] = set()
+        seen_keys: dict[str, str] = {}
+
+        def fail(name: str, message: str) -> None:
+            if strict:
+                raise ValueError(f"Buff {name}：{message}")
+
+        for row in range(self._buff_table.rowCount()):
+            def cell(column: int) -> str:
+                item = self._buff_table.item(row, column)
+                return "" if item is None else item.text().strip()
+
+            name = cell(0)
+            if not name:
+                continue
+            if strict:
+                if name in seen_names:
+                    fail(name, "名称重复")
+                seen_names.add(name)
+            keys = [
+                part.lower()
+                for part in cell(1).replace("，", ",").replace(" ", ",").split(",")
+                if part
+            ]
+            enabled = cell(6).lower() in ("1", "true", "yes", "on", "是")
+            if keys:
+                try:
+                    canonical_set = normalize_keys(keys)
+                except ValueError as exc:
+                    fail(name, str(exc))
+                    canonical_set = frozenset(keys)
+                if strict:
+                    for canonical in canonical_set:
+                        if canonical in seen_keys:
+                            fail(name, f"按键 {canonical} 与 Buff「{seen_keys[canonical]}」重复")
+                        seen_keys[canonical] = name
+            else:
+                if strict and enabled:
+                    fail(name, "已启用但未填写按键")
+                # 未填按键的未启用候选 Buff 不写入配置（运行时要求 keys 非空）
+                continue
+            interval = _as_float(cell(2), 120.0)
+            first_delay = _as_float(cell(3), 3.0)
+            press = _as_float(cell(4), 0.06)
+            cast_lock = _as_float(cell(5), 0.6)
+            if strict:
+                if interval <= 0:
+                    fail(name, "interval_sec 必须为正")
+                if first_delay < 0:
+                    fail(name, "first_delay_sec 不得为负")
+                if press < 0 or cast_lock < press:
+                    fail(name, "cast_lock_sec 小于 press_sec")
+            meta = dict(self._buff_meta[row]) if row < len(self._buff_meta) else {}
+            entry: dict[str, Any] = dict(meta)
+            entry.update(
+                {
+                    "name": name,
+                    "keys": keys,
+                    "interval_sec": interval,
+                    "first_delay_sec": first_delay,
+                    "press_sec": press,
+                    "cast_lock_sec": cast_lock,
+                    "enabled": enabled,
+                }
+            )
+            entry.setdefault("display_name", name)
+            result.append(entry)
+        return result
+
+    def _save_buff(self) -> None:
+        try:
+            profile = read_json(self._buff_path, {}) or {}
+            if not profile:
+                profile = read_json(DEFAULT_BUFF_PROFILE_PATH, {}) or {}
+            window = profile.get("window")
+            if not isinstance(window, dict):
+                window = {"allowed_nav_states": ["IDLE", "SETTLE"], "require_platform": True}
+                profile["window"] = window
+            window["stable_frames"] = int(self._buff_fields["stable_frames"].value())
+            window["max_vx_px"] = float(self._buff_fields["max_vx_px"].value())
+            window["max_vy_px"] = float(self._buff_fields["max_vy_px"].value())
+            knockback = profile.get("knockback")
+            if not isinstance(knockback, dict):
+                raise ValueError("buff_profile 缺少 knockback 段，先恢复默认配置")
+            knockback["enabled"] = bool(self._buff_fields["knockback_enabled"].isChecked())
+            knockback["guard_sec"] = float(
+                self._buff_fields["knockback_guard_sec"].value()
+            )
+            knockback["stable_frames"] = int(
+                self._buff_fields["knockback_stable_frames"].value()
+            )
+            profile["enabled"] = bool(self._buff_fields["enabled"].isChecked())
+            profile["min_gap_sec"] = float(self._buff_fields["min_gap_sec"].value())
+            profile["retry_delay_sec"] = float(
+                self._buff_fields["retry_delay_sec"].value()
+            )
+            profile["buffs"] = self._collect_buffs()
+            write_json_atomic(self._buff_path, profile)
+            self._save_character_from_ui()
+        except ValueError as exc:
+            self._status(f"Buff 配置保存失败: {exc}", _ERROR)
+            return
+        except Exception as exc:
+            self._status(f"Buff 配置保存失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._command("reload_buff")
+        self._status("Buff/击退配置已保存并请求热重载", _OK)
+
+    # ---- Tab 3：地图与航点 ----------------------------------------------
+
+    def _build_map_tab(self) -> QtWidgets.QWidget:
+        page = self._tab_page("地图与航点 · 航点/禁用边保存后立即热重载")
+
+        switch_card, switch_body = self._card(
+            "手动切图", "手动切图用于 OCR 失败兜底；OCR 正常时会跟随实际地图纠正。"
+        )
+        switch_row = QtWidgets.QHBoxLayout()
+        switch_row.setSpacing(SPACE_SM)
+        switch_row.addWidget(QtWidgets.QLabel("地图 ID"))
+        self._map_spin = QtWidgets.QSpinBox()
+        self._map_spin.setRange(0, 999999999)
+        switch_row.addWidget(self._map_spin, 1)
+        switch_row.addWidget(self._save_button(self._post_set_map, "切换"))
+        switch_row.addWidget(self._save_button(self._post_follow_ocr, "跟随 OCR"))
+        switch_body.addLayout(switch_row)
+        switch_body.addWidget(self._map_label)
+
+        waypoint_card, waypoint_body = self._card(
+            "巡逻航点", "双击单元格编辑；X 坐标与平台 ID 必填。"
+        )
+        self._waypoint_table = QtWidgets.QTableWidget(0, 4)
+        self._waypoint_table.setHorizontalHeaderLabels(
+            ["X 坐标", "平台 ID", "备注", "到达半径"]
+        )
+        self._waypoint_table.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.Stretch
+        )
+        self._waypoint_table.setMinimumHeight(140)
+        self._polish_table(self._waypoint_table)
+        waypoint_body.addWidget(self._waypoint_table)
+        waypoint_body.addLayout(
+            self._footer(
+                self._save_button(self._add_current_waypoint, "添加当前坐标"),
+                self._save_button(self._delete_selected_waypoint, "删除选中"),
+                self._save_button(self._save_waypoints, "保存并热重载"),
+            )
+        )
+        waypoint_body.addWidget(
+            self._hint("也可在左侧拓扑画布右键“添加航点/切换禁用边”，等价于这里的编辑。")
+        )
+
+        penalty_card, penalty_body = self._card("失败边惩罚", "只读；换图自动清空。")
+        self._penalty_table = QtWidgets.QTableWidget(0, 5)
+        self._penalty_table.setHorizontalHeaderLabels(
+            ["动作", "源平台", "目标平台", "绳梯", "失败次数"]
+        )
+        self._penalty_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self._penalty_table.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.Stretch
+        )
+        self._penalty_table.setMinimumHeight(100)
+        self._polish_table(self._penalty_table)
+        penalty_body.addWidget(self._penalty_table)
+        clear_penalty = self._save_button(
+            lambda: self._confirm("确定清空当前地图的失败边惩罚表？", self._clear_penalties),
+            "清空惩罚表",
+        )
+        clear_penalty.setObjectName("ghostDanger")
+        penalty_body.addLayout(self._footer(clear_penalty))
+
+        blacklist_card, blacklist_body = self._card(
+            "本图禁用边", "禁用的边会被 A* 完全跳过；保存后立即热重载。"
+        )
+        self._blacklist_list = QtWidgets.QListWidget()
+        self._blacklist_list.setMinimumHeight(80)
+        blacklist_body.addWidget(self._blacklist_list)
+        clear_edges = self._save_button(
+            lambda: self._confirm("确定清空本图全部禁用边？", self._clear_blacklist),
+            "清空本图禁用边",
+        )
+        clear_edges.setObjectName("ghostDanger")
+        blacklist_body.addLayout(
+            self._footer(
+                self._save_button(self._remove_selected_edge, "恢复选中边"),
+                clear_edges,
+            )
+        )
+
+        page.layout().addWidget(switch_card)
+        page.layout().addWidget(waypoint_card)
+        page.layout().addWidget(penalty_card)
+        page.layout().addWidget(blacklist_card)
+        page.layout().addStretch(1)
+        return self._scroll(page)
+
+    # ---- Tab 4：安全与测谎 ----------------------------------------------
+
+    def _build_safety_tab(self) -> QtWidgets.QWidget:
+        page = self._tab_page("安全与测谎 · 阈值即时生效")
+
+        potion_card, potion_body = self._card("药水与死亡判定")
+        potion_form = self._form()
+        self._safety_fields = {
+            "hp_potion_key": self._line("1"),
+            "mp_potion_key": self._line("2"),
+            "hp_potion_pct": self._spin(60.0, 0.0, 100.0, 1.0, 1),
+            "mp_potion_pct": self._spin(30.0, 0.0, 100.0, 1.0, 1),
+            "potion_cooldown_sec": self._spin(1.0, 0.0, 30.0, 0.1, 2),
+            "status_occluded_grace_sec": self._spin(0.8, 0.0, 10.0, 0.1, 2),
+            "dead_hp_pct": self._spin(0.5, 0.0, 100.0, 0.1, 2),
+            "dead_confirm_sec": self._spin(1.0, 0.0, 10.0, 0.1, 2),
+        }
+        safety_labels = {
+            "hp_potion_key": "HP 药键",
+            "mp_potion_key": "MP 药键",
+            "hp_potion_pct": "HP 触发百分比",
+            "mp_potion_pct": "MP 触发百分比",
+            "potion_cooldown_sec": "吃药冷却（秒）",
+            "status_occluded_grace_sec": "血条遮挡宽限（秒）",
+            "dead_hp_pct": "死亡判定 HP%",
+            "dead_confirm_sec": "死亡确认（秒）",
+        }
+        for key, widget in self._safety_fields.items():
+            potion_form.addRow(safety_labels.get(key, key), widget)
+        potion_body.addLayout(potion_form)
+
+        alert_card, alert_body = self._card("弹窗告警", "测谎 / 掉线 / 登录 / 公告，按模板匹配识别。")
+        self._alert_fields = {
+            "enabled": self._check("启用弹窗告警（测谎/掉线/登录/公告）", True),
+            "scan_hz": self._spin(2.0, 0.2, 10.0, 0.2, 1),
+            "threshold": self._spin(0.85, 0.3, 1.0, 0.01, 2),
+        }
+        alert_form = self._form()
+        alert_labels = {
+            "enabled": "",
+            "scan_hz": "扫描频率（Hz）",
+            "threshold": "模板匹配阈值",
+        }
+        for key, widget in self._alert_fields.items():
+            label = alert_labels.get(key, key)
+            alert_form.addRow(label, widget) if label else alert_form.addRow(widget)
+        alert_body.addLayout(alert_form)
+        self._lie_autoclick = self._check("测谎完成弹窗自动点击“确认”并恢复", True)
+        alert_body.addWidget(self._lie_autoclick)
+
+        status_card, status_body = self._card("状态栏与重连")
+        status_form = self._form()
+        self._status_roi = self._line()
+        status_form.addRow("状态栏读取区域 x,y,w,h（重启生效）", self._status_roi)
+        status_body.addLayout(status_form)
+        self._reconnect_auto = self._check("断线后自动执行登录步骤（否则只安全停手）", False)
+        status_body.addWidget(self._reconnect_auto)
+
+        event_card, event_body = self._card("地图事件", "红点避人、定时解符文、高价值掉落拾取。")
+        self._event_fields = {
+            "enabled": self._check("地图事件总开关", True),
+            "red_dot_enabled": self._check("红点避人（其他玩家停留）", True),
+            "red_dot_trigger_sec": self._spin(3.0, 0.2, 60.0, 0.5, 1),
+            "red_dot_pause_sec": self._spin(2.0, 0.2, 60.0, 0.5, 1),
+            "rune_enabled": self._check("定时解符文", True),
+            "rune_cooldown_sec": self._spin(60.0, 1.0, 3600.0, 5.0, 0),
+            "drops_enabled": self._check("高价值掉落拾取", True),
+        }
+        event_form = self._form()
+        event_labels = {
+            "enabled": "",
+            "red_dot_enabled": "",
+            "red_dot_trigger_sec": "红点停留触发（秒）",
+            "red_dot_pause_sec": "红点停手时长（秒）",
+            "rune_enabled": "",
+            "rune_cooldown_sec": "符文冷却（秒）",
+            "drops_enabled": "",
+        }
+        for key, widget in self._event_fields.items():
+            label = event_labels.get(key, key)
+            event_form.addRow(label, widget) if label else event_form.addRow(widget)
+        event_body.addLayout(event_form)
+
+        page.layout().addWidget(potion_card)
+        page.layout().addWidget(alert_card)
+        page.layout().addWidget(status_card)
+        page.layout().addWidget(event_card)
+        page.layout().addLayout(
+            self._footer(self._save_button(self._save_safety, "保存安全配置"))
+        )
+        page.layout().addWidget(
+            self._hint(
+                "阈值/药键/告警扫描即时生效；测谎完成自动点击模板"
+                "（config/templates/lie_detector_done.png）、状态栏读取区域、"
+                "告警模板与外部接管端口需重启。"
+            )
+        )
+        page.layout().addStretch(1)
+        return self._scroll(page)
+
+    def _save_safety(self) -> None:
+        try:
+            profile = read_json(self._safety_path, {}) or {}
+            safety = profile.get("safety")
+            if not isinstance(safety, dict):
+                safety = {}
+                profile["safety"] = safety
+            safety.update(
+                hp_potion_key=str(self._safety_fields["hp_potion_key"].text()).strip(),
+                mp_potion_key=str(self._safety_fields["mp_potion_key"].text()).strip(),
+                hp_potion_pct=float(self._safety_fields["hp_potion_pct"].value()),
+                mp_potion_pct=float(self._safety_fields["mp_potion_pct"].value()),
+                potion_cooldown_sec=float(
+                    self._safety_fields["potion_cooldown_sec"].value()
+                ),
+                status_occluded_grace_sec=float(
+                    self._safety_fields["status_occluded_grace_sec"].value()
+                ),
+                dead_hp_pct=float(self._safety_fields["dead_hp_pct"].value()),
+                dead_confirm_sec=float(self._safety_fields["dead_confirm_sec"].value()),
+            )
+            alerts = profile.get("alerts")
+            if not isinstance(alerts, dict):
+                alerts = {}
+                profile["alerts"] = alerts
+            alerts.update(
+                enabled=bool(self._alert_fields["enabled"].isChecked()),
+                scan_hz=float(self._alert_fields["scan_hz"].value()),
+                threshold=float(self._alert_fields["threshold"].value()),
+            )
+            autoclick = safety.get("lie_detector_autoclick")
+            if not isinstance(autoclick, dict):
+                autoclick = {}
+                safety["lie_detector_autoclick"] = autoclick
+            autoclick["enabled"] = bool(self._lie_autoclick.isChecked())
+            status_bar = profile.get("status_bar")
+            if not isinstance(status_bar, dict):
+                status_bar = {}
+                profile["status_bar"] = status_bar
+            roi = _rect_value(str(self._status_roi.text()))
+            if roi is not None:
+                status_bar["roi"] = [int(round(value)) for value in roi]
+            reconnect = profile.get("reconnect")
+            if not isinstance(reconnect, dict):
+                reconnect = {}
+                profile["reconnect"] = reconnect
+            reconnect["auto_reconnect"] = bool(self._reconnect_auto.isChecked())
+            write_json_atomic(self._safety_path, profile)
+
+            event = read_json(self._event_path, {}) or {}
+            event["enabled"] = bool(self._event_fields["enabled"].isChecked())
+            red_dot = event.get("red_dot")
+            if not isinstance(red_dot, dict):
+                red_dot = {}
+                event["red_dot"] = red_dot
+            red_dot.update(
+                enabled=bool(self._event_fields["red_dot_enabled"].isChecked()),
+                trigger_sec=float(self._event_fields["red_dot_trigger_sec"].value()),
+                pause_sec=float(self._event_fields["red_dot_pause_sec"].value()),
+            )
+            rune = event.get("rune")
+            if not isinstance(rune, dict):
+                rune = {}
+                event["rune"] = rune
+            rune.update(
+                enabled=bool(self._event_fields["rune_enabled"].isChecked()),
+                cooldown_sec=float(self._event_fields["rune_cooldown_sec"].value()),
+            )
+            drops = event.get("drops")
+            if not isinstance(drops, dict):
+                drops = {}
+                event["drops"] = drops
+            drops["enabled"] = bool(self._event_fields["drops_enabled"].isChecked())
+            write_json_atomic(self._event_path, event)
+        except Exception as exc:
+            self._status(f"保存失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._command("reload_safety")
+        self._command("reload_event")
+        self._status(
+            "安全阈值/事件已保存并热重载；ROI/模板/接管端口需重启生效", _OK
+        )
+
+    # ---- Tab 5：硬件与双机 ----------------------------------------------
+
+    def _build_hardware_tab(self) -> QtWidgets.QWidget:
+        page = self._tab_page("硬件与双机 · 保存后下次启动生效")
+
+        transport_card, transport_body = self._card("传输配置")
+        form = self._form()
+        self._hardware_fields = {
+            "mode": QtWidgets.QComboBox(),
+            "single_window_title": self._line("冒险岛怀旧服"),
+            "single_window_process": self._line(""),
+            "wire_delay_ms": self._spin(2.0, 0.0, 20.0, 0.5, 2),
+            "transport": QtWidgets.QComboBox(),
+            "port": self._line("COM3"),
+            "baudrate": self._int_spin(115200, 9600, 921600, 9600),
+            "dry_run": self._check("空跑模式（不真正按键，仅联调）", False),
+        }
+        self._hardware_fields["mode"].addItem("双机（采集卡 + CH9329 串口）", "dual")
+        self._hardware_fields["mode"].addItem("单机（本机窗口 + 本机键鼠）", "single")
+        self._hardware_fields["transport"].addItem("CH9329 串口", "ch9329")
+        self._hardware_fields["transport"].addItem("本机 HID（SendInput）", "sendinput")
+        hardware_labels = {
+            "mode": "运行模式（下次启动生效）",
+            "single_window_title": "单机游戏窗口标题",
+            "single_window_process": "单机进程名（可留空）",
+            "wire_delay_ms": "单机发包延迟模拟(ms)",
+            "transport": "传输方式（双机用 CH9329）",
+            "port": "串口",
+            "baudrate": "波特率",
+            "dry_run": "",
+        }
+        for key, widget in self._hardware_fields.items():
+            label = hardware_labels.get(key, key)
+            form.addRow(label, widget) if label else form.addRow(widget)
+        transport_body.addLayout(form)
+        pick_button = QtWidgets.QPushButton("选择本机游戏窗口…")
+        pick_button.setToolTip("单机模式：枚举本机可见窗口，选中后自动填入标题/进程名（保存后下次启动生效）")
+        pick_button.clicked.connect(self._pick_single_window)
+        transport_body.addWidget(pick_button)
+        transport_body.addLayout(
+            self._footer(self._save_button(self._save_hardware, "保存硬件配置"))
+        )
+
+        test_card, test_body = self._card("人工单步测键", "经指令仲裁下发，暂停/急停中也可用。")
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.setSpacing(SPACE_SM)
+        for text, slot in (
+            ("测左移 0.2s", lambda: self._post_test_keys(["left"], 0.2)),
+            ("测跳跃", lambda: self._post_test_keys(["alt"], 0.08)),
+            ("测全松键", self._post_release_all),
+        ):
+            button = QtWidgets.QPushButton(text)
+            button.setToolTip("暂停/急停中也可用：临时接管 0.1~0.5s 后自动全松")
+            button.clicked.connect(slot)
+            self._key_test_buttons.append(button)
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        test_body.addLayout(buttons)
+        test_body.addWidget(
+            self._hint(
+                "单步测键会暂停巡逻/打怪 0.1~0.5s；暂停/急停中也可测键"
+                "（临时解开仲裁器暂停，结束后自动恢复）。"
+                "KMBOX/ESP32 预留，当前运行时只装配 CH9329 与 SendInput。"
+            )
+        )
+
+        page.layout().addWidget(transport_card)
+        page.layout().addWidget(test_card)
+        page.layout().addStretch(1)
+        return self._scroll(page)
+
+    def _pick_single_window(self) -> None:
+        """单机模式：枚举本机可见窗口，选中后填标题/进程（运行时按二者重新绑定窗口）。"""
+        try:
+            from vendor import ensure_paths
+
+            ensure_paths()
+            from src.core.window import WindowManager
+
+            windows = WindowManager().list_visible_windows()
+        except Exception as exc:
+            self._status(f"枚举窗口失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        if not windows:
+            self._status("未找到可选择的可见窗口", _ERROR)
+            return
+        labels = [
+            f"{item.get('title', '')} | {item.get('process', '')} | "
+            f"{int(item.get('width', 0))}x{int(item.get('height', 0))}"
+            for item in windows
+        ]
+        choice, ok = QtWidgets.QInputDialog.getItem(
+            self, "选择本机游戏窗口", "可见窗口（标题 | 进程 | 外框尺寸）:", labels, 0, False
+        )
+        if not ok or choice not in labels:
+            return
+        selected = windows[labels.index(choice)]
+        self._hardware_fields["single_window_title"].setText(str(selected.get("title", "")))
+        self._hardware_fields["single_window_process"].setText(str(selected.get("process", "")))
+        self._status(
+            f"已选择窗口: {selected.get('title', '')}（{selected.get('process') or '未知进程'}）；保存后下次启动生效",
+            _WARN,
+        )
+
+    def _save_hardware(self) -> None:
+        data = {
+            "mode": str(self._hardware_fields["mode"].currentData()),
+            "transport": str(self._hardware_fields["transport"].currentData()),
+            "port": str(self._hardware_fields["port"].text()).strip() or "COM3",
+            "baudrate": int(self._hardware_fields["baudrate"].value()),
+            "dry_run": bool(self._hardware_fields["dry_run"].isChecked()),
+            "wire_delay_ms": float(self._hardware_fields["wire_delay_ms"].value()),
+            "single_window_title": str(self._hardware_fields["single_window_title"].text()).strip()
+            or "冒险岛怀旧服",
+            "single_window_process": str(self._hardware_fields["single_window_process"].text()).strip(),
+        }
+        try:
+            save_hardware_profile(data, self._hardware_path)
+        except Exception as exc:
+            self._status(f"保存失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        mode = str(data.get("mode", "dual"))
+        self._status(
+            f"硬件配置已保存（{'单机' if mode == 'single' else '双机'}模式；下次启动生效）", _WARN
+        )
+
+    def _post_test_keys(self, keys: list[str], hold_sec: float) -> None:
+        self._command("test_keys", {"keys": list(keys), "hold_sec": float(hold_sec)})
+        self._status(f"已发送测键 {keys} {hold_sec:.2f}s", _OK)
+
+    def _post_release_all(self) -> None:
+        self._command("release_all")
+        self._status("已发送全松键", _OK)
+
+    # ---- 物理标定（T6.2） -----------------------------------------------
+
+    def _build_calibration_tab(self) -> QtWidgets.QWidget:
+        page = self._tab_page("物理标定 · 自动暂停并临时接管按键")
+
+        item_card, item_body = self._card(
+            "标定项", "开始标定会自动暂停机器人，只接管方向/jump 键，结束后保持暂停。"
+        )
+        form = self._form()
+        self._calib_walk = self._check("跑速与观测延迟（平地左右跑）", True)
+        self._calib_jump = self._check("跳跃物理（原地跳两次）", True)
+        form.addRow(self._calib_walk)
+        form.addRow(self._calib_jump)
+        self._calib_feet = self._spin(56.0, 0.0, 200.0, 1.0, 0)
+        self._calib_feet.setToolTip("feet_offset")
+        form.addRow("脚底偏移（手动确认，px）", self._calib_feet)
+        self._calib_step = self._spin(10.0, 0.1, 100.0, 0.1, 2)
+        self._calib_step.setToolTip("measurement_step_px")
+        form.addRow("量化刻度（当前地图，px）", self._calib_step)
+        item_body.addLayout(form)
+        item_body.addLayout(
+            self._footer(self._save_button(self._pick_current_step, "取当前地图刻度"))
+        )
+
+        result_card, result_body = self._card("进度与结果")
+        self._calib_progress = QtWidgets.QProgressBar()
+        self._calib_progress.setRange(0, 100)
+        self._calib_progress.setTextVisible(True)
+        result_body.addWidget(self._calib_progress)
+        self._calib_phase = self._hint("阶段：空闲")
+        self._calib_live = self._hint("实时值：—")
+        self._calib_result = self._hint("标定结果：—")
+        self._calib_errors = QtWidgets.QLabel("")
+        self._calib_errors.setWordWrap(True)
+        self._calib_errors.setStyleSheet(f"color:{_ERROR};")
+        for widget in (
+            self._calib_phase,
+            self._calib_live,
+            self._calib_result,
+            self._calib_errors,
+        ):
+            result_body.addWidget(widget)
+
+        self._calib_start_button = QtWidgets.QPushButton("开始标定")
+        self._calib_cancel_button = QtWidgets.QPushButton("取消")
+        self._calib_cancel_button.setObjectName("ghost")
+        self._calib_apply_button = QtWidgets.QPushButton("应用结果")
+        self._calib_apply_button.setObjectName("primary")
+        self._calib_start_button.clicked.connect(self._post_start_calibration)
+        self._calib_cancel_button.clicked.connect(self._post_cancel_calibration)
+        self._calib_apply_button.clicked.connect(self._apply_calibration)
+        result_body.addLayout(
+            self._footer(
+                self._calib_cancel_button,
+                self._calib_start_button,
+                self._calib_apply_button,
+            )
+        )
+        self._calib_cancel_button.setEnabled(False)
+        self._calib_apply_button.setEnabled(False)
+        result_body.addWidget(
+            self._hint(
+                "确认结果后点“应用结果”→原子写 physics_profile.json→热重载，再手动恢复运行。"
+                "feet_offset 无可靠观测量，需手动确认；measurement_step_px 默认取当前地图刻度。"
+            )
+        )
+
+        # CV 人物定位标定：名牌 + 脚底 + 身体 + 特征四步走完，只保留一版标定。
+        cv_card, cv_body = self._card(
+            "CV 人物定位标定",
+            "一个窗口四步：① 框图名牌 → ② 点脚底站立线 → ③ 框身体 → ④ 身体放大后圈特征多边形。"
+            "保存会覆盖删除旧标定，并自动热加载 CV 模板；未标定时仍可打怪，只是少一路角色定位校验。",
+        )
+        self._cv_status = self._hint("状态：未标定（CV 走降级，靠 YOLO 主角色框）")
+        cv_body.addWidget(self._cv_status)
+        self._cv_open_button = QtWidgets.QPushButton("打开标定窗口")
+        self._cv_open_button.clicked.connect(self._open_player_calibration)
+        cv_body.addLayout(self._footer(self._cv_open_button))
+        self._refresh_cv_status()
+
+        page.layout().addWidget(item_card)
+        page.layout().addWidget(result_card)
+        page.layout().addWidget(cv_card)
+        page.layout().addStretch(1)
+        return self._scroll(page)
+
+    # ---- 日志页（只读统一日志总线） -------------------------------------
+
+    _LOG_FILTERS = (("全部", 0), ("警告及以上", WARN), ("仅错误", ERROR))
+
+    def _build_log_tab(self) -> QtWidgets.QWidget:
+        page = self._tab_page("运行日志 · 与控制台、logs/maplebot_*.log 同源（只读）")
+        toolbar = QtWidgets.QHBoxLayout()
+        toolbar.setSpacing(SPACE_XS)
+        toolbar.addWidget(QtWidgets.QLabel("级别"))
+        self._log_filter = QtWidgets.QComboBox()
+        for label, level in self._LOG_FILTERS:
+            self._log_filter.addItem(label, level)
+        self._log_filter.currentIndexChanged.connect(self._reload_log_view)
+        toolbar.addWidget(self._log_filter)
+        self._log_auto = QtWidgets.QCheckBox("自动滚动")
+        self._log_auto.setChecked(True)
+        self._log_auto.setToolTip("取消勾选后保留当前滚动位置，便于回看旧日志")
+        toolbar.addWidget(self._log_auto)
+        toolbar.addStretch(1)
+        self._log_copy_button = QtWidgets.QPushButton("复制")
+        self._log_copy_button.setObjectName("ghost")
+        self._log_clear_button = QtWidgets.QPushButton("清空")
+        self._log_clear_button.setObjectName("ghost")
+        self._log_open_button = QtWidgets.QPushButton("打开目录")
+        self._log_open_button.setObjectName("ghost")
+        self._log_copy_button.clicked.connect(self._copy_logs)
+        self._log_clear_button.clicked.connect(self._clear_logs)
+        self._log_open_button.clicked.connect(self._open_log_dir)
+        toolbar.addWidget(self._log_copy_button)
+        toolbar.addWidget(self._log_clear_button)
+        toolbar.addWidget(self._log_open_button)
+        page.layout().addLayout(toolbar)
+
+        self._log_view = QtWidgets.QTextEdit()
+        self._log_view.setReadOnly(True)
+        self._log_view.setLineWrapMode(QtWidgets.QTextEdit.NoWrap)
+        self._log_view.document().setMaximumBlockCount(3000)
+        self._log_view.setFont(QtGui.QFont("Consolas", 9))
+        self._log_view.setPlaceholderText(
+            "运行后会显示启动信息、UI 指令、告警与异常；同样的内容同步写入 logs/。"
+        )
+        page.layout().addWidget(self._log_view, 1)
+        log_dir = None if self._log_bus is None else self._log_bus.log_dir
+        page.layout().addWidget(
+            self._hint(
+                f"落盘目录：{log_dir}（单文件 5MB 滚动，保留最近 5 份；最多保留 10 个日志文件，超出删最旧）"
+                if log_dir is not None
+                else "未配置落盘目录：需以 runtime --hud 启动，日志仍会显示在内存中"
+            )
+        )
+        return page
+
+    def _log_min_level(self) -> int:
+        try:
+            return int(self._log_filter.currentData() or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _append_log_entry(self, entry, *, force: bool = False) -> None:
+        view = getattr(self, "_log_view", None)
+        if view is None:
+            return
+        if not force and int(entry.level) < self._log_min_level():
+            return
+        color = _ERROR if entry.level >= ERROR else (_WARN if entry.level >= WARN else _TEXT)
+        head = f"{entry.stamp} [{entry.level_name:<5}] [{entry.source}] "
+        body = "<br/>".join(
+            html.escape(line) for line in str(entry.message).replace("\r", "").split("\n")
+        )
+        scrollbar = view.verticalScrollBar()
+        anchor = scrollbar.value()
+        cursor = view.textCursor()
+        cursor.movePosition(QtGui.QTextCursor.End)
+        cursor.insertHtml(f'<span style="color:{color}">{html.escape(head)}{body}</span><br/>')
+        if self._log_auto.isChecked():
+            scrollbar.setValue(scrollbar.maximum())
+        else:
+            scrollbar.setValue(anchor)
+
+    def _refresh_logs(self) -> None:
+        """按 seq 增量拉取；每帧没有新日志时只是一次整数比较。"""
+        bus = self._log_bus
+        if bus is None or getattr(self, "_log_view", None) is None:
+            return
+        latest = bus.latest_seq
+        if latest <= self._log_seq:
+            return
+        for entry in bus.tail(self._log_seq, limit=0):
+            self._append_log_entry(entry)
+        self._log_seq = latest
+
+    def _reload_log_view(self) -> None:
+        """切换级别过滤时用缓冲区重建，历史日志也能按级别筛。"""
+        view = getattr(self, "_log_view", None)
+        if view is None or self._log_bus is None:
+            return
+        view.clear()
+        for entry in self._log_bus.entries():
+            self._append_log_entry(entry)
+        self._log_seq = self._log_bus.latest_seq
+
+    def _copy_logs(self) -> None:
+        text = self._log_view.toPlainText()
+        QtWidgets.QApplication.clipboard().setText(text)
+        self._status(f"已复制 {len(text.splitlines())} 行日志", _OK)
+
+    def _clear_logs(self) -> None:
+        self._log_view.clear()
+        if self._log_bus is not None:
+            # 同时清空内存缓冲，避免切换级别过滤时旧日志又“复活”；文件保留。
+            self._log_bus.clear()
+            self._log_seq = self._log_bus.latest_seq
+        self._status("日志视图已清空（日志文件保留）", _MUTED)
+
+    def _open_log_dir(self) -> None:
+        directory = None if self._log_bus is None else self._log_bus.log_dir
+        if directory is None:
+            self._status("日志未配置落盘目录（需以 runtime --hud 启动）", _WARN)
+            return
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl.fromLocalFile(str(directory.resolve()))
+            )
+        except Exception as exc:
+            self._status(f"打开日志目录失败：{type(exc).__name__}: {exc}", _ERROR)
+
+    def _open_player_calibration(self) -> None:
+        try:
+            from ui_tools.player_calibration import build_window
+
+            # 复用引擎帧：标定窗口自开采集卡会抢设备，直接把主预览挤断流。
+            window = build_window(
+                frame_provider=self._frame_provider,
+                on_saved=self._on_calibration_saved,
+            )
+            window.setAttribute(QtCore.Qt.WA_DeleteOnClose, True)
+            window.destroyed.connect(self._refresh_cv_status)
+            window.show()
+            self._cv_window = window  # 持有引用，避免被 GC
+            self._status("已打开 CV 人物定位标定窗口；保存后会自动热加载模板")
+        except Exception as exc:
+            self._status(f"打开标定窗口失败：{type(exc).__name__}: {exc}", _ERROR)
+
+    def _on_calibration_saved(self) -> None:
+        # 模板换了必须让引擎重建本地化器，否则预览里仍是旧标定（或一直降级）。
+        self._command("reload_cv")
+        self._refresh_cv_status()
+        self._status("标定已保存：已请求热加载 CV 模板（只保留这一版）", _OK)
+
+    def _refresh_cv_status(self) -> None:
+        """读模板目录判断 CV 标定完整度，避免用户猜「哪一步没做」。"""
+        import json
+
+        try:
+            from perception.cv_player import resolve_template_dir
+
+            root = Path(__file__).resolve().parent.parent
+            base = root / "assets" / "templates"
+            resolved, layout = resolve_template_dir(base)
+        except Exception as exc:
+            self._cv_status.setText(f"状态：检查失败（{type(exc).__name__}）")
+            return
+        if resolved is None:
+            self._cv_status.setText(
+                "状态：未标定（CV 走降级，靠 YOLO 主角色框）— 点上面按钮框一次名牌+脚底"
+            )
+            return
+        calibration = {}
+        try:
+            calibration = json.loads(
+                (Path(resolved) / "player_calibration.json").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            calibration = {}
+        marks = [
+            ("名牌", (Path(resolved) / "player_nametag.png").is_file()),
+            ("脚底", "nametag_feet_offset_y" in calibration),
+            ("特征", (Path(resolved) / "player_profile.json").is_file()),
+        ]
+        summary = " ".join(f"{name}{'✓' if ok else '✗'}" for name, ok in marks)
+        self._cv_status.setText(f"状态：已标定（{layout}）· {summary} · {resolved}")
+
+    def _post_start_calibration(self) -> None:
+        walk = bool(self._calib_walk.isChecked())
+        jump = bool(self._calib_jump.isChecked())
+        if not walk and not jump:
+            self._status("至少勾选“跑速/延迟”或“跳跃物理”", _ERROR)
+            return
+        self._command("start_calibration", {"walk": walk, "jump": jump})
+        self._status("已请求开始标定（机器人将自动暂停）", _WARN)
+
+    def _post_cancel_calibration(self) -> None:
+        self._command("cancel_calibration")
+        self._status("已请求取消标定", _WARN)
+
+    def _pick_current_step(self) -> None:
+        snapshot = self._snapshot()
+        step = None if snapshot is None else snapshot.measurement_step_px
+        if step is None:
+            self._status("当前快照没有 measurement_step_px，请先绑定地图", _WARN)
+            return
+        self._calib_step.setValue(float(step))
+        self._status(f"已取当前地图刻度 {float(step):.2f}px", _OK)
+
+    def _apply_calibration(self) -> None:
+        info = self._calibration_info or {}
+        result = dict(info.get("result") or {})
+        if not result:
+            self._status("还没有可应用的标定结果", _ERROR)
+            return
+        if info.get("active"):
+            self._status("标定仍在进行，先等待完成或取消", _ERROR)
+            return
+        values = {
+            key: result[key]
+            for key in ("walk_speed", "obs_lag", "gravity", "jump_vy0", "safe_margin")
+            if key in result
+        }
+        values["feet_offset"] = round(float(self._calib_feet.value()), 1)
+        values["measurement_step_px"] = round(float(self._calib_step.value()), 2)
+        from mode_profile import (
+            calibration_target_path,
+            materialize_effective_profile,
+            normalize_mode,
+        )
+
+        hardware = load_hardware_profile(self._hardware_path)
+        mode = normalize_mode(hardware.get("mode", "dual"))
+        target = calibration_target_path(mode, self._config_dir, base_path=self._physics_path)
+        try:
+            save_physics_profile(values, target)
+            if mode == "single":
+                # 单机标定只写覆盖层，立即合并出生效 profile 供热重载读取；双机文件不变。
+                materialize_effective_profile(
+                    mode, base_path=self._physics_path, config_dir=self._config_dir
+                )
+        except Exception as exc:
+            self._status(f"物理配置写入失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._command("reload_physics")
+        label = "单机（mode_profiles/single.json）" if mode == "single" else "双机（physics_profile.json）"
+        self._status(f"物理参数已写入{label}并请求热重载；确认后点“恢复运行”", _OK)
+
+    def _refresh_buff(self, snapshot) -> None:
+        info = (getattr(snapshot, "runtime", None) or {}).get("buff") or {}
+        if not info:
+            self._buff_status.setText("Buff 状态：—")
+            return
+        parts = ["启用" if info.get("enabled") else "关闭"]
+        if info.get("active"):
+            parts.append(
+                f"正在补 {info.get('current', '')}（{buff_phase_label(str(info.get('phase', '')))}）"
+            )
+        parts.append(f"稳定 {int(info.get('stable_frames', 0))}/{int(info.get('stable_need', 0))}")
+        if info.get("pending"):
+            parts.append(f"待执行 {info['pending']}")
+        if info.get("last_cast"):
+            parts.append(f"上次完成 {info['last_cast']}")
+        if info.get("last_failed"):
+            parts.append(f"上次被打断 {info['last_failed']}")
+        due = info.get("next_due_in") or {}
+        if due:
+            name, remaining = min(due.items(), key=lambda item: item[1])
+            parts.append(f"最近到期 {name} {float(remaining):.0f}s")
+        if info.get("knockback_hold"):
+            parts.append("击退守卫中")
+        self._buff_status.setText("Buff 状态：" + " | ".join(parts))
+
+    def _refresh_calibration(self, snapshot) -> None:
+        info = (getattr(snapshot, "runtime", None) or {}).get("calibration") or {}
+        self._calibration_info = info
+        active = bool(info.get("active"))
+        phase = str(info.get("phase") or "idle")
+        message = str(info.get("message") or "—")
+        progress = int(max(0.0, min(1.0, float(info.get("progress", 0.0)))) * 100)
+        self._calib_progress.setValue(progress)
+        self._calib_phase.setText(f"阶段：{calib_phase_label(phase)} · {message}")
+        live = info.get("live") or {}
+        live_parts = []
+        if "vx" in live:
+            live_parts.append(f"跑速={float(live['vx']):.1f}px/s")
+        if "obs_lag" in live:
+            live_parts.append(f"观测延迟={float(live['obs_lag']) * 1000:.0f}ms")
+        if "gravity" in live:
+            live_parts.append(f"重力={float(live['gravity']):.0f}")
+        if "jump_vy0" in live:
+            live_parts.append(f"起跳初速={float(live['jump_vy0']):.0f}")
+        self._calib_live.setText("实时值：" + ("，".join(live_parts) if live_parts else "—"))
+        result = info.get("result")
+        if result:
+            parts = []
+            for key, unit in (
+                ("walk_speed", "px/s"),
+                ("obs_lag", "s"),
+                ("gravity", ""),
+                ("jump_vy0", ""),
+                ("safe_margin", "px"),
+                ("measurement_step_px", "px"),
+            ):
+                if key in result:
+                    parts.append(
+                        f"{RESULT_LABELS.get(key, key)}={result[key]}{unit}"
+                    )
+            self._calib_result.setText("标定结果：" + "，".join(parts))
+        else:
+            self._calib_result.setText("标定结果：—")
+        errors = info.get("errors") or []
+        error_text = "；".join(str(item) for item in errors[-3:]) if errors else ""
+        command_error = str(
+            (getattr(snapshot, "runtime", None) or {}).get("last_command_error") or ""
+        )
+        if command_error and not active:
+            prefix = f"指令失败：{command_error}"
+            error_text = f"{error_text}；{prefix}" if error_text else prefix
+        self._calib_errors.setText(error_text)
+        self._calib_start_button.setEnabled(not active)
+        self._calib_cancel_button.setEnabled(active)
+        self._calib_apply_button.setEnabled(bool(result) and not active)
+        if result is not None and result is not self._last_calib_result:
+            self._last_calib_result = result
+            step = result.get("measurement_step_px")
+            if step is not None:
+                self._calib_step.setValue(float(step))
+
+    # ---- 地图/航点/禁用边 -----------------------------------------------
+
+    def add_waypoint(self, x: float, y: float, plat_id: int | None) -> None:
+        """拓扑画布右键入口：加入当前图的待保存航点列表。"""
+        if self._map_id is None:
+            self._status("当前没有绑定地图，无法添加航点", _WARN)
+            return
+        self._waypoints.append(
+            {
+                "x": round(float(x), 1),
+                "y": round(float(y), 1),
+                "plat_id": None if plat_id is None else int(plat_id),
+                "label": "",
+            }
+        )
+        self._fill_waypoint_table()
+        self._status(f"已添加航点 x={x:.1f} plat={plat_id}（记得保存）", _WARN)
+
+    def toggle_edge(self, key: tuple) -> None:
+        """拓扑画布右键入口：切换某条边的禁用状态并立即落盘/热生效。"""
+        if self._map_id is None:
+            return
+        if key in self._blacklist:
+            self._blacklist.discard(key)
+            action = "恢复"
+        else:
+            self._blacklist.add(key)
+            action = "禁用"
+        try:
+            save_edge_blacklist(self._map_id, self._blacklist, self._blacklist_path)
+        except Exception as exc:
+            self._status(f"禁用边保存失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._fill_blacklist()
+        self._command("reload_edge_blacklist", {"map_id": self._map_id})
+        self._status(f"已{action}边 {key} 并热生效", _OK)
+
+    def is_edge_disabled(self, key: tuple) -> bool:
+        return key in self._blacklist
+
+    def _post_set_map(self) -> None:
+        value = int(self._map_spin.value())
+        map_id = value if value > 0 else None
+        self._command("set_map", {"map_id": map_id})
+        self._status(f"已请求切图，地图 ID={map_id if map_id is not None else '跟随 OCR'}", _OK)
+
+    def _post_follow_ocr(self) -> None:
+        self._command("set_map", {"map_id": None})
+        self._status("已恢复跟随小地图 OCR 识别地图", _OK)
+
+    def delete_waypoint_near(
+        self, wx: float, wy: float | None = None, tolerance_px: float = 24.0
+    ) -> bool:
+        """拓扑画布右键入口：删除离点击位置最近的待保存航点。"""
+        best: tuple[float, int] | None = None
+        for index, waypoint in enumerate(self._waypoints):
+            try:
+                dx = abs(float(waypoint["x"]) - float(wx))
+            except (KeyError, TypeError, ValueError):
+                continue
+            dy = 0.0
+            if wy is not None and waypoint.get("y") is not None:
+                dy = abs(float(waypoint["y"]) - float(wy))
+            distance = (dx * dx + dy * dy) ** 0.5
+            if best is None or distance < best[0]:
+                best = (distance, index)
+        if best is None or best[0] > tolerance_px:
+            self._status("点击位置附近没有航点（先在画布上添加）", _WARN)
+            return False
+        self._waypoints.pop(best[1])
+        self._fill_waypoint_table()
+        self._status("已删除最近航点（记得保存）", _WARN)
+        return True
+
+    def _add_current_waypoint(self) -> None:
+        snapshot = self._snapshot()
+        if snapshot is None or not snapshot.ready:
+            self._status("还没有稳定坐标，先等状态估计就绪", _WARN)
+            return
+        world = snapshot.world
+        self.add_waypoint(world.wx, world.wy, world.plat_id)
+
+    def _delete_selected_waypoint(self) -> None:
+        row = self._waypoint_table.currentRow()
+        if 0 <= row < len(self._waypoints):
+            self._waypoints.pop(row)
+            self._fill_waypoint_table()
+
+    def _save_waypoints(self) -> None:
+        if self._map_id is None:
+            self._status("当前没有绑定地图，无法保存航点", _WARN)
+            return
+        try:
+            self._waypoints = self._table_waypoints()
+            save_map_waypoints(self._map_id, self._waypoints, self._waypoint_path)
+        except Exception as exc:
+            self._status(f"航点保存失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._command("reload_waypoints", {"map_id": self._map_id})
+        self._status(f"已保存 {len(self._waypoints)} 个航点并请求热重载", _OK)
+
+    def _table_waypoints(self) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for row in range(self._waypoint_table.rowCount()):
+            def cell(column: int) -> str:
+                item = self._waypoint_table.item(row, column)
+                return "" if item is None else item.text().strip()
+
+            if not cell(0):
+                continue
+            entry: dict[str, Any] = {"x": _as_float(cell(0), 0.0)}
+            if cell(1):
+                entry["plat_id"] = _as_int(cell(1), 0)
+            if cell(2):
+                entry["label"] = cell(2)
+            if cell(3):
+                entry["radius"] = _as_float(cell(3), 0.0)
+            result.append(entry)
+        return result
+
+    def _clear_penalties(self) -> None:
+        self._command("clear_penalties")
+        self._status("已请求清空失败边惩罚表", _OK)
+
+    def _remove_selected_edge(self) -> None:
+        item = self._blacklist_list.currentItem()
+        if item is None:
+            return
+        key = edge_key_from_list(item.data(QtCore.Qt.UserRole))
+        if key is None:
+            return
+        self.toggle_edge(key)
+
+    def _clear_blacklist(self) -> None:
+        if self._map_id is None:
+            return
+        self._blacklist.clear()
+        try:
+            save_edge_blacklist(self._map_id, self._blacklist, self._blacklist_path)
+        except Exception as exc:
+            self._status(f"清空禁用边失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._fill_blacklist()
+        self._command("reload_edge_blacklist", {"map_id": self._map_id})
+        self._status("已清空本图禁用边并热生效", _OK)
+
+    # ---- 数据装载与刷新 -------------------------------------------------
+
+    def _snapshot(self):
+        if self._snapshot_provider is None:
+            return None
+        try:
+            return self._snapshot_provider()
+        except Exception:
+            return None
+
+    def _load_all(self) -> None:
+        vision = read_json(self._vision_path, {}) or {}
+        self._perception_fields["model_path"].setText(str(vision.get("model_path", "")))
+        self._perception_fields["providers"].setText(
+            ",".join(str(item) for item in (vision.get("providers") or ()))
+        )
+        self._perception_fields["imgsz"].setValue(_as_int(vision.get("imgsz", 800), 800))
+        self._perception_fields["conf_threshold"].setValue(
+            _as_float(vision.get("conf_threshold", 0.35), 0.35)
+        )
+        self._perception_fields["nms_iou"].setValue(
+            _as_float(vision.get("nms_iou", 0.45), 0.45)
+        )
+        self._perception_fields["max_det"].setValue(_as_int(vision.get("max_det", 100), 100))
+        self._perception_fields["hud_exclusion_rect"].setText(
+            _rect_text(vision.get("hud_exclusion_rect"))
+        )
+        self._perception_fields["exclude_minimap"].setChecked(
+            bool(vision.get("exclude_minimap", True))
+        )
+
+        capture = read_json(self._capture_path, {}) or {}
+        self._capture_fields["device_index"].setValue(
+            _as_int(capture.get("device_index", 0), 0)
+        )
+        self._capture_fields["backend"].setText(str(capture.get("backend", "dshow")))
+        self._capture_fields["width"].setValue(_as_int(capture.get("width", 1920), 1920))
+        self._capture_fields["height"].setValue(_as_int(capture.get("height", 1080), 1080))
+        self._capture_fields["fps"].setValue(_as_int(capture.get("fps", 60), 60))
+        self._capture_fields["roi"].setText(_rect_text(capture.get("roi")))
+
+        combat = (read_json(self._combat_path, {}) or {}).get("combat") or {}
+        for key, widget in self._combat_fields.items():
+            widget.setValue(_as_float(combat.get(key, widget.value()), widget.value()))
+        brain = (read_json(self._combat_path, {}) or {}).get("brain") or {}
+        for key, widget in self._brain_fields.items():
+            widget.setChecked(bool(brain.get(key, widget.isChecked())))
+        self._fill_skill_table(combat.get("skills") or [])
+
+        safety_profile = read_json(self._safety_path, {}) or {}
+        safety = safety_profile.get("safety") or {}
+        for key, widget in self._safety_fields.items():
+            if isinstance(widget, QtWidgets.QLineEdit):
+                widget.setText(str(safety.get(key, widget.text())))
+            else:
+                widget.setValue(_as_float(safety.get(key, widget.value()), widget.value()))
+        alerts = safety_profile.get("alerts") or {}
+        self._alert_fields["enabled"].setChecked(bool(alerts.get("enabled", True)))
+        self._alert_fields["scan_hz"].setValue(
+            _as_float(alerts.get("scan_hz", 2.0), 2.0)
+        )
+        self._alert_fields["threshold"].setValue(
+            _as_float(alerts.get("threshold", 0.85), 0.85)
+        )
+        autoclick = (safety_profile.get("safety") or {}).get("lie_detector_autoclick") or {}
+        self._lie_autoclick.setChecked(bool(autoclick.get("enabled", True)))
+        status_bar = safety_profile.get("status_bar") or {}
+        self._status_roi.setText(_rect_text(status_bar.get("roi")))
+        reconnect = safety_profile.get("reconnect") or {}
+        self._reconnect_auto.setChecked(bool(reconnect.get("auto_reconnect", False)))
+
+        event_profile = read_json(self._event_path, {}) or {}
+        red_dot = event_profile.get("red_dot") or {}
+        rune = event_profile.get("rune") or {}
+        drops = event_profile.get("drops") or {}
+        self._event_fields["enabled"].setChecked(bool(event_profile.get("enabled", True)))
+        self._event_fields["red_dot_enabled"].setChecked(bool(red_dot.get("enabled", True)))
+        self._event_fields["red_dot_trigger_sec"].setValue(
+            _as_float(red_dot.get("trigger_sec", 3.0), 3.0)
+        )
+        self._event_fields["red_dot_pause_sec"].setValue(
+            _as_float(red_dot.get("pause_sec", 2.0), 2.0)
+        )
+        self._event_fields["rune_enabled"].setChecked(bool(rune.get("enabled", True)))
+        self._event_fields["rune_cooldown_sec"].setValue(
+            _as_float(rune.get("cooldown_sec", 60.0), 60.0)
+        )
+        self._event_fields["drops_enabled"].setChecked(bool(drops.get("enabled", True)))
+
+        hardware = load_hardware_profile(self._hardware_path)
+        from mode_profile import effective_profile_dict, normalize_mode
+
+        mode_index = self._hardware_fields["mode"].findData(str(hardware.get("mode", "dual")))
+        self._hardware_fields["mode"].setCurrentIndex(max(0, mode_index))
+        self._hardware_fields["single_window_title"].setText(
+            str(hardware.get("single_window_title", "冒险岛怀旧服"))
+        )
+        self._hardware_fields["single_window_process"].setText(
+            str(hardware.get("single_window_process", ""))
+        )
+        self._hardware_fields["wire_delay_ms"].setValue(
+            _as_float(hardware.get("wire_delay_ms", 2.0), 2.0)
+        )
+        index = self._hardware_fields["transport"].findData(str(hardware["transport"]))
+        self._hardware_fields["transport"].setCurrentIndex(max(0, index))
+        self._hardware_fields["port"].setText(str(hardware["port"]))
+        self._hardware_fields["baudrate"].setValue(int(hardware["baudrate"]))
+        self._hardware_fields["dry_run"].setChecked(bool(hardware["dry_run"]))
+
+        physics = effective_profile_dict(
+            normalize_mode(hardware.get("mode", "dual")),
+            base_path=self._physics_path,
+            config_dir=self._config_dir,
+        )
+        self._calib_feet.setValue(_as_float(physics.get("feet_offset", 56.0), 56.0))
+        self._calib_step.setValue(
+            _as_float(physics.get("measurement_step_px", 10.0), 10.0)
+        )
+
+        buff = read_json(self._buff_path, {}) or {}
+        if not buff:
+            buff = read_json(DEFAULT_BUFF_PROFILE_PATH, {}) or {}
+        window = buff.get("window") or {}
+        knockback = buff.get("knockback") or {}
+        self._buff_fields["enabled"].setChecked(bool(buff.get("enabled", False)))
+        self._buff_fields["stable_frames"].setValue(
+            _as_int(window.get("stable_frames", 6), 6)
+        )
+        self._buff_fields["max_vx_px"].setValue(
+            _as_float(window.get("max_vx_px", 25.0), 25.0)
+        )
+        self._buff_fields["max_vy_px"].setValue(
+            _as_float(window.get("max_vy_px", 25.0), 25.0)
+        )
+        self._buff_fields["min_gap_sec"].setValue(
+            _as_float(buff.get("min_gap_sec", 1.0), 1.0)
+        )
+        self._buff_fields["retry_delay_sec"].setValue(
+            _as_float(buff.get("retry_delay_sec", 2.0), 2.0)
+        )
+        self._buff_fields["knockback_enabled"].setChecked(
+            bool(knockback.get("enabled", True))
+        )
+        self._buff_fields["knockback_guard_sec"].setValue(
+            _as_float(knockback.get("guard_sec", 0.6), 0.6)
+        )
+        self._buff_fields["knockback_stable_frames"].setValue(
+            _as_int(knockback.get("stable_frames", 4), 4)
+        )
+        self._fill_buff_table(buff.get("buffs") or [])
+
+        self._load_map(None)
+        self._init_job_selector()
+
+    def _fill_skill_table(self, skills: list[dict]) -> None:
+        columns = SKILL_COLUMNS
+        self._skill_meta = []
+        self._skill_default_ranges = []
+        self._filling_tables = True
+        try:
+            self._skill_table.setRowCount(len(skills))
+            for row, skill in enumerate(skills):
+                for column, key in enumerate(columns):
+                    if key == "enabled":
+                        self._skill_table.setItem(
+                            row, column, self._check_item(bool(skill.get("enabled", True)))
+                        )
+                        continue
+                    value = skill.get(key, "")
+                    if key == "mode":
+                        value = skill_mode_label(str(value))
+                    elif key in (
+                        "reach_x_px", "behind_x_px", "reach_y_up_px", "reach_y_down_px",
+                        "cast_lock_ms", "cooldown_ms",
+                    ):
+                        try:
+                            number = float(value)
+                            value = str(int(number)) if number == int(number) else f"{number:g}"
+                        except (TypeError, ValueError):
+                            pass
+                    cell = QtWidgets.QTableWidgetItem("" if value is None else str(value))
+                    if key == "name":
+                        tip_parts = []
+                        if skill.get("skill_id") is not None:
+                            tip_parts.append(f"技能ID={skill.get('skill_id')}")
+                        if skill.get("kind"):
+                            tip_parts.append(f"类别={skill.get('kind')}")
+                        if skill.get("range_source"):
+                            tip_parts.append(f"范围来源={skill.get('range_source')}")
+                        if skill.get("source_node"):
+                            tip_parts.append(str(skill.get("source_node")))
+                        cell.setToolTip(" · ".join(tip_parts))
+                    if key in (
+                        "reach_x_px",
+                        "behind_x_px",
+                        "reach_y_up_px",
+                        "reach_y_down_px",
+                    ) and skill.get("range_source") == "missing":
+                        cell.setForeground(QtGui.QBrush(QtGui.QColor(_WARN)))
+                        cell.setToolTip("客户端技能目录缺少该技能范围，启用前请手填四向射程")
+                    if key == "key" and skill.get("enabled", True) and not str(
+                        skill.get("key") or ""
+                    ).strip():
+                        cell.setForeground(QtGui.QBrush(QtGui.QColor(_ERROR)))
+                        cell.setToolTip("已启用但未填写游戏内按键，保存前必须填写")
+                    self._skill_table.setItem(row, column, cell)
+                meta = {k: v for k, v in skill.items() if k not in columns}
+                self._skill_meta.append(meta)
+                self._skill_default_ranges.append(
+                    (
+                        float(skill.get("reach_x_px") or 0.0),
+                        float(skill.get("behind_x_px") or 0.0),
+                        float(skill.get("reach_y_up_px") or 0.0),
+                        float(skill.get("reach_y_down_px") or 0.0),
+                    )
+                )
+        finally:
+            self._filling_tables = False
+        self._fit_table_columns(self._skill_table)
+        self._update_skill_count()
+
+    def _load_map(self, map_id: int | None) -> None:
+        self._map_id = map_id
+        if map_id is None:
+            self._map_label.setText("当前地图：未绑定")
+            self._waypoints = []
+            self._blacklist = set()
+        else:
+            self._map_label.setText(f"当前地图：{map_id}")
+            self._map_spin.setValue(int(map_id))
+            self._waypoints = load_map_waypoints(map_id, self._waypoint_path)
+            self._blacklist = set(load_edge_blacklist(map_id, self._blacklist_path))
+        self._fill_waypoint_table()
+        self._fill_blacklist()
+        self._last_penalty_at = 0.0
+        self._refresh_penalties()
+
+    def _fill_waypoint_table(self) -> None:
+        self._waypoint_table.setRowCount(len(self._waypoints))
+        for row, waypoint in enumerate(self._waypoints):
+            values = (
+                waypoint.get("x", ""),
+                waypoint.get("plat_id", ""),
+                waypoint.get("label", ""),
+                waypoint.get("radius", ""),
+            )
+            for column, value in enumerate(values):
+                self._waypoint_table.setItem(
+                    row, column, QtWidgets.QTableWidgetItem("" if value is None else str(value))
+                )
+
+    def _fill_blacklist(self) -> None:
+        self._blacklist_list.clear()
+        for key in sorted(self._blacklist, key=lambda item: (item[1] or -1, item[0], item[2] or -1)):
+            action = action_label(key[0])
+            rope = "" if key[3] is None else f"（绳梯 {key[3]}）"
+            text = f"{action} 平台 {key[1]} → {key[2]}{rope}"
+            item = QtWidgets.QListWidgetItem(text)
+            item.setData(QtCore.Qt.UserRole, edge_key_to_list(key))
+            self._blacklist_list.addItem(item)
+
+    def _refresh_penalties(self) -> None:
+        penalties = {}
+        if self._penalty_provider is not None:
+            try:
+                penalties = dict(self._penalty_provider() or {})
+            except Exception:
+                penalties = {}
+        self._penalty_table.setRowCount(len(penalties))
+        for row, (key, count) in enumerate(
+            sorted(penalties.items(), key=lambda item: str(item[0]))
+        ):
+            action, src, dst, rope = tuple(key)
+            values = (action_label(action), src, dst, rope, count)
+            for column, value in enumerate(values):
+                self._penalty_table.setItem(
+                    row,
+                    column,
+                    QtWidgets.QTableWidgetItem("" if value is None else str(value)),
+                )
+
+    def refresh(self, snapshot, stale_sec: float | None = None) -> None:
+        """HudWindow 每次刷新调用；只更新显示，不触发任何引擎计算。"""
+        self._refresh_logs()
+        if snapshot is None:
+            self._stale_label.hide()
+            return
+        if stale_sec is not None and stale_sec >= SNAPSHOT_STALE_SEC:
+            self._stale_label.setText(snapshot_stale_text(stale_sec))
+            self._stale_label.show()
+        else:
+            self._stale_label.hide()
+        if snapshot.map_id != self._map_id:
+            self._load_map(snapshot.map_id)
+        now = time.perf_counter()
+        self._refresh_calibration(snapshot)
+        self._refresh_buff(snapshot)
+        if now - self._last_penalty_at >= 1.0:
+            self._last_penalty_at = now
+            self._refresh_penalties()
+        owner = str(getattr(snapshot, "control_owner", "") or "")
+        # 暂停/待命以 runtime_state 为准：启动待命的 owner 是 Idle，
+        # 但按钮与文案必须和真正的急停一样可“恢复运行”。
+        runtime_info = getattr(snapshot, "runtime", None) or {}
+        paused = bool(runtime_info.get("paused")) or owner == "Emergency"
+        pause_reason = str(runtime_info.get("pause_reason") or "")
+        standby_mode = bool(
+            paused
+            and pause_reason in ("startup", "standby")
+            and not runtime_info.get("last_error")
+        )
+        # 自动软停手（航点全部不可达 / 感知未就绪）：bot 停手但仲裁器未冻结，外部可接管。
+        soft_mode = bool(
+            paused
+            and pause_reason in ("patrol_exhausted", "state_not_ready")
+            and not str(runtime_info.get("last_error") or "").startswith("emergency:")
+        )
+        state_key = (owner, paused, pause_reason, soft_mode)
+        if state_key != self._last_owner:
+            self._last_owner = state_key
+            if pause_reason == "startup":
+                self._owner_label.setText("待命 · 点“恢复运行”开始自动化")
+            elif pause_reason == "standby":
+                self._owner_label.setText("待命 · 允许外部接管")
+            elif soft_mode:
+                self._owner_label.setText("已停手 · 允许外部接管")
+            elif paused:
+                self._owner_label.setText("已暂停 / 急停 · 点“恢复运行”")
+            else:
+                self._owner_label.setText(
+                    f"掌权={owner_label(owner) if owner else '—'}"
+                )
+            badge = _OWNER_COLORS.get(owner, _MUTED)
+            self._owner_label.setStyleSheet(
+                f"color:{badge}; font-weight:600; border:1px solid {badge};"
+                " border-radius:9px; padding:2px 10px; background:transparent;"
+            )
+            self._pause_button.setEnabled(not paused)
+            self._resume_button.setEnabled(paused)
+            self._standby_button.setEnabled(not (paused and standby_mode))
+            self._standby_button.setText("已待命" if standby_mode else "待命")
+            self._standby_button.setToolTip(
+                "当前已待命，Gpctrk2 可直接 start 接管"
+                if standby_mode
+                else "不打怪/不巡逻，但允许 Gpctrk2 等外部接管鼠标"
+            )
+            self._pause_button.setText("已暂停" if paused else "暂停")
+            self._pause_button.setToolTip(
+                "当前已暂停/急停，请先点“恢复运行”" if paused
+                else "全松键并停止移动，感知与统计继续运行"
+            )
+
+        # 暂停原因与「恢复是否真正生效」：全部来自只读快照，不额外碰引擎。
+        # T7.1 连接状态：共享内存出帧 + 外部接管端口（快照透传，不发起探测）。
+        shm_info = getattr(snapshot, "shm", None)
+        override_info = getattr(snapshot, "override", None)
+        link_html = self._link_html(shm_info, override_info)
+        if link_html != self._last_link_text:
+            self._last_link_text = link_html
+            self._link_label.setText(link_html)
+            self._link_label.setToolTip(self._link_tooltip(shm_info, override_info))
+        last_error = str(runtime_info.get("last_error") or "")
+        last_exception = str(runtime_info.get("last_exception") or "")
+        reason = str(
+            last_error
+            or runtime_info.get("pause_reason")
+            or runtime_info.get("last_alarm")
+            or ""
+        )
+        if last_exception and "exception" in last_error:
+            reason_text = f"主循环异常：{last_exception}"
+        else:
+            reason_text = _reason_text(reason)
+        if paused:
+            self._pause_reason_label.setText(f"暂停原因：{reason_text}")
+            self._pause_reason_label.setStyleSheet(
+                f"color:{_MUTED if (standby_mode or soft_mode) else _ERROR}; font-size:11px;"
+            )
+            self._pause_reason_label.setToolTip(
+                str(runtime_info.get("last_traceback") or reason or "")
+            )
+            self._pause_reason_label.show()
+            if (
+                self._resume_requested_at is not None
+                and now - self._resume_requested_at >= 1.5
+            ):
+                self._status(f"恢复未生效：{reason_text}", _ERROR)
+                self._resume_requested_at = None
+        else:
+            self._pause_reason_label.hide()
+            if self._resume_requested_at is not None:
+                self._status(f"已恢复运行（掌权={owner_label(owner) if owner else '—'}）", _OK)
+                self._resume_requested_at = None
+        if paused:
+            suffix = "待命" if (standby_mode or soft_mode) else "急停中"
+            self._map_label.setText(
+                f"{self._map_label.text().split(' · ')[0]} · {suffix}"
+                if self._map_id is not None
+                else self._map_label.text()
+            )
+        elif self._map_id is not None and self._map_label.text().endswith(("· 急停中", "· 待命")):
+            self._map_label.setText(f"当前地图：{self._map_id}")

@@ -1,0 +1,928 @@
+"""T3.4 运动执行单元测试：不依赖游戏、不依赖截图与硬件。
+
+在项目根目录运行：
+    P:\\trae\\Maplebot\\.venv\\Scripts\\python.exe -m motion.self_test
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sys
+import tempfile
+
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from contracts import NAV, KeyRequest, RoutePlan, RouteStep, WorldState
+from motion.character_actions import CharacterActions
+from motion.navigator import (
+    ALIGN,
+    CRESTING,
+    EXEC,
+    IDLE,
+    REPLAN,
+    SETTLE,
+    Navigator,
+    load_navigator_params,
+)
+
+_DT = 1.0 / 60.0
+# motion 核心禁止依赖的模块：硬件 / 截图 / 其他层。
+_FORBIDDEN_IMPORTS = {
+    "input",
+    "perception",
+    "brain",
+    "planner",
+    "world",
+    "cv2",
+    "numpy",
+    "ctypes",
+    "serial",
+    "PySide6",
+    "windows_capture",
+}
+
+
+def _params(**overrides) -> dict:
+    base = load_navigator_params()
+    base.update(overrides)
+    return base
+
+
+def _jump_step(
+    src_x: float = 100.0,
+    src_y: float = 300.0,
+    dst_x: float = 260.0,
+    dst_y: float = 300.0,
+    takeoff: tuple[float, float] | None = (80.0, 120.0),
+    land: tuple[float, float] | None = (240.0, 280.0),
+    is_static: bool = True,
+    action: str = "JUMP",
+    rope_id: int | None = None,
+    src_plat: int | None = 0,
+    dst_plat: int | None = 1,
+) -> RouteStep:
+    return RouteStep(
+        action=action,
+        src_plat_id=src_plat,
+        dst_plat_id=dst_plat,
+        src_x=src_x,
+        src_y=src_y,
+        dst_x=dst_x,
+        dst_y=dst_y,
+        takeoff_range=takeoff,
+        land_x_range=land,
+        launch_span=abs(dst_x - src_x),
+        rope_id=rope_id,
+        is_static=is_static,
+        cost=0.0,
+    )
+
+
+def _world(
+    x: float,
+    y: float,
+    vx: float = 0.0,
+    vy: float = 0.0,
+    plat_id: int | None = 0,
+    rope_id: int | None = None,
+    eff_x: float | None = None,
+) -> WorldState:
+    return WorldState(
+        wx=x,
+        wy=y,
+        vx=vx,
+        vy=vy,
+        eff_x=x if eff_x is None else eff_x,
+        plat_id=plat_id,
+        rope_id=rope_id,
+    )
+
+
+def _drive(nav: Navigator, world_fn, frames: int, dt: float = _DT):
+    """连续喂 ``frames`` 帧；``world_fn(step_index, frame)`` 给出当前世界状态。"""
+    result = nav.result()
+    for index in range(frames):
+        result = nav.update(world_fn(result.step_index, index), dt)
+        if result.state in (IDLE, REPLAN):
+            break
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 动作原语
+# ---------------------------------------------------------------------------
+
+
+def actions_contract() -> str:
+    """只产 NAV KeyRequest，绝不触碰 InputService。"""
+    actions = CharacterActions(ttl=0.2)
+    cases = {
+        "walk_left": actions.walk(-1),
+        "walk_right": actions.walk(1),
+        "walk_stop": actions.walk(0),
+        "release": actions.release(),
+        "jump": actions.jump(1),
+        "walk_jump": actions.walk_and_jump(-1),
+        "climb_up": actions.climb(True),
+        "climb_down": actions.climb(False),
+        "grab": actions.grab(),
+    }
+    for name, request in cases.items():
+        if not isinstance(request, KeyRequest):
+            raise AssertionError(f"{name} 未返回 KeyRequest")
+        if request.priority != NAV:
+            raise AssertionError(f"{name} 优先级应为 NAV({NAV})，实际 {request.priority}")
+        if request.ttl != 0.2:
+            raise AssertionError(f"{name} ttl 未按配置")
+    if cases["walk_left"].keys != ("left",) or cases["walk_right"].keys != ("right",):
+        raise AssertionError("方向键名必须与第 6 层一致")
+    if cases["walk_jump"].keys != ("left", "alt"):
+        raise AssertionError(f"惯性跳应同时按住方向与跳，实际 {cases['walk_jump'].keys}")
+    if cases["walk_stop"].keys or cases["release"].keys:
+        raise AssertionError("停下/松开必须发空集合")
+
+    # 源码层面确认没有 import input.*
+    tree = ast.parse(
+        (Path(__file__).resolve().parent / "character_actions.py").read_text(encoding="utf-8")
+    )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] in _FORBIDDEN_IMPORTS:
+                    raise AssertionError(f"character_actions 不得 import {alias.name}")
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.split(".")[0] in _FORBIDDEN_IMPORTS:
+                raise AssertionError(f"character_actions 不得 from {node.module}")
+    return f"{len(cases)} 个原语全部 NAV 优先级、键名一致、无 input.* 依赖"
+
+
+# ---------------------------------------------------------------------------
+# 静态边 / 惯性边
+# ---------------------------------------------------------------------------
+
+
+def static_edge_alignment() -> str:
+    """静态边：必须先微步点按降速、停在起跳点，站稳才跳。"""
+    nav = Navigator(params=_params())
+    nav.set_plan(RoutePlan(steps=[_jump_step(is_static=True)]))
+    x, vx = 40.0, 0.0
+    seen_release = False
+    jumped = False
+    for _ in range(400):
+        result = nav.update(_world(x, 300.0, vx=vx), _DT)
+        keys = result.keys
+        if "right" in keys:
+            vx = min(60.0, vx + 300.0 * _DT)
+        elif "left" in keys:
+            vx = max(-60.0, vx - 300.0 * _DT)
+        else:
+            vx *= 0.75  # 松键滑停
+            seen_release = True
+        x += vx * _DT
+        if result.state == EXEC and "alt" in keys:
+            jumped = True
+            break
+        if result.state in (IDLE, REPLAN):
+            break
+    if not jumped:
+        raise AssertionError(f"静态边站稳后应进 EXEC 并起跳（x={x:.0f} vx={vx:.0f}）")
+    if not seen_release:
+        raise AssertionError("静态边靠近过程应出现松键刹停")
+    return f"从 x=40 点按靠近到 x={x:.0f}，松动刹停后 EXEC 起跳"
+
+
+def static_edge_brakes_first() -> str:
+    """静态边已到点但还有速度：必须先松键滑停，不能带着速度起跳。"""
+    nav = Navigator(params=_params())
+    nav.set_plan(RoutePlan(steps=[_jump_step(is_static=True)]))
+    result = nav.update(_world(100.0, 300.0, vx=80.0), _DT)
+    if result.state != ALIGN or result.keys:
+        raise AssertionError(f"到位但未站稳时应 ALIGN+松键，实际 {result.state} {result.keys}")
+    result = nav.update(_world(100.0, 300.0, vx=0.0), _DT)
+    if result.state != EXEC:
+        raise AssertionError(f"速度降下来后应进 EXEC，实际 {result.state}")
+    return "到位但 vx=80 时先松键滑停，vx 归零后才进 EXEC"
+
+
+def static_align_uses_eff_x() -> str:
+    """静态边用延迟补偿后的 eff_x 判距离：wx 滞后时也不该继续补点按冲过头。"""
+    nav = Navigator(params=_params())
+    nav.set_plan(RoutePlan(steps=[_jump_step(is_static=True)]))
+    # wx=92 按旧逻辑离目标 100 还差 8px（会继续点按），eff_x=100 已到位。
+    result = nav.update(_world(92.0, 300.0, vx=0.0, eff_x=100.0), _DT)
+    if result.state != EXEC or "alt" not in result.keys:
+        raise AssertionError(f"应按 eff_x 判到位并起跳，实际 {result.state} {result.keys}")
+    return "wx=92 滞后但 eff_x=100 到位 → 直接 EXEC 起跳"
+
+
+def static_tap_brakes_before_press() -> str:
+    """静态边在点按区里还没慢下来时必须先松键滑停，绝不能边滑边补点按。"""
+    nav = Navigator(params=_params())
+    nav.set_plan(RoutePlan(steps=[_jump_step(is_static=True)]))
+    # 安全窗低沿 86 外侧、距目标 16px（在点按区 24px 内）但 vx=134：必须先松键滑停。
+    result = nav.update(_world(78.0, 300.0, vx=134.0, eff_x=78.0), _DT)
+    if result.state != ALIGN or result.keys:
+        raise AssertionError(f"点按区内高速时应先松键滑停，实际 {result.state} {result.keys}")
+    result = nav.update(_world(80.0, 300.0, vx=60.0, eff_x=80.0), _DT)
+    if result.state != ALIGN or result.keys:
+        raise AssertionError(f"未降到 align_vx_stop_px 前不得点按，实际 {result.state} {result.keys}")
+    result = nav.update(_world(82.0, 300.0, vx=0.0, eff_x=82.0), _DT)
+    if result.state != ALIGN or result.reason != "align_tap" or "right" not in result.keys:
+        raise AssertionError(
+            f"速度降下来后应点按靠近，实际 {result.state}/{result.reason} {result.keys}"
+        )
+    return "点按区内高速先松键滑停，vx<=阈值后才开始点按"
+
+
+def static_takeoff_range_shortcut() -> str:
+    """静态 ROPE_GRAB 对准编译器有效起跳窗中点，用「方向+跳+上」斜跳抓绳。"""
+    params = _params()
+    step = _jump_step(
+        src_x=680.0, src_y=-325.0, dst_x=708.0, dst_y=-565.0,
+        takeoff=(650.0, 710.0), land=(698.0, 718.0),
+        is_static=True, action="ROPE_GRAB", rope_id=3,
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[step]))
+    # 偏窗内一侧时应向窗口中点 680 对齐，而不是走到绳轴 708 再垂直跳。
+    result = nav.update(_world(658.0, -325.0, vx=0.0, eff_x=658.0), _DT)
+    if result.state != ALIGN or "right" not in result.keys:
+        raise AssertionError(f"应朝起跳窗中点对齐，实际 {result.state} {result.keys}")
+    nav2 = Navigator(params=params)
+    nav2.set_plan(RoutePlan(steps=[step]))
+    result = nav2.update(_world(680.0, -325.0, vx=0.0, eff_x=680.0), _DT)
+    if (
+        result.state != EXEC
+        or "alt" not in result.keys
+        or "up" not in result.keys
+        or "right" not in result.keys
+    ):
+        raise AssertionError(f"窗中点站稳应斜跳抓绳（右+跳+上），实际 {result.state} {result.keys}")
+    return "ROPE_GRAB 对准有效起跳窗中点 680，右+跳+上斜跳抓绳"
+
+
+def inertia_edge_keeps_direction() -> str:
+    """惯性边：ALIGN 不停，EXEC 持续按方向键，进窗后叠加 jump。"""
+    nav = Navigator(params=_params())
+    step = _jump_step(
+        is_static=False, takeoff=(600.0, 700.0), src_x=600.0, dst_x=800.0, dst_y=280.0
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    x, wy, vy = 420.0, 300.0, 0.0
+    states = []
+    jumped = False
+    for _ in range(400):
+        x += 2.0
+        if jumped:  # 起跳后向上抬升且仍在上跳段，让起跳确认与 CRESTING 可观测
+            wy -= 4.0
+            vy = -50.0
+        result = nav.update(_world(x, wy, vx=120.0, vy=vy, eff_x=x + 6.0), _DT)
+        if "alt" in result.keys:
+            jumped = True
+        states.append(result.state)
+        if result.state == CRESTING:
+            break
+    if ALIGN in states:
+        raise AssertionError("惯性边不应在 ALIGN 停顿等站定")
+    if EXEC not in states:
+        raise AssertionError("惯性边应进 EXEC 助跑")
+    if not jumped:
+        raise AssertionError("进起跳窗后应叠加 jump")
+    if CRESTING not in states:
+        raise AssertionError(f"起跳后应进入 CRESTING，实际 {sorted(set(states))}")
+    return "惯性边：不进 ALIGN 停顿，EXEC 助跑 → 进窗叠加 jump → CRESTING"
+
+
+# ---------------------------------------------------------------------------
+# 登顶区间
+# ---------------------------------------------------------------------------
+
+
+def cresting_band() -> str:
+    """CRESTING 用有符号区间 dst_y-24 ~ dst_y+8 判到顶。"""
+    params = _params()
+    top = params["cresting_top_px"]
+    bottom = params["cresting_bottom_px"]
+
+    def run(wy: float, plat_id: int | None, vx: float = 0.0):
+        nav = Navigator(params=params)
+        # 惯性跳：起跳窗就在脚下，dst_y=200
+        step = _jump_step(
+            is_static=False, src_x=680.0, dst_x=800.0, dst_y=200.0,
+            takeoff=(680.0, 760.0), land=(780.0, 820.0),
+        )
+        nav.set_plan(RoutePlan(steps=[step]))
+        nav.update(_world(700.0, 300.0, vx=120.0, eff_x=700.0), _DT)  # ALIGN→EXEC 助跑
+        nav.update(_world(710.0, 300.0, vx=120.0, eff_x=710.0), _DT)  # 进窗起跳
+        for _ in range(8):  # 等 jump_hold 结束、进入 CRESTING
+            result = nav.update(_world(720.0, 260.0, vx=120.0), _DT)
+            if result.state == CRESTING:
+                break
+        return nav, nav.update(_world(760.0, wy, vx=vx, plat_id=plat_id), _DT)
+
+    nav, result = run(200.0 - top - 1.0, None)  # 高于上界
+    if result.state != CRESTING:
+        raise AssertionError(f"高于上界 {top}px 时应仍在 CRESTING，实际 {result.state}")
+
+    nav, result = run(200.0 + bottom + 1.0, None)  # 低于下界
+    if result.state != CRESTING:
+        raise AssertionError(f"低于下界 {bottom}px 时应仍在 CRESTING，实际 {result.state}")
+
+    nav, result = run(200.0 - top + 1.0, 1)  # 进入区间
+    if result.state != SETTLE:
+        raise AssertionError(f"进入 [{200 - top}, {200 + bottom}] 且落对平台应转 SETTLE，实际 {result.state}")
+    return f"区间 [{200 - top:.0f}, {200 + bottom:.0f}]：上下界各 1px 外出仍 CRESTING，入界转 SETTLE"
+
+
+# ---------------------------------------------------------------------------
+# 兜底
+# ---------------------------------------------------------------------------
+
+
+def wall_reverse_then_replan() -> str:
+    """撞墙：先反拉 wall_reverse_sec，再 REPLAN（不能每帧重置反拉）。"""
+    params = _params()
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[_jump_step(is_static=False, takeoff=(600.0, 700.0))]))
+    reversed_frames = 0
+    result = None
+    for _ in range(300):
+        # 角色卡在 500 不动
+        result = nav.update(_world(500.0, 300.0, vx=0.0, eff_x=500.0), _DT)
+        if result.reason == "wall_reverse":
+            reversed_frames += 1
+            if "left" not in result.keys:
+                raise AssertionError(f"撞墙反拉应往反方向，实际 {result.keys}")
+        if result.state == REPLAN:
+            break
+    if reversed_frames == 0:
+        raise AssertionError("撞墙后应先反拉")
+    if result is None or result.state != REPLAN or result.reason != "wall_stuck":
+        raise AssertionError(f"反拉结束后应 REPLAN(wall_stuck)，实际 {None if result is None else result.reason}")
+    expected = params["wall_reverse_sec"] / _DT
+    if not (expected - 4 <= reversed_frames <= expected + 4):
+        raise AssertionError(f"反拉帧数应约 {expected:.0f}，实际 {reversed_frames}")
+    return f"撞墙 → 反拉 {reversed_frames} 帧（约 {params['wall_reverse_sec']:g}s）→ REPLAN(wall_stuck)"
+
+
+def stuck_jump_guard() -> str:
+    """脱困跳发射后进入保护窗：窗内禁止松键、禁止 REPLAN。
+
+    用「跳出去但一直没落地」的 JUMP 步骤复现：只有 JUMP/DROP 这类步骤才会
+    用脱困跳自救；WALK/爬绳卡住必须直接换路（见 walk_climb_stall_replans）。
+    """
+    params = _params()
+    nav = Navigator(params=params)
+    step = _jump_step(action="JUMP", takeoff=(80.0, 120.0), dst_x=260.0, dst_y=-100.0)
+    nav.set_plan(RoutePlan(steps=[step]))
+    guard_frames = 0
+    saw_jump = False
+    airborne = False
+    for _ in range(400):
+        result = nav.update(
+            _world(100.0, 280.0 if airborne else 300.0, vx=0.0), _DT
+        )
+        if "alt" in result.keys:
+            airborne = True
+        if result.reason == "stuck_jump":
+            saw_jump = True
+            if "alt" not in result.keys:
+                raise AssertionError(f"脱困跳必须带 alt，实际 {result.keys}")
+            continue
+        if saw_jump:
+            if result.state == REPLAN:
+                raise AssertionError("保护窗内不允许 REPLAN（会把脱困跳掐断）")
+            if result.reason != "stuck_jump_wait":
+                break  # 保护窗正常结束
+            guard_frames += 1
+            if guard_frames > params["stuck_jump_wait_sec"] / _DT + 4:
+                break
+    if not saw_jump:
+        raise AssertionError("起跳后卡住应发射脱困跳")
+    expected = params["stuck_jump_wait_sec"] / _DT
+    if not (expected - 3 <= guard_frames <= expected + 4):
+        raise AssertionError(f"保护窗应持续约 {expected:.0f} 帧，实际 {guard_frames}")
+    return f"脱困跳后保护窗 {guard_frames} 帧持续按住 alt，窗内无 REPLAN"
+
+
+def walk_climb_stall_replans() -> str:
+    """WALK / 爬绳卡住时不许原地傻跳，必须直接交回上层换路。"""
+    params = _params()
+    for action, reason in (("CLIMB", "climb_stalled"), ("WALK", "walk_stalled")):
+        nav = Navigator(params=params)
+        step = _jump_step(action=action, rope_id=0 if action == "CLIMB" else None,
+                          src_x=300.0, dst_x=300.0 if action == "CLIMB" else 500.0,
+                          src_y=300.0, dst_y=-100.0 if action == "CLIMB" else 300.0,
+                          takeoff=None)
+        nav.set_plan(RoutePlan(steps=[step]))
+        result = None
+        jumped = False
+        for _ in range(int((params["walk_stall_sec"] + 1.0) / _DT)):
+            result = nav.update(_world(300.0, 300.0, vx=0.0, rope_id=0), _DT)
+            if "alt" in result.keys:
+                jumped = True
+            if result.replan:
+                break
+        if jumped:
+            raise AssertionError(f"{action} 卡住时不应按跳（现场表现就是原地傻跳）")
+        if result is None or not result.replan:
+            raise AssertionError(f"{action} 卡住应 REPLAN，实际 {result}")
+        if result.reason != reason:
+            raise AssertionError(f"{action} 重规划原因应为 {reason}，实际 {result.reason}")
+    return "WALK / CLIMB 卡住均直接 REPLAN，全程不跳"
+
+
+def watchdog_and_timeout() -> str:
+    """0.9s 无进展看门狗（JUMP 卡在空中）与 10s 单步总超时。"""
+    params = _params()
+    # 看门狗：起跳后一直不落地（只有 JUMP/DROP 才会走脱困跳自救）
+    nav = Navigator(params=params)
+    step = _jump_step(action="JUMP", takeoff=(80.0, 120.0), dst_x=260.0, dst_y=-100.0)
+    nav.set_plan(RoutePlan(steps=[step]))
+    ticks = 0
+    hit = False
+    airborne = False
+    for _ in range(300):
+        ticks += 1
+        result = nav.update(
+            _world(100.0, 280.0 if airborne else 300.0, vx=0.0), _DT
+        )
+        if "alt" in result.keys:
+            airborne = True
+        if result.reason == "stuck_jump":
+            hit = True
+            break
+    if not hit:
+        raise AssertionError("起跳后卡住应触发无进展看门狗")
+    expected = params["watchdog_sec"] / _DT + params["jump_hold_sec"] / _DT
+    if ticks > expected + 8:
+        raise AssertionError(f"看门狗应在约 {expected:.0f} 帧触发，实际 {ticks}")
+
+    # 单步总超时：一直在动（骗过看门狗与撞墙）但永远到不了
+    nav = Navigator(params=_params(step_timeout_sec=1.0))
+    nav.set_plan(RoutePlan(steps=[_jump_step(is_static=False, takeoff=(600.0, 700.0))]))
+    x = 0.0
+    result = None
+    for _ in range(200):
+        x += 40.0 * _DT
+        result = nav.update(_world(x, 300.0, vx=40.0, eff_x=x), _DT)
+        if result.state == REPLAN:
+            break
+    if result is None or result.state != REPLAN or result.reason != "step_timeout":
+        raise AssertionError(f"1s 单步超时应 REPLAN(step_timeout)，实际 {None if result is None else result.reason}")
+    return f"脱困跳看门狗 {expected:.0f} 帧触发；单步超时 1s 触发 REPLAN"
+
+
+def submit_goes_through_callback() -> str:
+    """所有 KeyRequest 必须经 submit 回调（交给仲裁器），Navigator 不自己发包。"""
+    sent: list[KeyRequest] = []
+    nav = Navigator(params=_params(), submit=sent.append)
+    nav.set_plan(RoutePlan(steps=[_jump_step(is_static=True)]))
+    for _ in range(10):
+        nav.update(_world(100.0, 300.0, vx=0.0), _DT)
+    if not sent:
+        raise AssertionError("应当把 KeyRequest 提交给 submit 回调")
+    if any(item.priority != NAV for item in sent):
+        raise AssertionError("提交的请求优先级必须是 NAV")
+    return f"10 帧提交 {len(sent)} 个 KeyRequest，全部 NAV 优先级"
+
+
+def plan_progress_and_finish() -> str:
+    """多步路线能依次推进并在最后返回 finished。"""
+    nav = Navigator(params=_params())
+    steps = [
+        RouteStep(action="WALK", src_plat_id=0, dst_plat_id=0, src_x=0.0, src_y=300.0,
+                  dst_x=120.0, dst_y=300.0, is_static=True, cost=120.0),
+        RouteStep(action="WALK", src_plat_id=0, dst_plat_id=0, src_x=120.0, src_y=300.0,
+                  dst_x=240.0, dst_y=300.0, is_static=True, cost=120.0),
+    ]
+    nav.set_plan(RoutePlan(steps=steps))
+    x = 0.0
+    seen = []
+    for _ in range(600):
+        x = min(240.0, x + 2.0)
+        result = nav.update(_world(x, 300.0), _DT)
+        if result.finished:
+            break
+        seen.append((result.step_index, result.state))
+    if not nav.result().finished:
+        raise AssertionError("两步走完后应 finished")
+    if {item[0] for item in seen} != {0, 1}:
+        raise AssertionError(f"应经过两条 step，实际 {sorted({i for i, _ in seen})}")
+    return f"{len(seen)} 帧走完 2 步并 finished"
+
+
+def jsonl_roundtrip() -> str:
+    """30s 环形录制 → .jsonl → 回放读回，逐帧一致。"""
+    from ui_tools.recording import RingRecorder, load_frames
+
+    recorder = RingRecorder(window_sec=2.0)
+    nav = Navigator(params=_params())
+    steps = [
+        RouteStep(action="WALK", src_plat_id=0, dst_plat_id=0, src_x=0.0, src_y=300.0,
+                  dst_x=120.0, dst_y=300.0, is_static=True, cost=120.0),
+        RouteStep(action="WALK", src_plat_id=0, dst_plat_id=0, src_x=120.0, src_y=300.0,
+                  dst_x=240.0, dst_y=300.0, is_static=True, cost=120.0),
+    ]
+    nav.set_plan(RoutePlan(steps=steps))
+    ts = 100.0
+    x = 0.0
+    for _ in range(240):  # 4s > 2s 窗口，验证环形淘汰
+        ts += _DT
+        x = min(240.0, x + 2.0)
+        result = nav.update(_world(x, 300.0), _DT)
+        recorder.add(
+            ts=ts,
+            world=_world(x, 300.0),
+            step=nav.current_step(),
+            nav_state=result.state,
+            step_index=result.step_index,
+            step_total=result.step_total,
+            request=KeyRequest(keys=result.keys, priority=NAV, ttl=0.2),
+            map_id=104040000,
+            perf={"minimap_ms": 1.5, "obs_lag": 0.165},
+            reason=result.reason,
+        )
+
+    if len(recorder) >= 240:
+        raise AssertionError(f"环形缓冲未淘汰旧帧: {len(recorder)}")
+    if recorder.window_span() > 2.0 + _DT * 2:
+        raise AssertionError(f"窗口超界: {recorder.window_span():.2f}s")
+
+    required = ("ts", "wx", "wy", "eff_x", "nav_state", "step_index", "keys", "map_id", "obs_lag", "reason")
+    with tempfile.TemporaryDirectory() as folder:
+        path = recorder.export(Path(folder) / "replay" / "scene.jsonl")
+        if not path.is_file():
+            raise AssertionError("导出文件不存在")
+        frames = load_frames(path)
+        if len(frames) != len(recorder):
+            raise AssertionError(f"读回帧数不一致 {len(frames)} vs {len(recorder)}")
+        if frames != recorder.frames():
+            raise AssertionError("读回的帧内容与内存不一致")
+        missing = [key for key in required if key not in frames[0]]
+        if missing:
+            raise AssertionError(f"回放帧缺少字段 {missing}")
+
+        # 坏行不能毁掉整份现场
+        broken = Path(folder) / "broken.jsonl"
+        broken.write_text(
+            path.read_text(encoding="utf-8") + "\n{ broken line\n\n", encoding="utf-8"
+        )
+        if len(load_frames(broken)) != len(frames):
+            raise AssertionError("损坏行应被跳过而不是中断解析")
+
+        # 现场目录数量上限：保留最近 20 个，超出删最旧，keep 指定的文件受保护。
+        from ui_tools.recording import prune_replays
+
+        keep_dir = Path(folder) / "prune"
+        keep_dir.mkdir()
+        base_time = 1_700_000_000.0
+        for index in range(24):
+            item = keep_dir / f"scene_{index:02d}.jsonl"
+            item.write_text("{}\n", encoding="utf-8")
+            os.utime(item, (base_time + index, base_time + index))
+        kept = keep_dir / "scene_00.jsonl"  # 故意把最旧的设为 keep，验证保护
+        removed = prune_replays(keep_dir, 20, keep=kept)
+        remaining = sorted(path.name for path in keep_dir.glob("*.jsonl"))
+        if len(remaining) != 20 or len(removed) != 4:
+            raise AssertionError(f"现场保留数量错误: {len(remaining)} / removed={len(removed)}")
+        if kept.name not in remaining:
+            raise AssertionError("keep 指定的现场文件不得被删除")
+        if "scene_01.jsonl" in remaining or "scene_04.jsonl" in remaining:
+            raise AssertionError(f"最旧现场未被删除: {remaining}")
+        if "scene_23.jsonl" not in remaining:
+            raise AssertionError(f"最新现场不应被删除: {remaining}")
+    return f"环形窗口 {recorder.window_span():.1f}s / {len(recorder)} 帧，.jsonl 往返逐帧一致，坏行可跳过；现场最多保留 20 个"
+
+
+def module_purity() -> str:
+    """motion 核心不得 import 硬件/截图/其他层。"""
+    root = Path(__file__).resolve().parent
+    problems: list[str] = []
+    checked = 0
+    for path in sorted(root.glob("*.py")):
+        if path.name.endswith("self_test.py"):
+            continue
+        checked += 1
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] in _FORBIDDEN_IMPORTS:
+                        problems.append(f"{path.name}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.split(".")[0] in _FORBIDDEN_IMPORTS:
+                    problems.append(f"{path.name}: from {node.module}")
+    if problems:
+        raise AssertionError("; ".join(problems))
+    return f"modules={checked}，无硬件/截图/跨层依赖"
+
+
+def down_jump_key_sequence() -> str:
+    """下跳必须先按 ↓，再叠跳；离台后立刻松 ↓。"""
+    params = _params()
+    step = _jump_step(
+        src_x=100.0, src_y=300.0, dst_x=100.0, dst_y=420.0,
+        takeoff=(80.0, 120.0), land=(80.0, 120.0),
+        is_static=True, action="DOWN_JUMP",
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[step]))
+    seen_down_only = False
+    seen_both = False
+    for frame in range(30):
+        result = nav.update(_world(100.0, 300.0, vx=0.0, plat_id=0), _DT)
+        if result.keys == ("down",):
+            seen_down_only = True
+        if "down" in result.keys and "alt" in result.keys:
+            seen_both = True
+            break
+    if not seen_down_only:
+        raise AssertionError("下跳必须先单独按住 ↓（down_hold_sec）")
+    if not seen_both:
+        raise AssertionError("↓ 预按后必须叠加跳键")
+    if nav.result().keys[0] != "down":
+        raise AssertionError(f"↓+跳 的按键集合应同时含 down/alt，实际 {nav.result().keys}")
+    result = nav.update(_world(100.0, 320.0, vx=0.0, plat_id=None), _DT)
+    if "down" in result.keys:
+        raise AssertionError(f"离台后必须松开 ↓，实际 {result.keys}")
+    if result.state != CRESTING:
+        raise AssertionError(f"离台后应进 CRESTING，实际 {result.state}")
+    return "先 ↓ 0.08s → 叠跳 → 离台松 ↓ 进 CRESTING"
+
+
+def climb_ends_at_rope_top() -> str:
+    """爬绳到绳端即结束（绳端脚底比台面低 2~8px），随后由 WALK 尾步横向走下绳。"""
+    params = _params()
+    climb = _jump_step(
+        src_x=675.0, src_y=215.0, dst_x=675.0, dst_y=-85.0,
+        takeoff=(675.0, 675.0), land=(675.0, 675.0),
+        is_static=True, action="CLIMB", rope_id=2,
+        src_plat=None, dst_plat=17,
+    )
+    walk = RouteStep(
+        action="WALK", src_plat_id=17, dst_plat_id=17,
+        src_x=675.0, src_y=-85.0, dst_x=336.0, dst_y=-85.0,
+        is_static=True, cost=339.0,
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[climb, walk]))
+    # 绳顶下方 15px：继续按上爬升。
+    climbing = nav.update(_world(675.0, -70.0, vx=0.0, plat_id=None, rope_id=2), _DT)
+    if climbing.state != EXEC or "up" not in climbing.keys:
+        raise AssertionError(
+            f"未到绳端应继续按上，实际 {climbing.state}/{climbing.reason} {climbing.keys}"
+        )
+    # 到绳端（距台面 7.6px，仍在绳上）：先继续按上收尾 disembark 确保站上台面，再 SETTLE 松键。
+    top = nav.update(_world(675.0, -77.4, vx=0.0, plat_id=None, rope_id=2), _DT)
+    if top.reason != "climb_disembark" or "up" not in top.keys:
+        raise AssertionError(f"到绳端应先按上收尾，实际 {top.state}/{top.reason} {top.keys}")
+    settled = None
+    for _ in range(int(params["climb_disembark_sec"] / _DT) + 8):
+        frame = nav.update(_world(675.0, -77.4, vx=0.0, plat_id=None, rope_id=2), _DT)
+        if frame.state == SETTLE:
+            settled = frame
+            break
+    if settled is None or settled.keys:
+        raise AssertionError(f" disembark 后应 SETTLE 松键，实际 {None if settled is None else settled.reason}")
+    # SETTLE 完成后进入 WALK 尾步：即使还挂在绳上也要横向按左走下绳。
+    walk_result = None
+    for _ in range(8):
+        walk_result = nav.update(_world(675.0, -77.4, vx=0.0, plat_id=None, rope_id=2), _DT)
+        if walk_result.state == EXEC and walk_result.reason == "walk":
+            break
+    if walk_result is None or walk_result.state != EXEC or "left" not in walk_result.keys:
+        detail = None if walk_result is None else (walk_result.state, walk_result.reason, walk_result.keys)
+        raise AssertionError(f"爬完绳应接 WALK 横向走下绳，实际 {detail}")
+    return "绳端(-77.4)结束 CLIMB → disembark 按上 → SETTLE → WALK 左移下绳"
+
+
+def rope_grab_climb_ends_at_rope_top() -> str:
+    """抓绳爬升到绳端即转 SETTLE，交给下一步 WALK 横向下绳；未到绳端继续按上。"""
+    params = _params()
+    step = _jump_step(
+        src_x=336.0, src_y=-85.0, dst_x=336.0, dst_y=-325.0,
+        takeoff=(336.0, 336.0), land=(336.0, 336.0),
+        is_static=True, action="ROPE_GRAB", rope_id=1,
+        src_plat=17, dst_plat=11,
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[step]))
+    result = nav.update(_world(336.0, -85.0, vx=0.0, plat_id=17), _DT)
+    if "alt" not in result.keys or "up" not in result.keys:
+        raise AssertionError(f"应从起跳点抓绳起跳，实际 {result.state}/{result.reason} {result.keys}")
+    # 跳起后等 jump_hold 结束进 CRESTING 扫抓。
+    for _ in range(8):
+        result = nav.update(_world(336.0, -110.0, vx=0.0, plat_id=None), _DT)
+        if result.state == CRESTING:
+            break
+    if result.state != CRESTING:
+        raise AssertionError(f"起跳后应进 CRESTING，实际 {result.state}")
+    grabbed = nav.update(_world(336.0, -300.0, vx=0.0, plat_id=None, rope_id=1), _DT)
+    if grabbed.reason != "crest_climb" or "up" not in grabbed.keys:
+        raise AssertionError(f"抓住绳后应持续按上爬升，实际 {grabbed.state}/{grabbed.reason} {grabbed.keys}")
+    # 距台面 24.7px（未到绳端）：继续按上。
+    climbing = nav.update(_world(336.0, -300.0, vx=0.0, plat_id=None, rope_id=1), _DT)
+    if climbing.state != CRESTING or "up" not in climbing.keys:
+        raise AssertionError(
+            f"未到绳端应继续按上，实际 {climbing.state}/{climbing.reason} {climbing.keys}"
+        )
+    # 到绳端（距台面 0.7px）：先 disembark 继续按上收尾，再转 SETTLE 松键。
+    top = nav.update(_world(336.0, -324.3, vx=0.0, plat_id=None, rope_id=1), _DT)
+    if top.reason != "climb_disembark" or "up" not in top.keys:
+        raise AssertionError(f"到绳端应先按上收尾，实际 {top.state}/{top.reason} {top.keys}")
+    settled = None
+    for _ in range(int(params["climb_disembark_sec"] / _DT) + 8):
+        frame = nav.update(_world(336.0, -324.3, vx=0.0, plat_id=None, rope_id=1), _DT)
+        if frame.state == SETTLE:
+            settled = frame
+            break
+    if settled is None or settled.keys:
+        raise AssertionError(f"disembark 后应 SETTLE 松键，实际 {None if settled is None else settled.reason}")
+    return "抓绳未到绳端继续按上，到绳端(-324.3) disembark 按上 → SETTLE 松键"
+
+
+def rope_grab_takeoff_window() -> str:
+    """抓绳必须从 takeoff 区间起跳，不能走到平台外的绳轴。"""
+    params = _params()
+    step = _jump_step(
+        src_x=110.0, src_y=300.0, dst_x=300.0, dst_y=100.0,
+        takeoff=(90.0, 130.0), land=(300.0, 300.0),
+        is_static=True, action="ROPE_GRAB", rope_id=7,
+    )
+    nav = Navigator(params=params)
+    target = nav._align_target(step)
+    if abs(target - 110.0) > 1e-6:
+        raise AssertionError(f"抓绳对齐目标应是 takeoff 中点 110，实际 {target}")
+    nav.set_plan(RoutePlan(steps=[step]))
+    jumped_at = None
+    for frame in range(60):
+        x = 60.0 + frame * 1.0
+        result = nav.update(_world(x, 300.0, vx=0.0, plat_id=0), _DT)
+        if "alt" in result.keys:
+            jumped_at = x
+            if "up" not in result.keys:
+                raise AssertionError(f"抓绳起跳必须同时按上，实际 {result.keys}")
+            break
+    if jumped_at is None:
+        raise AssertionError("进入 takeoff 区间后应起跳抓绳")
+    if jumped_at > 136.0:
+        raise AssertionError(f"起跳点越过 takeoff 区间：{jumped_at}")
+    # 空中未抓到时进 CRESTING 扫抓；随后抓住绳必须立刻切爬升，不能一直按上挂着。
+    in_air = nav.update(_world(110.0, 290.0, plat_id=None, eff_x=110.0), _DT)
+    for _ in range(24):
+        if in_air.state == CRESTING:
+            break
+        in_air = nav.update(_world(110.0, 290.0, plat_id=None, eff_x=110.0), _DT)
+    if in_air.state != CRESTING:
+        raise AssertionError(f"空中应进 CRESTING 扫抓，实际 {in_air.state}")
+    grabbed = nav.update(
+        _world(110.0, 290.0, plat_id=None, rope_id=7, eff_x=110.0), _DT
+    )
+    if "up" not in grabbed.keys or grabbed.reason != "crest_climb":
+        raise AssertionError(f"抓住绳后应切爬升，实际 {grabbed.keys}/{grabbed.reason}")
+    return f"对齐目标=110（不是绳轴 300），起跳 x={jumped_at:.0f} 且含 up；抓住后 crest_climb"
+
+
+def inertia_speed_guard() -> str:
+    """惯性边站进起跳窗但速度不足时，必须先退回助跑起点。"""
+    params = _params()
+    step = _jump_step(
+        src_x=600.0, src_y=300.0, dst_x=800.0, dst_y=280.0,
+        takeoff=(600.0, 700.0), land=(780.0, 820.0), is_static=False,
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[step]))
+    first = nav.update(_world(650.0, 300.0, vx=0.0, eff_x=650.0), _DT)
+    if first.state != ALIGN:
+        raise AssertionError(f"速度不足时应退回 ALIGN 助跑，实际 {first.state}")
+    if "left" not in first.keys:
+        raise AssertionError(f"应向左退回助跑起点，实际 {first.keys}")
+    # 退回 540（low - runup）后向右助跑，速度满 120 且方向一致才允许起跳。
+    x = 650.0
+    vx = 0.0
+    keys: set[str] = set()
+    jumped_at = None
+    for _ in range(400):
+        if "right" in keys:
+            x += 2.0
+            vx = 120.0
+        elif "left" in keys:
+            x -= 2.0
+            vx = -120.0
+        result = nav.update(_world(x, 300.0, vx=vx, eff_x=x), _DT)
+        keys = set(result.keys)
+        if "alt" in result.keys:
+            jumped_at = x
+            break
+    if jumped_at is None:
+        raise AssertionError("退回助跑后应重新满速起跳")
+    if jumped_at < 600.0 - 1e-6:
+        raise AssertionError(f"未进入起跳窗就跳了：{jumped_at}")
+    return f"650 静止 → ALIGN 左退 → 540 起跑 → x={jumped_at:.0f} 满速起跳"
+
+
+def jump_not_launched_guard() -> str:
+    """起跳键被吞时不得进入 CRESTING 沿台面走出边缘，应松键退回 ALIGN。"""
+    params = _params()
+    nav = Navigator(params=params)
+    step = _jump_step(
+        src_x=100.0, src_y=300.0, dst_x=260.0, dst_y=280.0,
+        takeoff=(80.0, 120.0), is_static=True,
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    saw_jump = False
+    guarded = None
+    for _ in range(45):
+        # 位置与高度始终不变：模拟攻击后摇/受击吞掉 alt，角色实际没有离地
+        result = nav.update(_world(100.0, 300.0, vx=0.0, vy=0.0), _DT)
+        if "alt" in result.keys:
+            saw_jump = True
+        if result.reason == "jump_not_launched":
+            guarded = result
+            if result.state != ALIGN:
+                raise AssertionError(f"未起跳应退回 ALIGN，实际 {result.state}")
+            if any(key in result.keys for key in ("left", "right")):
+                raise AssertionError(f"未起跳时禁止继续按方向键走出平台：{result.keys}")
+            break
+    if not saw_jump:
+        raise AssertionError("应至少发出一次起跳请求")
+    if guarded is None:
+        raise AssertionError("起跳键被吞后应识别 jump_not_launched 并松开方向键")
+    return "起跳未离地 → ALIGN 松键重试（不再进入 CRESTING 沿台面走出边缘）"
+
+
+def knockback_ignores_air_actions() -> str:
+    """所有腾空类动作都必须被击退守卫忽略，尤其是新增的 DOWN_JUMP。"""
+    from motion.knockback import KnockbackGuard, load_knockback_params
+
+    profile = json.loads(
+        (Path(__file__).resolve().parent.parent / "config" / "buff_profile.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    params = load_knockback_params(profile["knockback"])
+    required = {"JUMP", "DROP", "DOWN_JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "ROPE_CHAIN"}
+    missing = required - params.ignore_actions
+    if missing:
+        raise AssertionError(f"击退守卫缺少腾空动作 {sorted(missing)}，会把下跳误判为击退")
+    guard = KnockbackGuard(params)
+    guard.observe(_world(600.0, -565.0, vx=0.0, vy=0.0, plat_id=5), 10.0, "DOWN_JUMP")
+    if guard.observe(_world(600.0, -555.0, vx=0.0, vy=400.0, plat_id=5), 10.1, "DOWN_JUMP"):
+        raise AssertionError("DOWN_JUMP 下落帧被误判为击退")
+    return f"ignore_actions={sorted(params.ignore_actions)}；DOWN_JUMP 下落不触发"
+
+
+_TESTS = (
+    ("actions", actions_contract),
+    ("static_align", static_edge_alignment),
+    ("static_brake", static_edge_brakes_first),
+    ("static_eff_x", static_align_uses_eff_x),
+    ("static_tap", static_tap_brakes_before_press),
+    ("static_window", static_takeoff_range_shortcut),
+    ("inertia", inertia_edge_keeps_direction),
+    ("inertia_guard", inertia_speed_guard),
+    ("jump_not_launched", jump_not_launched_guard),
+    ("down_jump_keys", down_jump_key_sequence),
+    ("climb_done", climb_ends_at_rope_top),
+    ("rope_grab_takeoff", rope_grab_takeoff_window),
+    ("rope_climb_done", rope_grab_climb_ends_at_rope_top),
+    ("knockback_air", knockback_ignores_air_actions),
+    ("cresting", cresting_band),
+    ("wall", wall_reverse_then_replan),
+    ("guard", stuck_jump_guard),
+    ("stall_replan", walk_climb_stall_replans),
+    ("watchdog", watchdog_and_timeout),
+    ("submit", submit_goes_through_callback),
+    ("progress", plan_progress_and_finish),
+    ("jsonl", jsonl_roundtrip),
+    ("purity", module_purity),
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="T3.4 运动执行单元测试")
+    parser.add_argument("--only", choices=[name for name, _ in _TESTS], default=None)
+    args = parser.parse_args(argv)
+
+    failures = 0
+    for name, test in _TESTS:
+        if args.only and name != args.only:
+            continue
+        try:
+            print(f"[PASS] {name}: {test()}")
+        except Exception as exc:
+            failures += 1
+            print(f"[FAIL] {name}: {type(exc).__name__}: {exc}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

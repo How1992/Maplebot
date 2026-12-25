@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "host": "127.0.0.1",
+  "port": 8765,
+  "token": "",
+  "allow_commands": true,
+  "allow_test_keys": true,
+  "allow_frame": true,
+  "_comment": "MCP 诊断服务：只监听本机；token 非空时客户端需带 Authorization: Bearer <token>。改完下次启动生效。"
+}

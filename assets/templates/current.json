@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "set": "manual",
+  "kind": "player",
+  "updated": "2026-12-21T19:21:50",
+  "client_size": [
+    1366,
+    768
+  ],
+  "nametag": true,
+  "feature": true,
+  "feet": true
+}
