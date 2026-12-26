@@ -1749,6 +1749,39 @@ def teleport_planner_fallback() -> str:
     return "瞬移不可用→JUMP 绕行；可用→TELEPORT；关闭→自动回退"
 
 
+def teleport_reachability() -> str:
+    """reachable_platforms 与 A* 同步过滤不可用 TELEPORT 边（不穿过仅瞬移连接的平台）。"""
+    PathPlanner, load_planner_params = planner_imports()
+    enabled = replace(
+        _params(),
+        teleport_enabled=True,
+        teleport_horizontal_dist_px=150.0,
+        teleport_vertical_enabled=False,
+        teleport_edge_penalty_px=0.0,
+    )
+    payload = _payload([_fh(0, 100, 150, 100), _fh(250, 100, 400, 100)])
+    compiled = compile_map(payload, enabled)
+    src = _pid(compiled, 80, 100)
+    dst = _pid(compiled, 300, 100)
+    if not _edges(compiled, ACTION_TELEPORT, src, dst):
+        raise AssertionError("测试图应有 src→dst 的 TELEPORT 边")
+    if any(
+        edge.src_plat_id == src and edge.dst_plat_id == dst and edge.action != ACTION_TELEPORT
+        for edge in compiled.edges
+    ):
+        raise AssertionError("测试图不应存在 src→dst 的非瞬移直达边")
+    planner = PathPlanner(compiled, params=load_planner_params())
+    if dst in planner.reachable_platforms(src):
+        raise AssertionError("瞬移不可用时不得穿过仅由 TELEPORT 连接的平台")
+    planner.set_teleport_available(True)
+    if dst not in planner.reachable_platforms(src):
+        raise AssertionError("瞬移可用时 reachable_platforms 应包含 dst")
+    planner.set_teleport_available(False)
+    if dst in planner.reachable_platforms(src):
+        raise AssertionError("再次关闭瞬移后 reachable_platforms 应重新排除 dst")
+    return "reachable_platforms 与 A* 同步过滤不可用 TELEPORT 边"
+
+
 def physics_profile_binding() -> str:
     """obs_lag 必须进入编译参数与签名；改它必须改变有效落点内缩。"""
     params = load_compiler_params()
@@ -1856,6 +1889,7 @@ _TESTS = (
     ("physics_binding", physics_profile_binding),
     ("teleport_edges", teleport_edges),
     ("teleport_planner", teleport_planner_fallback),
+    ("teleport_reach", teleport_reachability),
     ("rope", rope_edges),
     ("rope_analytic", rope_analytic_kinematics),
     ("params", params_driven),

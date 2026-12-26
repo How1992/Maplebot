@@ -310,6 +310,8 @@ class PathPlanner:
                     continue
                 if self._disabled and edge_key(edge) in self._disabled:
                     continue
+                if edge.action == ACTION_TELEPORT and not self._teleport_available:
+                    continue
                 seen.add(dst)
                 stack.append(dst)
         return frozenset(seen)
