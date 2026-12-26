@@ -509,7 +509,10 @@ class StatusBarReader:
             bright |= (mask > 0).astype(np.uint8)
         count, _labels, stats, _ = cv2.connectedComponentsWithStats(bright, 8)
         min_width = max(40, int(width * 0.03))
-        max_height = max(self._max_bar_height, int(round(bh * 0.6)))
+        # 条高上限必须遵守配置的 max_bar_height_px；此前按整个探测带高度的 60%
+        # 放宽，会把底部 HUD 面板/聊天区的大亮块误判成 HP 条，覆盖正确几何并
+        # 读出 HP=0 触发 Safety 死亡停手。
+        max_height = self._max_bar_height
         boxes: list[tuple[tuple[int, int, int, int], dict[str, int]]] = []
         for index in range(1, count):
             x, y, w, h, area = (int(value) for value in stats[index])

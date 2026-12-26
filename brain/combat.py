@@ -61,6 +61,8 @@ _REQUIRED_KEYS = (
 
 KEY_LEFT = "left"
 KEY_RIGHT = "right"
+# 瞬移确认完成后的位移余震宽限（秒）：感知可能晚一两帧送达大位移，避免误触发击退守卫。
+_TELEPORT_GUARD_GRACE_SEC = 0.15
 
 
 def load_combat_params(path: Path | str | None = None) -> dict:
@@ -190,6 +192,9 @@ class Combat:
         self._teleport_confirm_until = 0.0
         self._teleport_x0 = 0.0
         self._teleport_dir = 0
+        # 瞬移护盾截止时刻：发键时覆盖确认窗，确认完成后额外保留短暂余震宽限，
+        # 防止感知滞后把一次瞬移的大位移拆成多帧到位时误触发击退守卫。
+        self._teleport_guard_until = 0.0
 
     # ---- 只读状态 -------------------------------------------------------
 
@@ -218,6 +223,7 @@ class Combat:
             self._teleport_enabled = False
             self._teleport_available = False
             self._clear_teleport_active()
+            self._teleport_guard_until = 0.0
             return
         cfg = {
             "enabled": bool(params["enabled"]),
@@ -234,6 +240,7 @@ class Combat:
         self._teleport_available = self._teleport_enabled
         self._clear_teleport_active()
         self._teleport_cooldown_until = 0.0
+        self._teleport_guard_until = 0.0
 
     def set_teleport_available(self, available: bool) -> None:
         """运行时可用开关（总开关/MP 不足时关闭；由组合根每帧注入）。"""
@@ -252,6 +259,10 @@ class Combat:
     def is_cast_locked(self, now: float) -> bool:
         """按当前时钟判断是否处于出招前摇锁内。"""
         return now < self._cast_lock_until
+
+    def in_teleport_guard(self, now: float) -> bool:
+        """是否处于瞬移位移屏蔽窗（含确认完成后的短暂余震宽限）。"""
+        return now < self._teleport_guard_until
 
     def cooldown_remaining(self, now: float) -> dict[str, float]:
         return {
@@ -298,6 +309,7 @@ class Combat:
         self._cooldowns.clear()
         self._clear_teleport_active()
         self._teleport_cooldown_until = 0.0
+        self._teleport_guard_until = 0.0
         self.last_reason = ""
 
     def release_control(self) -> None:
@@ -377,14 +389,20 @@ class Combat:
             self._clear_target()
             return self._decision(False, None, "out_of_range")
 
-        # 5) AoE 技能：当前站位覆盖不足时，先走到扫描出的最优站位再放。
+        # 5) AoE 技能：对称框（reach_x == behind_x，如群体治愈）原地已满足
+        # aoe_min_targets 就立刻出招，不再为了多 1~2 只目标持续走位（实机 30% 时间
+        # 耗在 aoe_reposition）；非对称框仍保留原站位/朝向对齐逻辑。
         skill = choice.skill
+        symmetric_aoe = (
+            skill.mode == MODE_AOE
+            and abs(float(skill.box.reach_x) - float(skill.box.behind_x)) < 1e-6
+        )
         aoe_stand: AoeStand | None = None
-        if skill.mode == MODE_AOE:
+        if skill.mode == MODE_AOE and not symmetric_aoe:
             reposition, aoe_stand = self._reposition_for_aoe(world, targets, choice, now)
             if reposition is not None:
                 return reposition
-        else:
+        elif skill.mode != MODE_AOE:
             self._aoe_until = 0.0
 
         target = self._pick_target(choice, targets, now)
@@ -400,7 +418,9 @@ class Combat:
             and aoe_stand.facing in (KEY_LEFT, KEY_RIGHT)
             and self._current_facing(targets) == aoe_stand.facing
         )
-        if not aligned_facing:
+        # 对称 AoE（如群体治愈 reach_x == behind_x）前后都能命中，不必为了目标
+        # 在背后先转身；只有非对称 AoE 才需要转身对齐朝向。
+        if not aligned_facing and not symmetric_aoe:
             turn = self._turn_request(target, now)
             if turn is not None:
                 return turn
@@ -653,7 +673,9 @@ class Combat:
             inside = tuple(
                 target
                 for target in targets
-                if target.attackable and in_skill_box(target, skill.box)
+                if target.attackable
+                and skill.allows(target)
+                and in_skill_box(target, skill.box)
             )
             if len(inside) >= skill.aoe_min_targets:
                 continue
@@ -730,6 +752,7 @@ class Combat:
         if player_cx is None:
             self._aoe_until = 0.0
             return None, None
+        eligible = [t for t in targets if choice.skill.allows(t)]
         bounds = self._current_platform_bounds(world)
         x_min = x_max = None
         if bounds is not None:
@@ -743,7 +766,7 @@ class Combat:
                 x_min = lo + offset
                 x_max = hi + offset
         stand = best_aoe_stand(
-            targets,
+            eligible,
             choice.skill.box,
             player_cx,
             step_px=self._p["aoe_scan_step_px"],
@@ -817,6 +840,9 @@ class Combat:
             return None
         if now < self._teleport_cooldown_until:
             return None
+        # 攻击后摇动画期间按键会被游戏吞掉：直接回退常规走位，白放瞬移只会干等确认窗。
+        if now < self._last_attack_at + self.attack_recovery_sec:
+            return None
         distance = abs(float(dx))
         dist_px = float(cfg["horizontal_dist_px"])
         if dist_px <= 0.0:
@@ -841,6 +867,8 @@ class Combat:
         self._teleport_until = now + float(cfg["press_sec"])
         self._teleport_confirm_until = now + float(cfg["press_sec"]) + float(cfg["confirm_sec"])
         self._teleport_cooldown_until = now + float(cfg["cooldown_sec"])
+        # 发瞬移键即开启位移屏蔽窗，至少覆盖到确认窗结束。
+        self._teleport_guard_until = max(self._teleport_guard_until, self._teleport_confirm_until)
         key = KEY_RIGHT if direction > 0 else KEY_LEFT
         request = KeyRequest(
             keys=(key, str(cfg["key"])), priority=COMBAT, ttl=self._p["key_ttl_sec"]
@@ -873,6 +901,10 @@ class Combat:
         min_dist = float(cfg["min_confirm_dist_px"])
         moved = abs(float(world.wx) - self._teleport_x0) >= min_dist
         if moved:
+            # 确认完成后再保留一小段位移余震宽限（感知可能晚一两帧把位移拆开送达）。
+            self._teleport_guard_until = max(
+                self._teleport_guard_until, now + _TELEPORT_GUARD_GRACE_SEC
+            )
             self._clear_teleport_active()
             return None
         if now >= self._teleport_confirm_until:

@@ -13,9 +13,24 @@
       0.62,
       1.0
     ],
-    "hp_bar": null,
-    "mp_bar": null,
-    "exp_bar": null,
+    "hp_bar": [
+      0.1603221083,
+      0.9752604167,
+      0.0783308931,
+      0.0208333333
+    ],
+    "mp_bar": [
+      0.2393850659,
+      0.9752604167,
+      0.0783308931,
+      0.0208333333
+    ],
+    "exp_bar": [
+      0.3221083455,
+      0.9752604167,
+      0.0856515373,
+      0.0208333333
+    ],
     "hp_hsv": [
       [
         [
@@ -101,7 +116,7 @@
     "enabled": true,
     "hp_potion_key": "6",
     "mp_potion_key": "7",
-    "hp_potion_pct": 55.0,
+    "hp_potion_pct": 40.0,
     "mp_potion_pct": 10.0,
     "potion_cooldown_sec": 0.6,
     "potion_hold_sec": 0.06,

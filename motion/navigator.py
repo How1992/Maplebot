@@ -548,6 +548,17 @@ class Navigator:
             return self._tick_cresting(world, ctx)
         return self._tick_settle(world, ctx)
 
+    def _hold_progress_timers(self, ctx: _StepCtx) -> None:
+        """合规等待（攻击后摇/瞬移冷却/落点怪占位）期间暂停无进展看门狗与撞墙计时。
+
+        这类等待是配置允许的正常停顿，不能记为无进展；单步总超时
+        ``step_timeout_sec`` 仍照常运行，避免真正永久卡死时失去兜底。
+        """
+        ctx.progress_x = None
+        ctx.progress_ts = self._now
+        ctx.stuck_x = None
+        ctx.stuck_ts = self._now
+
     # ---- ALIGN ----------------------------------------------------------
 
     def _tick_align(self, world: WorldState, ctx: _StepCtx) -> NavResult:
@@ -560,12 +571,14 @@ class Navigator:
             and self._now < self._jump_block_until
         ):
             reason = "teleport_recover_wait" if step.action == "TELEPORT" else "jump_recover_wait"
+            self._hold_progress_timers(ctx)
             return self._emit(ctx, ALIGN, self._actions.release(), reason)
         if (
             step.action == "TELEPORT"
             and not ctx.jumped
             and self._now < self._teleport_cooldown_until
         ):
+            self._hold_progress_timers(ctx)
             return self._emit(ctx, ALIGN, self._actions.release(), "teleport_cooldown_wait")
         # WALK 是「沿平台走到目标 x」，没有起跳点，不该先对齐再走。
         # 之前它会把 ALIGN 目标设成 edge 的 src_x（也就是身后），于是角色在起跳点
@@ -584,14 +597,23 @@ class Navigator:
             # 避免落在目标平台靠近边缘/刷怪点的位置——P12→P13 曾在 1682 下跳，落地正落在
             # P13 两只僵尸中间，一落地就被击退掉下左沿，绕路近 30~50s。
             preferred = self._down_jump_preferred(self._plan, ctx.index)
-            if preferred is None and low - tol <= pos <= high + tol:
-                if slow:
-                    self._enter(ctx, EXEC)
-                    return self._tick_exec(world, ctx)
-                return self._emit(ctx, ALIGN, self._actions.release(), "down_align_brake")
-            target = preferred if preferred is not None else (low if pos < low else high)
+            inside = low <= pos <= high
+            if preferred is None:
+                if inside:
+                    if slow:
+                        self._enter(ctx, EXEC)
+                        return self._tick_exec(world, ctx)
+                    return self._emit(ctx, ALIGN, self._actions.release(), "down_align_brake")
+                target = low if pos < low else high
+            else:
+                target = preferred
+                if inside and abs(target - pos) <= tol:
+                    if slow:
+                        self._enter(ctx, EXEC)
+                        return self._tick_exec(world, ctx)
+                    return self._emit(ctx, ALIGN, self._actions.release(), "down_align_brake")
             err = target - pos
-            if abs(err) <= tol:
+            if abs(err) <= tol and inside:
                 if slow:
                     self._enter(ctx, EXEC)
                     return self._tick_exec(world, ctx)
@@ -984,6 +1006,7 @@ class Navigator:
         # JUMP
         if not ctx.jumped:
             if self._now < self._jump_block_until:
+                self._hold_progress_timers(ctx)
                 return self._emit(ctx, EXEC, self._actions.release(), "jump_recover_wait")
             if step.is_static:
                 if not self._in_takeoff_window(world, step):
@@ -1086,8 +1109,10 @@ class Navigator:
             if not self._teleport_usable():
                 return self._replan(ctx, "teleport_unavailable")
             if self._now < self._jump_block_until:
+                self._hold_progress_timers(ctx)
                 return self._emit(ctx, EXEC, self._actions.release(), "teleport_recover_wait")
             if self._now < self._teleport_cooldown_until:
+                self._hold_progress_timers(ctx)
                 return self._emit(ctx, EXEC, self._actions.release(), "teleport_cooldown_wait")
             ctx.jumped = True
             ctx.tp_x0 = float(world.wx)
@@ -1238,6 +1263,7 @@ class Navigator:
         direction = self._travel_dir(step)
         if not ctx.jumped:
             if self._now < self._jump_block_until:
+                self._hold_progress_timers(ctx)
                 return self._emit(ctx, EXEC, self._actions.release(), "jump_recover_wait")
             # 抓绳统一按文档板块五的斜跳抓：从编译器验证过的有效起跳窗中点起跳，
             # 空中按住「方向 + 上」沿抛物线扫抓（水平/竖直解析式已校验过轨迹与遮挡）。
@@ -1343,6 +1369,7 @@ class Navigator:
                         self._enter(ctx, ALIGN)
                         return self._emit(ctx, ALIGN, self._actions.release(), "chain_runup_slow")
                 if self._now < self._jump_block_until:
+                    self._hold_progress_timers(ctx)
                     return self._emit(ctx, ALIGN, self._actions.release(), "jump_recover_wait")
                 ctx.jumped = True
                 ctx.jump_y0 = float(world.wy)
@@ -1776,7 +1803,9 @@ class Navigator:
         return self._now - ctx.stuck_ts >= self._p["wall_window_sec"]
 
     def _pushing(self, ctx: _StepCtx) -> bool:
-        if ctx.step.action in ("CLIMB", "CLIMB_DOWN", "WALK"):
+        # TELEPORT 在 EXEC 等冷却/后摇时松键站立（冷却 0.6s > wall_window 0.5s），
+        # 不是推墙，绝不能进撞墙检测。
+        if ctx.step.action in ("CLIMB", "CLIMB_DOWN", "WALK", "TELEPORT"):
             return False
         # 只认 EXEC：静态边在 ALIGN 里是「点按+刹车」，本来就会停顿，
         # 把它当撞墙会误触发反拉，实测直接把角色从小台（P14/P16）推下去。

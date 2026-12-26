@@ -72,6 +72,9 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
         raise ValueError(f"patrol 缺少字段: {missing}")
     params = {key: float(section[key]) for key in _REQUIRED_KEYS}
     params["waypoints"] = list(section.get("waypoints") or ())
+    # 可选：每条新路线开始时强制走完的移动宽限（期间 Combat 不抢权），
+    # 避免在单层高密度平台连续刷怪导致巡逻路线长期停滞。
+    params["travel_grace_sec"] = max(0.0, float(section.get("travel_grace_sec", 0.0)))
     return params
 
 
@@ -137,6 +140,7 @@ class Patrol:
         self._ytol = float(self._params["plat_y_tolerance_px"])
         self._max_skip = int(self._params["max_consecutive_skip"])
         self._max_attempts = max(1, int(self._params["max_route_attempts"]))
+        self._travel_grace = max(0.0, float(self._params.get("travel_grace_sec", 0.0)))
         if waypoints is not None:
             source = list(waypoints)
         elif map_id is not None:
@@ -173,6 +177,10 @@ class Patrol:
     def max_route_attempts(self) -> int:
         """同一个航点最多容忍几次连续重规划（超过就跳过，防死循环）。"""
         return self._max_attempts
+
+    @property
+    def travel_grace_sec(self) -> float:
+        return self._travel_grace
 
     def set_waypoints(self, waypoints: list[Waypoint]) -> None:
         self._waypoints = list(waypoints)

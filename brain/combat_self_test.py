@@ -953,11 +953,74 @@ def combat_teleport() -> str:
         raise AssertionError(f"AoE 远距离走位应触发瞬移: {aoe_res}")
     if aoe_res.aoe_stand_x is None or abs(aoe_res.aoe_stand_x - 750.0) > 1e-6:
         raise AssertionError(f"AoE 瞬移目标站位错误: {aoe_res.aoe_stand_x}")
-    return "追怪/AoE 远距离瞬移；按压/确认/冷却/贴边/不可用/超时回退全部正确"
+
+    # 攻击后摇内不得瞬移（按键会被吞、白耗冷却）
+    recovery = _combat()
+    recovery.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
+    recovery.set_teleport_config(tp_cfg)
+    recovery.set_teleport_available(True)
+    cast = recovery.update(_world([_monster(80.0, track_id=1)]), 1.0)
+    if not cast.reason.startswith("cast:"):
+        raise AssertionError(f"应先出招: {cast}")
+    in_recovery = recovery.update(_world([far]), 1.4)  # cast_lock 1.3 已过，后摇到 1.78
+    if in_recovery.reason != "chase" or in_recovery.request is None or tuple(in_recovery.request.keys) != ("right",):
+        raise AssertionError(f"攻击后摇内不得触发瞬移: {in_recovery}")
+    after_recovery = recovery.update(_world([far]), 1.85)
+    if after_recovery.reason != "combat:teleport":
+        raise AssertionError(f"后摇结束后应可触发瞬移: {after_recovery}")
+    return "追怪/AoE 远距离瞬移；后摇内回退走路；按压/确认/冷却/贴边/不可用/超时回退全部正确"
+
+
+def combat_teleport_guard() -> str:
+    """瞬移确认完成后的短窗口内 in_teleport_guard 保持 True，到期自动 False，reset 清零。"""
+    from dataclasses import replace as _replace
+
+    cfg = {
+        "enabled": True,
+        "key": "e",
+        "horizontal_dist_px": 150.0,
+        "min_confirm_dist_px": 40.0,
+        "press_sec": 0.05,
+        "confirm_sec": 0.25,
+        "cooldown_sec": 0.6,
+        "walk_edge_margin_px": 30.0,
+    }
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_teleport_config(cfg)
+    combat.set_teleport_available(True)
+    far = _monster(300.0, track_id=9)
+    tp = combat.update(_world([far]), 1.0)
+    if tp.reason != "combat:teleport":
+        raise AssertionError(f"应触发瞬移: {tp}")
+    if not combat.in_teleport_guard(1.2):
+        raise AssertionError("确认窗内应处于瞬移护盾")
+    wait = combat.update(_world([far]), 1.2)
+    if wait.reason != "combat:teleport_confirm_wait":
+        raise AssertionError(f"未位移应等待确认: {wait}")
+    moved_world = _replace(_world([far]), wx=1140.0, eff_x=1140.0)
+    moved = combat.update(moved_world, 1.28)
+    if moved.reason == "combat:teleport_confirm_wait":
+        raise AssertionError(f"位移达标后应结束确认: {moved}")
+    # 确认于 1.28 完成：护盾至少保留到 1.28+0.15=1.43（且不短于 confirm_until=1.30）
+    if not combat.in_teleport_guard(1.28) or not combat.in_teleport_guard(1.40):
+        raise AssertionError("瞬移确认完成后短窗口内护盾应保持 True")
+    if combat.in_teleport_guard(1.44):
+        raise AssertionError("瞬移护盾到期后应自动为 False")
+    # release_control 保留护盾按时间自然过期；reset 清零
+    combat.set_teleport_available(True)
+    combat.release_control()
+    if not combat.in_teleport_guard(1.40):
+        raise AssertionError("release_control 不应立即清除仍有效的瞬移护盾")
+    combat.reset()
+    if combat.in_teleport_guard(1.30):
+        raise AssertionError("reset 必须清零瞬移护盾")
+    return "确认窗内/完成后余震宽限保持护盾，到期自动失效，release 自然过期，reset 清零"
 
 
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
+    ("combat_teleport_guard", combat_teleport_guard),
     ("safety", safety_overrides_all),
     ("event", event_overrides_combat),
     ("combat", combat_overrides_patrol),

@@ -1,6 +1,6 @@
 {
   "_comment": "T6.3 Buff 定时续杯 + 击退守卫配置。默认不启用具体 Buff，避免误按技能键；在 UI 中勾选/配置后热重载。window.allowed_nav_states 覆盖移动/跳跃状态后，走动与空中也会补 Buff（绳索上始终不补）。",
-  "enabled": true,
+  "enabled": false,
   "min_gap_sec": 0.8,
   "retry_delay_sec": 2.0,
   "window": {
@@ -28,14 +28,14 @@
   ],
   "knockback": {
     "enabled": true,
-    "vx_spike_px": 260.0,
-    "vy_spike_px": 220.0,
-    "max_step_px": 80.0,
-    "guard_sec": 0.15,
-    "stable_vx_px": 40.0,
-    "stable_vy_px": 40.0,
-    "stable_frames": 2,
-    "force_exit_sec": 1.0,
+    "vx_spike_px": 300.0,
+    "vy_spike_px": 260.0,
+    "max_step_px": 110.0,
+    "guard_sec": 0.03,
+    "stable_vx_px": 80.0,
+    "stable_vy_px": 80.0,
+    "stable_frames": 1,
+    "force_exit_sec": 0.25,
     "ignore_actions": [
       "JUMP",
       "DROP",

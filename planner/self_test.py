@@ -1251,6 +1251,31 @@ def down_jump_edges() -> str:
     if _edges(stacked, ACTION_DOWN_JUMP, top, bottom):
         raise AssertionError("下跳不得穿过中间层落到更底层")
 
+    # 中间窄台边缘区：最近层存在但落点贴边时，不能越层生成到更下层的下跳边，
+    # 否则实机按 ↓+跳 会被中间窄台接住（站在更下方目标窗边的误差导致意外掉台）。
+    mid_block = compile_map(
+        _payload(
+            [
+                _fh(0, 100, 600, 100),
+                _fh(0, 250, 350, 250),
+                _fh(0, 400, 800, 400),
+            ]
+        ),
+        params,
+    )
+    b_top = _pid(mid_block, 150, 100)
+    b_mid = _pid(mid_block, 300, 250)
+    b_bottom = _pid(mid_block, 150, 400)
+    mid_plat = mid_block.platform(b_mid)
+    mid_margin = _land_margin(mid_plat, params)
+    for edge in _edges(mid_block, ACTION_DOWN_JUMP, b_top, b_bottom):
+        low, high = edge.takeoff_range
+        if not (high < mid_plat.x_min - mid_margin or low > mid_plat.x_max + mid_margin):
+            raise AssertionError(
+                f"下跳边落入中间窄台边缘保护区: {edge.takeoff_range} "
+                f"mid=[{mid_plat.x_min},{mid_plat.x_max}] margin={mid_margin}"
+            )
+
     # 窄台：起跳点必须同时落在源平台与目标平台的安全窗口内。
     narrow = compile_map(
         _payload([_fh(0, 100, 400, 100), _fh(300, 300, 380, 300)]), params
@@ -1421,7 +1446,7 @@ def inertia_runup() -> str:
 
 
 def down_jump_closure() -> str:
-    """每个可下跳的 x 都必须被 DOWN_JUMP 覆盖，且落点就是该 x 处最近的下层平台。"""
+    """安全窗内的可下跳点必须落到最近层；最近层贴边区不得越层生成下跳边。"""
     params = load_compiler_params()
     checked = 0
     for map_id in _REAL_MAPS:
@@ -1443,33 +1468,46 @@ def down_jump_closure() -> str:
                 origin = src.surface_y_at(x)
                 best = None
                 best_surface = float("inf")
+                best_safe = False
                 for dst in mains:
                     if dst.plat_id == src.plat_id:
                         continue
                     dst_margin = _land_margin(dst, params)
-                    if not (dst.x_min + dst_margin <= x <= dst.x_max - dst_margin):
+                    # 最近层判定必须包含平台本体及边缘安全缓冲：平台边缘区虽然
+                    # 不能作为安全落点，但角色在它正上方下跳仍会被它接住。
+                    if not (dst.x_min - dst_margin <= x <= dst.x_max + dst_margin):
                         continue
-                    surface = dst.surface_y_at(x)
+                    probe_x = min(max(x, dst.x_min), dst.x_max)
+                    surface = dst.surface_y_at(probe_x)
                     gap = surface - origin
                     if gap < params.drop_dy_min_px or gap > params.drop_dy_max_px:
                         continue
                     if surface < best_surface:
                         best, best_surface = dst, surface
+                        best_safe = (
+                            dst.x_min + dst_margin <= x <= dst.x_max - dst_margin
+                        )
                 if best is None:
                     continue
                 covered = [
                     edge for edge in by_src.get(src.plat_id, ())
-                    if edge.dst_plat_id == best.plat_id
-                    and edge.takeoff_range[0] - 1e-6 <= x <= edge.takeoff_range[1] + 1e-6
+                    if edge.takeoff_range[0] - 1e-6 <= x <= edge.takeoff_range[1] + 1e-6
                 ]
-                if not covered:
+                if not best_safe:
+                    if covered:
+                        raise AssertionError(
+                            f"{map_id}: P{src.plat_id} 在 x={x:.0f} 位于最近层 P{best.plat_id} "
+                            f"边缘保护区却仍生成 DOWN_JUMP: {[e.dst_plat_id for e in covered]}"
+                        )
+                    continue
+                if not any(edge.dst_plat_id == best.plat_id for edge in covered):
                     raise AssertionError(
-                        f"{map_id}: P{src.plat_id} 在 x={x:.0f} 可下跳到 P{best.plat_id} 却无 DOWN_JUMP"
+                        f"{map_id}: P{src.plat_id} 在 x={x:.0f} 可下跳到 P{best.plat_id} 却无覆盖边"
                     )
                 checked += 1
         for edge in by_src.get(mains[-1].plat_id, ()):
             raise AssertionError(f"{map_id}: 最底层不应有 DOWN_JUMP")
-    return f"真实图 {len(_REAL_MAPS)} 张共 {checked} 个可下跳采样点全部覆盖"
+    return f"真实图 {len(_REAL_MAPS)} 张共 {checked} 个安全下跳点全部覆盖、边缘保护区不越层"
 
 
 def edge_uniqueness() -> str:

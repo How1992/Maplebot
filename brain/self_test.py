@@ -467,7 +467,23 @@ def runtime_airborne_reasons_and_launch_guard() -> str:
     runtime_stub = SimpleNamespace(_navigator=nav)
     if BotRuntime._combat_may_preempt_runup(runtime_stub, step, _world(100.0)):
         raise AssertionError("已起跳/抓绳（jumped=True）后不得允许 Combat 抢占")
-    return "漏项 reason 已补齐；EXEC 已起跳/抓绳时禁止 Combat 抢占"
+    for action in ("DOWN_JUMP", "TELEPORT"):
+        probe = RouteStep(
+            action=action,
+            src_plat_id=0,
+            dst_plat_id=1,
+            src_x=100.0,
+            src_y=300.0,
+            dst_x=350.0,
+            dst_y=300.0,
+            takeoff_range=(90.0, 110.0),
+            land_x_range=(340.0, 360.0),
+            launch_span=250.0,
+            rope_id=0,
+        )
+        if BotRuntime._combat_may_preempt_runup(runtime_stub, probe, _world(100.0)):
+            raise AssertionError(f"EXEC 已发键的 {action} 不得允许 Combat 抢占")
+    return "漏项 reason 已补齐；EXEC 已起跳/抓绳/DOWN_JUMP/TELEPORT 时禁止 Combat 抢占"
 
 
 def runtime_teleport_availability() -> str:

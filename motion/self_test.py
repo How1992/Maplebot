@@ -702,6 +702,20 @@ def down_jump_key_sequence() -> str:
         raise AssertionError("↓ 预按后必须叠加跳键")
     if nav.result().keys[0] != "down":
         raise AssertionError(f"↓+跳 的按键集合应同时含 down/alt，实际 {nav.result().keys}")
+    # 下跳只能在 takeoff_range 内执行；即使只超出几像素（旧 ±align_stop_px 容差）
+    # 也必须先对齐回窗内，否则窗边会落到中间的窄台/平台边缘。
+    edge_step = _jump_step(
+        src_x=100.0, src_y=300.0, dst_x=100.0, dst_y=420.0,
+        takeoff=(80.0, 100.0), land=(80.0, 120.0),
+        is_static=True, action="DOWN_JUMP",
+    )
+    edge_nav = Navigator(params=params)
+    edge_nav.set_plan(RoutePlan(steps=[edge_step]))
+    world = _world(106.0, 300.0, vx=0.0, vy=0.0, plat_id=0)
+    for _ in range(5):
+        res = edge_nav.update(world, 0.016)
+        if "down" in res.keys or "alt" in res.keys:
+            raise AssertionError(f"下跳在起跳窗外被触发: keys={res.keys} reason={res.reason}")
     result = nav.update(_world(100.0, 320.0, vx=0.0, plat_id=None), _DT)
     if "down" in result.keys:
         raise AssertionError(f"离台后必须松开 ↓，实际 {result.keys}")
@@ -1170,6 +1184,50 @@ def walk_teleport_accel() -> str:
     return "WALK 加速满足全部条件才触发；贴边/距离不足/vy 大/无边界/MP 不足均不触发，失败退回并冷却"
 
 
+def teleport_waits_no_false_stall() -> str:
+    """TELEPORT 在 EXEC 等冷却/后摇超过 wall_window/watchdog 时不得误判撞墙或无进展。"""
+    params = _params()
+    wall = float(params.get("wall_window_sec", 0.5))
+    watchdog = float(params.get("watchdog_sec", 0.9))
+    wait_sec = max(wall, watchdog) + 0.4
+    dt = 0.05
+    frame_count = int(wait_sec / dt) + 2
+    forbidden = {"wall_reverse", "wall_stuck", "teleport_stalled", "step_timeout"}
+    world = _world(200.0, 300.0, plat_id=0)
+
+    def run_wait(nav: Navigator, configure) -> list[str]:
+        nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+        first = nav.update(world, _DT)
+        if first.reason != "teleport":
+            raise AssertionError(f"首帧应进 EXEC 发瞬移: {first}")
+        ctx = nav._ctx  # noqa: SLF001
+        if ctx is None:
+            raise AssertionError("缺少步骤上下文")
+        ctx.jumped = False
+        configure(nav)
+        reasons: list[str] = []
+        for _ in range(frame_count):
+            res = nav.update(world, dt)
+            reasons.append(res.reason)
+            if res.replan or res.reason in forbidden:
+                raise AssertionError(f"合规等待被误判: {res.reason}")
+        return reasons
+
+    nav = Navigator(params=params, teleport=_teleport_cfg(cooldown_sec=wait_sec + 1.0))
+    reasons = run_wait(
+        nav, lambda item: setattr(item, "_teleport_cooldown_until", item._now + wait_sec)
+    )
+    if "teleport_cooldown_wait" not in reasons:
+        raise AssertionError(f"EXEC 冷却等待应输出 teleport_cooldown_wait: {set(reasons)}")
+    nav2 = Navigator(params=params, teleport=_teleport_cfg())
+    reasons2 = run_wait(
+        nav2, lambda item: setattr(item, "_jump_block_until", item._now + wait_sec)
+    )
+    if "teleport_recover_wait" not in reasons2:
+        raise AssertionError(f"EXEC 后摇等待应输出 teleport_recover_wait: {set(reasons2)}")
+    return f"TELEPORT EXEC 等待冷却/后摇 {wait_sec:.1f}s 无 wall_reverse/teleport_stalled"
+
+
 def teleport_config_reload() -> str:
     """UI 热重载瞬移开关/按键：enabled/key 立即生效且不重建导航器。"""
     nav = Navigator(params=_params(), teleport=_teleport_cfg(enabled=False, key="e"))
@@ -1192,6 +1250,7 @@ def teleport_config_reload() -> str:
 _TESTS = (
     ("actions", actions_contract),
     ("teleport_action", teleport_action_contract),
+    ("teleport_wait_stall", teleport_waits_no_false_stall),
     ("teleport_reload", teleport_config_reload),
     ("teleport_step", teleport_step_success),
     ("teleport_failed", teleport_confirm_timeout),

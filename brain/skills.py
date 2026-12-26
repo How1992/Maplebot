@@ -57,6 +57,13 @@ class SkillSpec:
     cooldown_sec: float
     priority: int
     aoe_min_targets: int
+    target_names: tuple[str, ...] = ()
+
+    def allows(self, target) -> bool:
+        """可选目标名白名单：群体治愈只对亡灵怪生效，避免把蛇类计入 AoE 门槛。"""
+        if not self.target_names:
+            return True
+        return str(getattr(target, "name", "") or "") in self.target_names
 
     @classmethod
     def from_dict(cls, data: dict) -> "SkillSpec":
@@ -84,6 +91,9 @@ class SkillSpec:
             cooldown_sec=cooldown / 1000.0,
             priority=int(data["priority"]),
             aoe_min_targets=max(1, int(data["aoe_min_targets"])),
+            target_names=tuple(
+                str(name) for name in (data.get("target_names") or ()) if str(name).strip()
+            ),
         )
 
 
@@ -158,7 +168,11 @@ class SkillBook:
             if now < cooldowns.get(skill.name, 0.0):
                 continue
             inside = tuple(
-                target for target in targets if target.attackable and in_skill_box(target, skill.box)
+                target
+                for target in targets
+                if target.attackable
+                and skill.allows(target)
+                and in_skill_box(target, skill.box)
             )
             if len(inside) < _required_targets(skill):
                 continue

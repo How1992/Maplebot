@@ -48,11 +48,11 @@
     "enabled": true,
     "key": "m",
     "horizontal_dist_px": 150.0,
-    "vertical_enabled": false,
+    "vertical_enabled": true,
     "vertical_up_dist_px": 150.0,
     "vertical_down_dist_px": 150.0,
     "stand_max_vy_px": 40.0,
-    "min_mp_pct": 30.0,
+    "min_mp_pct": 12.0,
     "cooldown_sec": 0.6,
     "press_sec": 0.05,
     "confirm_sec": 0.25,
@@ -115,7 +115,8 @@
     "arrive_hold_sec": 0.03,
     "plat_y_tolerance_px": 20,
     "max_consecutive_skip": 3,
-    "max_route_attempts": 3
+    "max_route_attempts": 3,
+    "travel_grace_sec": 0.0
   },
   "vendor_internal": [
     "dt_clamp_sec",

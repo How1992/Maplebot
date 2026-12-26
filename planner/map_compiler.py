@@ -63,7 +63,7 @@ DEFAULT_COMPILED_ROOT = _PROJECT_ROOT / "data" / "compiled"
 SCHEMA_VERSION = 3
 # 编译算法版本：改动 build_platforms / classify_platforms / generate_edges 的任何语义都要 +1，
 # 让旧产物在签名校验时自动失效重建（T3.2）。
-COMPILER_VERSION = 16
+COMPILER_VERSION = 17
 
 # contracts.RouteStep.action 允许的取值。
 ACTION_WALK = "WALK"
@@ -1303,19 +1303,29 @@ def _down_jump_edges(
         origin = src.surface_y_at(x)
         best: CompiledPlatform | None = None
         best_surface = math.inf
+        best_safe = False
         for dst in mains:
             if dst.plat_id == src.plat_id:
                 continue
             dst_margin = _land_margin(dst, params)
-            if not (dst.x_min + dst_margin <= x <= dst.x_max - dst_margin):
+            # 障碍探测必须包含平台本体及其落点安全缓冲（范围外扩 dst_margin），
+            # 否则窄台的边缘区会被误判成「正下方无平台」，生成穿到更下层的
+            # DOWN_JUMP；实机在窗边按跳会落在中间窄台上，表现为意外掉台。
+            if not (dst.x_min - dst_margin <= x <= dst.x_max + dst_margin):
                 continue
-            surface = dst.surface_y_at(x)
+            probe_x = min(max(x, dst.x_min), dst.x_max)
+            surface = dst.surface_y_at(probe_x)
             gap = surface - origin
             if gap < params.drop_dy_min_px or gap > params.drop_dy_max_px:
                 continue
             if surface < best_surface:
                 best, best_surface = dst, surface
-        if best is None:
+                best_safe = (
+                    dst.x_min + dst_margin <= x <= dst.x_max - dst_margin
+                )
+        # 最近层存在但当前位置贴着它的边缘不安全：宁可这一段不生成下跳边，
+        # 也不能越层直落到下方平台（落点会被中间层接住）。
+        if best is None or not best_safe:
             current = None
             continue
         if current is not None and current[0].plat_id == best.plat_id:

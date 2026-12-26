@@ -39,13 +39,13 @@
     "min_targets": 1,
     "hold_attack_sec": 0.1,
     "lock_hold_sec": 0.5,
-    "chase_budget_sec": 1.2,
-    "chase_abort_cooldown_sec": 1.0,
-    "chase_range_px": 320.0,
+    "chase_budget_sec": 3.0,
+    "chase_abort_cooldown_sec": 0.5,
+    "chase_range_px": 650.0,
     "chase_hold_sec": 0.35,
     "chase_dy_min_px": 0.0,
     "chase_dy_max_px": 60.0,
-    "attack_recovery_sec": 0.75,
+    "attack_recovery_sec": 0.32,
     "edge_knockback_margin_px": 0.0,
     "edge_guard_oneshot_names": [
       "刺蘑菇"
@@ -100,14 +100,17 @@
         "key": "a",
         "enabled": true,
         "mode": "aoe_only",
-        "reach_x_px": 300.0,
-        "behind_x_px": 300.0,
-        "reach_y_up_px": 150.0,
-        "reach_y_down_px": 150.0,
+        "reach_x_px": 200.0,
+        "behind_x_px": 200.0,
+        "reach_y_up_px": 115.0,
+        "reach_y_down_px": 112.0,
         "cast_lock_ms": 280.0,
         "cooldown_ms": 0.0,
         "priority": 10,
-        "aoe_min_targets": 3
+        "aoe_min_targets": 1,
+        "target_names": [
+          "小幽灵"
+        ]
       },
       {
         "skill_id": 2001005,

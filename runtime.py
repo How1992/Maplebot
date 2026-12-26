@@ -423,6 +423,7 @@ class BotRuntime:
         self.plans = 0
         self._route_failures = 0
         self._last_patrol_index = -1
+        self._nav_travel_until = 0.0
         # 航点推进计时日志：用于量化每段耗时（leg 耗时写 logs/maplebot_*.log）。
         self._wp_log_index = -1
         self._wp_log_at = 0.0
@@ -1563,7 +1564,8 @@ class BotRuntime:
         # 离台/挂绳，也绝不允许 Combat 插队覆盖按键（比枚举 reason 字符串更彻底）。
         navigator = self._navigator
         if (
-            step.action in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB")
+            step.action
+            in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "DOWN_JUMP", "TELEPORT")
             and getattr(navigator, "state", "") == EXEC
             and getattr(navigator, "launch_in_progress", lambda: False)()
         ):
@@ -1674,13 +1676,17 @@ class BotRuntime:
         # ALIGN 阶段人还站在平台上（哪怕步骤是 JUMP/ROPE_GRAB），此时的速度突变就是
         # 被怪击退，也要照常触发守卫；否则会被打飞后继续执行旧步骤（P13→P14 事故）。
         # WALK 内的瞬移加速同样按 TELEPORT 忽略，避免 150px 位移误触发守卫。
-        combat_reason = str(
-            getattr(getattr(self._brain, "combat", None), "last_reason", "") or ""
-        )
+        brain = self._brain
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        combat_reason = str(getattr(combat, "last_reason", "") or "")
+        guard_fn = getattr(combat, "in_teleport_guard", None)
+        combat_teleport_guard = bool(callable(guard_fn) and guard_fn(now))
         if self._navigator.state == "ALIGN":
             step_action = "WALK"
-        elif nav_reason in ("teleport", "teleport_hold", "teleport_confirm_wait") or combat_reason.startswith(
-            "combat:teleport"
+        elif (
+            nav_reason in ("teleport", "teleport_hold", "teleport_confirm_wait")
+            or combat_reason.startswith("combat:teleport")
+            or combat_teleport_guard
         ):
             step_action = "TELEPORT"
         else:
@@ -1741,7 +1747,11 @@ class BotRuntime:
         # 瞬移按键/确认窗（含 WALK 加速）即使步骤是 WALK，也绝不允许 Combat 抢权打断。
         if nav_result_reason in _AIRBORNE_ACTION_REASONS:
             nav_busy = True
-        if (
+        # 新路线起跑宽限：给 Navigator 一段纯移动时间推进航点，
+        # 防止单层怪太多导致 Combat 永久抢占、全图路线原地踏步。
+        if now < self._nav_travel_until:
+            nav_busy = True
+        elif (
             nav_busy
             and world.plat_id is not None
             and world.rope_id is None
@@ -2264,6 +2274,9 @@ class BotRuntime:
             self._patrol.skip_unreachable("unreachable")
             return False
         self._navigator.set_plan(plan)
+        grace = float(getattr(self._patrol, "travel_grace_sec", 0.0) or 0.0)
+        if grace > 0.0:
+            self._nav_travel_until = max(self._nav_travel_until, self._clock() + grace)
         self._last_patrol_index = self._patrol.index
         return True
 
