@@ -822,8 +822,23 @@ class ControlPanel(QtWidgets.QWidget):
             9: "冷却(ms)",
             11: "群攻最少目标",
         }
+        detail_tooltips = {
+            4: "角色朝向前方的技能水平射程（px）；站在怪物左侧时决定能否命中",
+            5: "角色身后方向的技能水平射程（px）；背对怪时仍可命中的范围",
+            6: "技能判定框向上覆盖的高度（px）",
+            7: "技能判定框向下覆盖的高度（px）",
+            8: "出招后的硬直/前摇时长（ms），期间不会穿插其他按键",
+            9: "技能冷却时长（ms）；普攻可设为 0，长冷却技能用于避免连按",
+            11: "群攻技能最少的命中目标数；达到该数量才释放该技能",
+        }
+        detail_suffix = {4: " px", 5: " px", 6: " px", 7: " px", 8: " ms", 9: " ms", 11: " 个"}
         for column, widget in self._skill_detail_fields.items():
-            widget.setToolTip(f"对应技能表第 {column + 1} 列")
+            if column in detail_suffix:
+                widget.setSuffix(detail_suffix[column])
+            widget.setToolTip(
+                f"{detail_tooltips.get(column, '')}\n"
+                f"同时对应技能表第 {column + 1} 列 · 范围 {widget.minimum():g}~{widget.maximum():g}"
+            )
             if isinstance(widget, QtWidgets.QSpinBox):
                 widget.valueChanged.connect(lambda value, c=column: self._write_skill_detail(c, value))
             else:
@@ -875,9 +890,37 @@ class ControlPanel(QtWidgets.QWidget):
             "aoe_scan_step_px": "群攻站位扫描步长（px）",
             "aoe_scan_radius_px": "群攻站位扫描半径（px）",
         }
+        combat_tooltips = {
+            "stand_max_vy_px": "站在平台上判定为可攻击的最大竖直速度；过高会被视为腾空而暂停出招",
+            "min_targets": "至少有几个可攻击目标落在技能框内才触发攻击",
+            "hold_attack_sec": "攻击后保持索敌/面向的窗口时长，避免目标短暂抖动导致反复转身",
+            "lock_hold_sec": "已锁定目标在丢失/遮挡后的保持时长，防止左右摇摆",
+            "chase_budget_sec": "单次追击最多花费的时间，超时放弃并进入冷却，避免追怪掉台",
+            "chase_abort_cooldown_sec": "追击超时放弃后的冷却时长，期间不再追击同一目标",
+            "chase_range_px": "同平台允许追击目标的最大水平距离",
+            "key_ttl_sec": "单帧按键请求的有效期；过大会让旧键位残留，过小会闪烁松键",
+            "aoe_scan_step_px": "群攻站位扫描的步长，越小越精细但计算量更大",
+            "aoe_scan_radius_px": "群攻站位扫描半径；以角色为中心左右寻找覆盖最多怪物的位置",
+        }
+        combat_suffix = {
+            "stand_max_vy_px": " px/s",
+            "hold_attack_sec": " 秒",
+            "lock_hold_sec": " 秒",
+            "chase_budget_sec": " 秒",
+            "chase_abort_cooldown_sec": " 秒",
+            "chase_range_px": " px",
+            "key_ttl_sec": " 秒",
+            "aoe_scan_step_px": " px",
+            "aoe_scan_radius_px": " px",
+        }
         for key, value, low, high, step in specs:
             widget = self._spin(value, low, high, step, 3 if step < 1 else 1)
-            widget.setToolTip(key)
+            if key in combat_suffix:
+                widget.setSuffix(combat_suffix[key])
+            widget.setToolTip(
+                f"{combat_tooltips.get(key, labels.get(key, key))}\n"
+                f"配置键：combat.{key} · 范围 {low:g}~{high:g} · 步长 {step:g}"
+            )
             self._combat_fields[key] = widget
             form.addRow(labels.get(key, key), widget)
         param_body.addLayout(form)
@@ -910,6 +953,18 @@ class ControlPanel(QtWidgets.QWidget):
             "knockback_guard_sec": "击退守卫时长（秒）",
             "knockback_stable_frames": "击退恢复稳定帧数",
         }
+        buff_tooltips = {
+            "stable_frames": "连续多少帧满足安全窗口（角色站稳且不在空中/绳上）才允许补 Buff",
+            "max_vx_px": "安全窗口允许的最大水平速度（px/s），超过则等待站稳",
+            "max_vy_px": "安全窗口允许的最大竖直速度（px/s），超过则等待落地",
+            "min_gap_sec": "两次 Buff 施放之间的最小间隔（秒），防止连续补杯导致按键冲突",
+            "retry_delay_sec": "Buff 被 Safety/Event/Combat 抢占打断后的短冷却重试时长（秒）",
+            "knockback_guard_sec": "检测到速度/位置突变后暂停打怪与巡逻的守卫时长（秒）",
+            "knockback_stable_frames": "击退守卫结束前需要连续稳定的帧数",
+        }
+        for key, widget in self._buff_fields.items():
+            if key in buff_tooltips:
+                widget.setToolTip(f"{buff_tooltips[key]}\n配置键：buff_profile.{key}")
         buff_body.addWidget(self._buff_fields["enabled"])
         buff_form = self._form()
         for key in ("stable_frames", "max_vx_px", "max_vy_px", "min_gap_sec", "retry_delay_sec"):
