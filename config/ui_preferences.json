@@ -1,0 +1,27 @@
+{
+  "topology": {
+    "mode": "all",
+    "actions": {
+      "WALK": true,
+      "JUMP": true,
+      "DROP": true,
+      "DOWN_JUMP": true,
+      "CLIMB": true,
+      "CLIMB_DOWN": true,
+      "ROPE_GRAB": true,
+      "ROPE_CHAIN": true,
+      "TELEPORT": true
+    }
+  },
+  "vision": {
+    "mode": "compact",
+    "layers": {
+      "attack_range": true,
+      "monsters": true,
+      "yolo": false,
+      "cv": false,
+      "minimap": false,
+      "status": true
+    }
+  }
+}

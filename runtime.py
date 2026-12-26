@@ -42,7 +42,7 @@ from brain.override_guard import OverrideGuard
 from brain.patrol import DEFAULT_WAYPOINT_PATH, Patrol, Waypoint, load_waypoints
 from brain.safety import Safety
 from brain.watchdog import HeartbeatWatchdog, SafetyWatchdog, load_watchdog_params
-from contracts import COMBAT, EVENT, NAV, SAFETY, KeyRequest, WorldState
+from contracts import COMBAT, EVENT, NAV, SAFETY, KeyRequest, RoutePlan, WorldState
 from input.arbiter import CommandArbiter
 from input.hotkey import EmergencyHotkey
 from input.input_service import InputService
@@ -728,6 +728,18 @@ class BotRuntime:
             "features": features,
         }
 
+    def route_state(self) -> RoutePlan | None:
+        """当前生效的规划路线只读副本（供拓扑画布高亮活动路线 + 步骤序号）。"""
+        nav = getattr(self, "_navigator", None)
+        plan = getattr(nav, "plan", None) if nav is not None else None
+        steps = getattr(plan, "steps", None) if plan is not None else None
+        if not steps:
+            return None
+        try:
+            return RoutePlan(steps=list(steps))
+        except Exception:
+            return None
+
     def runtime_state(self) -> dict:
         """T6.1 面板用：暂停原因 / 最近告警 / 最近指令，全部只读。"""
         return {
@@ -963,6 +975,30 @@ class BotRuntime:
         else:  # pragma: no cover - 兼容旧日志总线桩
             _LOG.info(source, event)
 
+    def _sync_teleport_cooldown(self, now: float) -> None:
+        """Combat ↔ Navigator 瞬移剩余冷却取最大值双向同步（避免交还后白按被吞的瞬移键）。"""
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        nav = getattr(self, "_navigator", None)
+        if combat is None or nav is None:
+            return
+        try:
+            remaining_fn = getattr(nav, "teleport_cooldown_remaining", None)
+            nav_remaining = float(remaining_fn()) if callable(remaining_fn) else 0.0
+            nav_remaining = max(0.0, nav_remaining)
+            setter = getattr(combat, "set_teleport_cooldown_remaining", None)
+            if callable(setter) and nav_remaining > 0.0:
+                setter(now, nav_remaining)
+            remaining_fn = getattr(combat, "teleport_cooldown_remaining", None)
+            combat_remaining = float(remaining_fn(now)) if callable(remaining_fn) else 0.0
+            combat_remaining = max(0.0, combat_remaining)
+            setter = getattr(nav, "set_teleport_cooldown_remaining", None)
+            if callable(setter) and combat_remaining > 0.0:
+                setter(combat_remaining)
+        except Exception:
+            # 冷却同步只是防重复按键的优化，任何桩对象/异常都不得影响主循环。
+            pass
+
     def _log_feature_states(
         self,
         now: float,
@@ -980,6 +1016,17 @@ class BotRuntime:
             return
         combat_decision = getattr(decision, "combat", None)
         reason = str(getattr(combat, "last_reason", "") or "")
+        warning_fn = getattr(combat, "cluster_alignment_warning", None)
+        warning = warning_fn() if callable(warning_fn) else ""
+        if warning:
+            self._log_once(
+                "cluster_align_warning",
+                str(warning),
+                WARN,
+                "cluster",
+                "聚怪配置口径提示",
+                detail=warning,
+            )
         stand_x = getattr(combat_decision, "aoe_stand_x", None)
         cooldown_sec = float(info.get("clustering_cooldown_sec") or 0.0)
         settle_sec = float(info.get("clustering_settle_sec") or 0.0)
@@ -1832,6 +1879,7 @@ class BotRuntime:
                 self._knockback.reset()
         self._sync_map(snapshot.map_id)
         self._update_teleport_availability(world)
+        self._sync_teleport_cooldown(now)
 
         # T6.3 击退检测：突变且不在合法跳跃/爬绳/瞬移步骤中 → 进入恢复守卫。
         step = self._navigator.current_step()
@@ -1867,6 +1915,7 @@ class BotRuntime:
                     wx=round(float(world.wx), 1),
                 )
                 self._navigator.reset_transient_state_on_resume(now)
+                self._sync_teleport_cooldown(now)
                 self._last_patrol_index = -1
                 self._route_failures = 0
 
@@ -1880,8 +1929,10 @@ class BotRuntime:
                     self._cancel_buff(now, "override")
                 self._knockback_hold = False
                 self._navigator.reset_transient_state_on_resume(now)
+                self._sync_teleport_cooldown(now)
                 if self._brain is not None:
                     self._brain.reset()
+                self._sync_teleport_cooldown(now)
                 self._last_patrol_index = -1
                 self._route_failures = 0
             self._arbiter.tick()
@@ -1893,6 +1944,7 @@ class BotRuntime:
             self._navigator.reset_transient_state_on_resume(now)
             if self._brain is not None:
                 self._brain.reset()
+            self._sync_teleport_cooldown(now)
             self._last_patrol_index = -1
             self._route_failures = 0
 
@@ -1919,13 +1971,17 @@ class BotRuntime:
             nav_busy = True
         # 新路线起跑宽限：给 Navigator 一段纯移动时间推进航点，
         # 防止单层怪太多导致 Combat 永久抢占、全图路线原地踏步。
+        try:
+            stand_max_vy = float(getattr(combat, "stand_max_vy_px", 40.0))
+        except (TypeError, ValueError):
+            stand_max_vy = 40.0
         if now < self._nav_travel_until:
             nav_busy = True
         elif (
             nav_busy
             and world.plat_id is not None
             and world.rope_id is None
-            and abs(float(world.vy)) <= 40.0
+            and abs(float(world.vy)) <= stand_max_vy
             and nav_result_reason not in _AIRBORNE_ACTION_REASONS
             and self._combat_may_preempt_runup(step, world)
         ):
@@ -1962,6 +2018,8 @@ class BotRuntime:
             # 任何非 Patrol 层交还控制权：清瞬态并强制重新规划，
             # 绝不续走旧 RouteStep（放完位移技/被击退后继续走会掉台）。
             self._navigator.reset_transient_state_on_resume(now)
+            # 交还重置会清导航瞬移冷却：立刻从 Combat 回灌剩余冷却，避免马上白按一次。
+            self._sync_teleport_cooldown(now)
             # 交出层的最后一帧请求还带 key_ttl 残留（COMBAT/EVENT/SAFETY 都高于 NAV），
             # 不清掉会压住刚恢复的 NAV 最多 0.2s，表现为交还后停顿一下才动。
             for layer in (COMBAT, EVENT, SAFETY):
@@ -1995,6 +2053,7 @@ class BotRuntime:
                 self._record(packet, world, result, priority=NAV)
                 return
             self._navigator.reset_transient_state_on_resume(now)
+            self._sync_teleport_cooldown(now)
             self._last_patrol_index = -1
             self._route_failures = 0
             self._knockback_hold = False
@@ -2859,6 +2918,7 @@ def main(argv: list[str] | None = None) -> int:
                 "combat": current.combat_state(),
                 "override": current.override_state(),
                 "runtime": current.runtime_state(),
+                "route": current.route_state(),
                 "shm": None if shm_publisher is None else shm_publisher.state(),
             },
         )

@@ -165,11 +165,72 @@ def no_data_and_percent_only() -> str:
     return "等待识别态、仅百分比统计与无等级升级识别正确"
 
 
+def cross_level_without_max_exp() -> str:
+    """无 max_exp/level 时连续确认的低 exp_value 必须重建基线，不能卡死在旧高值。"""
+    tracker = ExpTracker(confirm_frames=2)
+    tracker.update(exp_value=180000.0, now=0.0)
+    tracker.update(exp_value=3000.0, exp_percent=2.0, now=1.0)  # 单帧先挂起，不计负收益
+    first = tracker.snapshot(1.0)
+    if first.total_gain_exp not in (None, 0.0):
+        raise AssertionError(f"单帧跨级回落不应计负收益: {first.total_gain_exp}")
+    # 第二帧 exp_value 一致、百分比允许 HSV 小幅抖动（2.0→2.1）也应确认重建基线
+    tracker.update(exp_value=3000.0, exp_percent=2.1, now=2.0)
+    rebased = tracker.snapshot(2.0)
+    if rebased.total_gain_exp not in (None, 0.0):
+        raise AssertionError(f"基线重建不应计负收益: {rebased.total_gain_exp}")
+    if tracker._baseline is None or tracker._baseline.exp_value != 3000.0:  # noqa: SLF001
+        raise AssertionError(f"基线应重建到 3000，而不是卡死旧高值: {tracker._baseline}")
+    tracker.update(exp_value=3120.0, now=3.0)
+    after = tracker.snapshot(3.0)
+    if after.total_gain_exp is None or abs(after.total_gain_exp - 120.0) > 1e-6:
+        raise AssertionError(f"重建基线后应从 3000 正常累计增量: {after.total_gain_exp}")
+    return "无 max_exp/level 跨级连续确认后重建基线并继续累计"
+
+
+def slow_ocr_levelup_race() -> str:
+    """OCR 空窗期间百分比升级，不得用旧高 exp_value 覆盖新样本；低值回来后正常接管。"""
+    tracker = ExpTracker(confirm_frames=2)
+    tracker.update(exp_value=180000.0, exp_percent=98.0, now=0.0)
+    tracker.update(exp_percent=2.0, now=1.0)  # OCR 慢通道空窗 + 合理升级
+    state = tracker.snapshot(1.0)
+    if tracker._baseline is None or tracker._baseline.exp_value is not None:  # noqa: SLF001
+        raise AssertionError(f"升级帧不应回填旧高 exp_value: {tracker._baseline}")
+    if abs(state.total_gain_pct - 4.0) > 1e-6:
+        raise AssertionError(f"升级跨级百分比累计错误: {state.total_gain_pct}")
+    tracker.update(exp_value=3000.0, exp_percent=2.0, now=2.0)  # 真实低值回来
+    taken = tracker.snapshot(2.0)
+    if taken.exp_value != 3000.0 or taken.total_gain_exp not in (None, 0.0):
+        raise AssertionError(f"真实低 exp_value 应正常接管而非异常回落: {taken}")
+    tracker.update(exp_value=3200.0, exp_percent=2.0, now=3.0)
+    after = tracker.snapshot(3.0)
+    if after.total_gain_exp is None or abs(after.total_gain_exp - 200.0) > 1e-6:
+        raise AssertionError(f"升级后低值基线应正常累计: {after.total_gain_exp}")
+    return "OCR 空窗升级竞态修复：低 exp_value 正常接管并继续累计"
+
+
+def high_freq_point_sampling() -> str:
+    """高频 update 时窗口/趋势队列按 point_interval_sec 采样，避免 1h 参考点被提前挤出。"""
+    tracker = ExpTracker(point_interval_sec=1.0, confirm_frames=1)
+    tracker.update(exp_value=100.0, exp_percent=1.0, now=0.0)
+    for step in range(1, 31):  # 3 秒内 30 次高频调用
+        now = step * 0.1
+        tracker.update(exp_value=100.0 + step, exp_percent=1.0 + step * 0.01, now=now)
+    point_count = len(tracker._points)  # noqa: SLF001
+    if point_count > 5:
+        raise AssertionError(f"高频调用应按 1s 采样，不应写满 30 个点: {point_count}")
+    if tracker._points.maxlen is None or tracker._points.maxlen < 3600:  # noqa: SLF001
+        raise AssertionError(f"1h 窗口队列容量不足: {tracker._points.maxlen}")  # noqa: SLF001
+    return f"3s 内 30 次 update 仅采样 {point_count} 点，1h 容量={tracker._points.maxlen}"
+
+
 TESTS = (
     ("accumulation_rates", accumulation_and_rates),
     ("levelup_glitch", level_up_and_glitch_filter),
     ("pause_reset", pause_resume_and_reset),
     ("no_data_percent", no_data_and_percent_only),
+    ("cross_level_no_max", cross_level_without_max_exp),
+    ("slow_ocr_levelup", slow_ocr_levelup_race),
+    ("high_freq_sampling", high_freq_point_sampling),
 )
 
 

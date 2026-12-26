@@ -94,12 +94,13 @@ class Platform:
 
 @dataclass(frozen=True)
 class Rope:
-    """一根绳/梯：垂直可攀爬段。"""
+    """一根绳/梯：垂直可攀爬段；``is_ladder`` 来自地图数据 ``l=1``（梯子）。"""
 
     rope_id: int
     x: float
     y_top: float
     y_bottom: float
+    is_ladder: bool = False
 
     def contains(self, x: float, y: float, x_tol: float, y_tol: float) -> bool:
         return abs(x - self.x) <= x_tol and self.y_top - y_tol <= y <= self.y_bottom + y_tol
@@ -163,9 +164,13 @@ class PlatformMap:
                 y1, y2 = float(item["y1"]), float(item["y2"])
             except (KeyError, TypeError, ValueError):
                 continue
-            ropes.append(Rope(-1, x, min(y1, y2), max(y1, y2)))
+            is_ladder = bool(item.get("l") or item.get("is_ladder"))
+            ropes.append(Rope(-1, x, min(y1, y2), max(y1, y2), is_ladder))
         ropes.sort(key=lambda item: (round(item.x, 3), round(item.y_top, 3)))
-        ropes = [Rope(index, item.x, item.y_top, item.y_bottom) for index, item in enumerate(ropes)]
+        ropes = [
+            Rope(index, item.x, item.y_top, item.y_bottom, item.is_ladder)
+            for index, item in enumerate(ropes)
+        ]
         return cls(int(payload.get("map_id", payload.get("id", 0)) or 0), platforms, ropes)
 
     @classmethod

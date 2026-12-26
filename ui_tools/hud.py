@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import math
 import os
 import sys
@@ -54,8 +55,10 @@ from ui_tools.labels import (
     snapshot_stale_text,
 )
 from ui_tools.theme import (
+    ACCENT,
     ATTACK_RANGE,
     CANVAS_BG,
+    CARD,
     CV_ESTIMATE,
     CV_FEATURE,
     CV_FEET,
@@ -63,7 +66,11 @@ from ui_tools.theme import (
     CV_PLAYER,
     DECOR,
     EDGE_COLORS as THEME_EDGE_COLORS,
+    EDGE_DISABLED,
+    EDGE_PUNISHED,
     EFF_X,
+    LADDER,
+    LADDER_CURRENT,
     LINK_LEVEL_COLORS,
     MINIMAP_BOX,
     MINIMAP_DOT,
@@ -76,8 +83,12 @@ from ui_tools.theme import (
     PLAYER,
     ROPE,
     ROPE_CURRENT,
+    ROUTE_ACTIVE,
     SPACE_MD,
     SPACE_SM,
+    SPACE_XS,
+    SUCCESS,
+    TEXT_STRONG,
     VELOCITY,
     WHITE,
     YOLO_PLAYER,
@@ -217,6 +228,8 @@ _PLATFORM_CURRENT = QtGui.QColor(PLATFORM_CURRENT)
 _DECOR = QtGui.QColor(DECOR)
 _ROPE = QtGui.QColor(ROPE)
 _ROPE_CURRENT = QtGui.QColor(ROPE_CURRENT)
+_LADDER = QtGui.QColor(LADDER)
+_LADDER_CURRENT = QtGui.QColor(LADDER_CURRENT)
 _PLAYER = QtGui.QColor(PLAYER)
 _VELOCITY = QtGui.QColor(VELOCITY)
 _EFF_X = QtGui.QColor(EFF_X)
@@ -255,6 +268,13 @@ _ATTACK_RANGE_FILL.setAlpha(30)
 _OWNER_COLORS = {
     name: QtGui.QColor(value) for name, value in THEME_OWNER_COLORS.items()
 }
+_ROUTE_ACTIVE = QtGui.QColor(ROUTE_ACTIVE)
+_EDGE_DISABLED = QtGui.QColor(EDGE_DISABLED)
+_EDGE_PUNISHED = QtGui.QColor(EDGE_PUNISHED)
+_ACCENT = QtGui.QColor(ACCENT)
+_SUCCESS = QtGui.QColor(SUCCESS)
+_CARD = QtGui.QColor(CARD)
+_TEXT_STRONG = QtGui.QColor(TEXT_STRONG)
 # T7.1 连接状态配色：在线/已连接=绿、监听中=橙、未启用=灰、失败=红。
 _LINK_COLORS = LINK_LEVEL_COLORS
 
@@ -406,11 +426,164 @@ class TopologyCanvas(QtWidgets.QWidget):
         self.on_delete_waypoint = None
         self.on_toggle_edge = None
         self.edge_disabled_predicate = None
+        self.penalty_provider = None
+        self.on_view_changed = None
+        # 分层筛选 / 视图预设：simple=只看当前路线，all=全图（默认，与原拓扑画法一致）。
+        self.view_mode = "all"
+        self._action_visible: dict[str, bool] = {action: True for action in _EDGE_COLORS}
+        self._hover_edge: tuple | None = None
+        self._hover_pos: QtCore.QPointF | None = None
+        self._mode_rects: list[tuple[QtCore.QRectF, str]] = []
+        self._legend_rects: list[tuple[QtCore.QRectF, str]] = []
+        self._legend_box: QtCore.QRectF | None = None
         # 视图缩放 / 平移（滚轮缩放、左键拖拽、右键菜单复位），只影响显示。
         self._zoom = 1.0
         self._pan_x = 0.0
         self._pan_y = 0.0
         self._drag: QtCore.QPointF | None = None
+        self.setMouseTracking(True)
+        self.setToolTip(
+            "拓扑视图：点击左上预设或右上图例切换显示/动作层；悬停边看详情；"
+            "滚轮缩放、左键拖拽平移、右键编辑航点/禁用边"
+        )
+
+    @property
+    def action_visibility(self) -> dict[str, bool]:
+        return dict(self._action_visible)
+
+    def set_view_mode(self, mode: str) -> None:
+        """设置视图预设：simple（精简）/ all（全图，默认）。"""
+        value = str(mode or "").strip().lower()
+        if value not in ("simple", "all"):
+            value = "all"
+        if value == self.view_mode:
+            return
+        self.view_mode = value
+        self._hover_edge = None
+        self.update()
+        self._notify_view_changed()
+
+    def set_action_visible(self, action: str, visible: bool) -> None:
+        """单类动作边显示/隐藏（点击右上图例项等价调用）。"""
+        action = str(action or "")
+        if action not in self._action_visible:
+            return
+        self._action_visible[action] = bool(visible)
+        self._hover_edge = None
+        self.update()
+        self._notify_view_changed()
+
+    def _notify_view_changed(self) -> None:
+        callback = self.on_view_changed
+        if callable(callback):
+            try:
+                callback()
+            except Exception:
+                pass
+
+    def toggle_action_visible(self, action: str) -> None:
+        if action in self._action_visible:
+            self.set_action_visible(action, not self._action_visible[action])
+
+    def _edge_state(self, edge) -> tuple[bool, int]:
+        """返回 (是否人工禁用, 失败惩罚次数)。"""
+        disabled = False
+        if self.edge_disabled_predicate is not None:
+            try:
+                disabled = bool(self.edge_disabled_predicate(edge))
+            except Exception:
+                disabled = False
+        failures = 0
+        if self.penalty_provider is not None:
+            try:
+                values = self.penalty_provider() or {}
+                failures = int(values.get(edge_key(edge), 0) or 0)
+            except Exception:
+                failures = 0
+        return disabled, max(0, failures)
+
+    def _active_route_keys(self) -> set[tuple]:
+        snapshot = self._snapshot
+        if snapshot is None or snapshot.route is None:
+            return set()
+        keys: set[tuple] = set()
+        for step in getattr(snapshot.route, "steps", ()) or ():
+            try:
+                keys.add(edge_key(step))
+            except Exception:
+                continue
+        return keys
+
+    def _visible_edges(self, compiled: CompiledMap | None) -> list:
+        """当前预设 + 动作开关过滤后的可见边（活动路线边始终保留）。"""
+        if compiled is None:
+            return []
+        route_keys = self._active_route_keys()
+        current_plat = (
+            self._snapshot.world.plat_id
+            if self._snapshot is not None
+            else None
+        )
+        result = []
+        for edge in compiled.edges:
+            key = edge_key(edge)
+            if key in route_keys:
+                result.append(edge)
+                continue
+            if not self._action_visible.get(edge.action, True):
+                continue
+            if self.view_mode == "simple":
+                continue
+            result.append(edge)
+        return result
+
+    def _edge_geometry(
+        self, edges: list, sx, sy
+    ) -> list[tuple[object, float, float, float, float]]:
+        """返回 (edge, 屏幕起点x, 起点y, 终点x, 终点y)；保持原始直线画法不偏移。"""
+        return [
+            (edge, sx(edge.src_x), sy(edge.src_y), sx(edge.dst_x), sy(edge.dst_y))
+            for edge in edges
+        ]
+
+    def _edge_at(self, pos: QtCore.QPointF) -> tuple | None:
+        """找离鼠标最近的可见边（屏幕距离 ≤ 8px）；被过滤隐藏的边不可误点。"""
+        if self._compiled is None:
+            return None
+        sx, sy, _ = self._transform(self.width(), self.height())
+        edges = self._visible_edges(self._compiled)
+        geometry = self._edge_geometry(edges, sx, sy)
+        best: tuple[float, tuple] | None = None
+        for edge, x1, y1, x2, y2 in geometry:
+            distance = _point_segment_distance(pos.x(), pos.y(), x1, y1, x2, y2)
+            if distance <= 8.0 and (best is None or distance < best[0]):
+                best = (distance, edge_key(edge))
+        return None if best is None else best[1]
+
+    def edge_info_text(self, edge) -> str:
+        """悬停 Tooltip 文本：动作/平台/代价/静态性/禁用与失败惩罚。"""
+        if edge is None:
+            return ""
+        action = action_label(getattr(edge, "action", ""))
+        src = getattr(edge, "src_plat_id", None)
+        dst = getattr(edge, "dst_plat_id", None)
+        rope = getattr(edge, "rope_id", None)
+        cost = float(getattr(edge, "cost", 0.0) or 0.0)
+        static = "静态" if bool(getattr(edge, "is_static", True)) else "惯性"
+        disabled, failures = self._edge_state(edge)
+        if disabled:
+            status = "已人工禁用"
+        elif failures > 0:
+            status = f"失败惩罚 x{failures}"
+        else:
+            status = "正常"
+        rope_text = f" · 绳梯 R{rope}" if rope is not None else ""
+        return (
+            f"动作：{action}\n"
+            f"平台：{src if src is not None else '—'} → {dst if dst is not None else '—'}{rope_text}\n"
+            f"代价：{cost:.1f} · {static}\n"
+            f"状态：{status}"
+        )
 
     def set_state(
         self,
@@ -480,12 +653,6 @@ class TopologyCanvas(QtWidgets.QWidget):
         self._zoom = min(40.0, max(1.0, self._zoom * step))
         self.update()
 
-    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
-        if event.button() == QtCore.Qt.LeftButton:
-            self._drag = event.position()
-        else:
-            super().mousePressEvent(event)
-
     def contextMenuEvent(self, event: QtGui.QContextMenuEvent) -> None:  # noqa: N802 - Qt 命名
         """右键菜单：添加航点 / 切换禁用边 / 复位视图。"""
         menu = QtWidgets.QMenu(self)
@@ -495,12 +662,8 @@ class TopologyCanvas(QtWidgets.QWidget):
         edge = self._edge_at(event.pos())
         toggle_action = None
         if edge is not None and self.on_toggle_edge is not None:
-            disabled = False
-            if self.edge_disabled_predicate is not None:
-                try:
-                    disabled = bool(self.edge_disabled_predicate(edge))
-                except Exception:
-                    disabled = False
+            edge_obj = self._edge_by_key(edge)
+            disabled = self._edge_state(edge_obj)[0] if edge_obj is not None else False
             label = "恢复该边" if disabled else "禁用该边"
             toggle_action = menu.addAction(
                 f"{label} {action_label(edge[0])} 平台 {edge[1]}→{edge[2]}"
@@ -538,29 +701,59 @@ class TopologyCanvas(QtWidgets.QWidget):
                 best = (delta, platform.plat_id)
         return None if best is None else best[1]
 
-    def _edge_at(self, pos: QtCore.QPointF) -> tuple | None:
-        """找离鼠标最近的编译边（屏幕距离 ≤ 8px），供右键禁用。"""
+    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        if self._drag is not None:
+            _, _, scale = self._transform(self.width(), self.height())
+            delta = event.position() - self._drag
+            self._drag = event.position()
+            self._pan_x -= delta.x() / scale
+            self._pan_y -= delta.y() / scale
+            self.update()
+            return
+        pos = event.position()
+        hovered = self._edge_at(pos)
+        if hovered != self._hover_edge:
+            self._hover_edge = hovered
+            if hovered is not None:
+                edge = self._edge_by_key(hovered)
+                if edge is not None:
+                    QtWidgets.QToolTip.showText(
+                        event.globalPosition().toPoint(), self.edge_info_text(edge), self
+                    )
+            else:
+                QtWidgets.QToolTip.hideText()
+            self.update()
+        self._hover_pos = pos
+
+    def leaveEvent(self, event: QtCore.QEvent) -> None:  # noqa: N802 - Qt 命名
+        self._hover_edge = None
+        self._hover_pos = None
+        QtWidgets.QToolTip.hideText()
+        self.update()
+        super().leaveEvent(event)
+
+    def _edge_by_key(self, key: tuple):
         if self._compiled is None:
             return None
-        sx, sy, _ = self._transform(self.width(), self.height())
-        best: tuple[float, tuple] | None = None
-        for item in self._compiled.edges:
-            x1, y1 = sx(item.src_x), sy(item.src_y)
-            x2, y2 = sx(item.dst_x), sy(item.dst_y)
-            distance = _point_segment_distance(pos.x(), pos.y(), x1, y1, x2, y2)
-            if distance <= 8.0 and (best is None or distance < best[0]):
-                best = (distance, edge_key(item))
-        return None if best is None else best[1]
+        for edge in self._compiled.edges:
+            if edge_key(edge) == key:
+                return edge
+        return None
 
-    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
-        if self._drag is None:
-            return
-        _, _, scale = self._transform(self.width(), self.height())
-        delta = event.position() - self._drag
-        self._drag = event.position()
-        self._pan_x -= delta.x() / scale
-        self._pan_y -= delta.y() / scale
-        self.update()
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == QtCore.Qt.LeftButton:
+            pos = event.position()
+            for rect, mode in self._mode_rects:
+                if rect.contains(pos):
+                    self.set_view_mode(mode)
+                    return
+            for rect, action in self._legend_rects:
+                if rect.contains(pos):
+                    self.toggle_action_visible(action)
+                    return
+            self._drag = pos
+        else:
+            super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
         self._drag = None
@@ -592,7 +785,7 @@ class TopologyCanvas(QtWidgets.QWidget):
         current_rope = world.rope_id if world is not None else None
         label_font = QtGui.QFont("Consolas", 8)
 
-        # 平台（被剔除的装饰物灰显；当前所在平台加柔光高亮）
+        # 平台（被剔除的装饰物灰显；当前所在平台加柔光高亮）：恢复原有画法
         for platform in source.platforms:
             decor = getattr(platform, "role", "main") != "main"
             current = platform.plat_id == current_plat
@@ -618,17 +811,37 @@ class TopologyCanvas(QtWidgets.QWidget):
                     f"P{platform.plat_id}{' 装饰' if decor else ''}",
                 )
 
-        # 绳梯
+        # 绳子 / 梯子：按 WZ is_ladder 区分画法（梯子画双轨+横档，绳子画单线+端点横杠）
         for rope in source.ropes:
             current = rope.rope_id == current_rope
-            painter.setPen(QtGui.QPen(_ROPE_CURRENT if current else _ROPE, 3.5 if current else 1.6))
+            is_ladder = bool(getattr(rope, "is_ladder", False))
             x = sx(rope.x)
-            painter.drawLine(QtCore.QPointF(x, sy(rope.y_top)), QtCore.QPointF(x, sy(rope.y_bottom)))
-            painter.drawLine(QtCore.QPointF(x - 4, sy(rope.y_top)), QtCore.QPointF(x + 4, sy(rope.y_top)))
-            painter.drawLine(QtCore.QPointF(x - 4, sy(rope.y_bottom)), QtCore.QPointF(x + 4, sy(rope.y_bottom)))
+            y_top = sy(rope.y_top)
+            y_bottom = sy(rope.y_bottom)
+            if is_ladder:
+                color = _LADDER_CURRENT if current else _LADDER
+                rail_half = 4.0
+                rail_width = 2.6 if current else 1.8
+                painter.setPen(QtGui.QPen(color, rail_width, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
+                painter.drawLine(QtCore.QPointF(x - rail_half, y_top), QtCore.QPointF(x - rail_half, y_bottom))
+                painter.drawLine(QtCore.QPointF(x + rail_half, y_top), QtCore.QPointF(x + rail_half, y_bottom))
+                height_px = abs(y_bottom - y_top)
+                rung_count = max(2, int(height_px / 11.0) + 1)
+                painter.setPen(QtGui.QPen(color, 1.2 if not current else 1.6))
+                for index in range(rung_count):
+                    ratio = 0.0 if rung_count <= 1 else index / float(rung_count - 1)
+                    yy = y_top + (y_bottom - y_top) * ratio
+                    painter.drawLine(QtCore.QPointF(x - rail_half, yy), QtCore.QPointF(x + rail_half, yy))
+            else:
+                color = _ROPE_CURRENT if current else _ROPE
+                painter.setPen(QtGui.QPen(color, 3.5 if current else 1.6))
+                painter.drawLine(QtCore.QPointF(x, y_top), QtCore.QPointF(x, y_bottom))
+                painter.drawLine(QtCore.QPointF(x - 4, y_top), QtCore.QPointF(x + 4, y_top))
+                painter.drawLine(QtCore.QPointF(x - 4, y_bottom), QtCore.QPointF(x + 4, y_bottom))
             painter.setFont(label_font)
-            painter.setPen(_ROPE_CURRENT if current else _ROPE)
-            painter.drawText(QtCore.QPointF(x + 5, sy(rope.y_top) + 10), f"R{rope.rope_id}")
+            painter.setPen(color)
+            label = f"梯{rope.rope_id}" if is_ladder else f"绳{rope.rope_id}"
+            painter.drawText(QtCore.QPointF(x + 5, y_top + 10), label)
 
         # 编译产物：六类有向边 + 起跳区间
         if compiled is not None:
@@ -673,16 +886,42 @@ class TopologyCanvas(QtWidgets.QWidget):
         painter.end()
 
     def _paint_edges(self, painter: QtGui.QPainter, compiled: CompiledMap, sx, sy) -> None:
-        """按动作着色画边 + 箭头；起跳区间在源平台表面画成粗线段。"""
+        """按当前预设/动作开关绘制可见边；活动路线高亮、禁用/惩罚边区分、悬停高亮。"""
         counts: dict[str, int] = {}
         for edge in compiled.edges:
-            color = _EDGE_COLORS.get(edge.action, _MUTED)
             counts[edge.action] = counts.get(edge.action, 0) + 1
+        route_keys = self._active_route_keys()
+        has_route = bool(route_keys)
+        hover = self._hover_edge
+        current_plat = (
+            self._snapshot.world.plat_id if self._snapshot is not None else None
+        )
+        visible = self._visible_edges(compiled)
+        geometry = self._edge_geometry(visible, sx, sy)
+        for edge, x1, y1, x2, y2 in geometry:
+            key = edge_key(edge)
+            if key in route_keys:
+                # 活动路线统一在最后用高亮线条覆盖绘制。
+                continue
+            disabled, failures = self._edge_state(edge)
+            color = QtGui.QColor(_EDGE_COLORS.get(edge.action, _MUTED))
+            width = 1.2
+            style = QtCore.Qt.SolidLine
+            if disabled:
+                color = QtGui.QColor(_EDGE_DISABLED)
+                style = QtCore.Qt.DashLine
+                width = 1.3
+            elif failures > 0:
+                color = QtGui.QColor(_EDGE_PUNISHED)
+                width = 1.8 + min(failures, 3) * 0.25
+            if hover is not None and key == hover:
+                color = color.lighter(135)
+                width = max(width + 1.2, 2.8)
+            elif hover is not None or (has_route and self.view_mode != "all"):
+                color.setAlpha(76)
             chain = getattr(edge, "chain", ()) or ()
             if edge.action == "ROPE_CHAIN" and chain:
-                # 绳链侧跳按真实执行路径画在绳子上：
-                # 平台 → 首绳抓取点 → 沿绳爬到 Launch-Y → 空中侧跳到下一根绳 →
-                # 沿绳爬到出口高度 → 跳向目标平台。沿绳段实线，空中段虚线。
+                # 绳链侧跳按真实执行路径画在绳子上：沿绳段实线，空中段虚线。
                 segments: list[tuple[tuple[float, float], tuple[float, float], bool]] = []
                 prev = (float(edge.src_x), float(edge.src_y))
                 for stage in chain:
@@ -700,20 +939,18 @@ class TopologyCanvas(QtWidgets.QWidget):
                     if math.hypot(px1 - px0, py1 - py0) < 0.5:
                         continue
                     pen = QtGui.QPen(color, 2.2 if on_rope else 1.3)
-                    if not on_rope:
+                    if not on_rope or style == QtCore.Qt.DashLine:
                         pen.setStyle(QtCore.Qt.DashLine)
                     painter.setPen(pen)
                     painter.drawLine(QtCore.QPointF(px0, py0), QtCore.QPointF(px1, py1))
-                # 抓取/离绳节点小圆点，便于在拓扑图上区分链内各绳高度
                 painter.setPen(QtGui.QPen(color, 1.0))
                 for stage in chain:
                     for px, py in ((sx(stage.x), sy(stage.catch_y)), (sx(stage.x), sy(stage.launch_y))):
                         painter.drawEllipse(QtCore.QPointF(px, py), 2.2, 2.2)
                 x1, y1, x2, y2 = last_x1, last_y1, last_x2, last_y2
             else:
-                x1, y1 = sx(edge.src_x), sy(edge.src_y)
-                x2, y2 = sx(edge.dst_x), sy(edge.dst_y)
-                painter.setPen(QtGui.QPen(color, 1.2))
+                pen = QtGui.QPen(color, width, style)
+                painter.setPen(pen)
                 painter.drawLine(QtCore.QPointF(x1, y1), QtCore.QPointF(x2, y2))
             if math.hypot(x2 - x1, y2 - y1) >= 6.0:
                 angle = math.atan2(y2 - y1, x2 - x1)
@@ -722,56 +959,126 @@ class TopologyCanvas(QtWidgets.QWidget):
                         QtCore.QPointF(x2, y2),
                         QtCore.QPointF(x2 + 7 * math.cos(angle + delta), y2 + 7 * math.sin(angle + delta)),
                     )
+            # 起跳区间粗线段：恢复原有画法（可见边总是绘制粗线段）。
             src = compiled.platform(edge.src_plat_id)
             if src is not None and edge.takeoff_range is not None:
                 low, high = edge.takeoff_range
-                painter.setPen(QtGui.QPen(color, 3.2))
+                painter.setPen(QtGui.QPen(color, 3.2, style))
                 painter.drawLine(
                     QtCore.QPointF(sx(low), sy(src.surface_y_at(low))),
                     QtCore.QPointF(sx(high), sy(src.surface_y_at(high))),
                 )
+        # 活动路线高亮：流向线 + 步骤序号 1→2→3，压在底图与其他边之上。
+        snapshot = self._snapshot
+        route = None if snapshot is None else snapshot.route
+        if route is not None:
+            steps = list(getattr(route, "steps", ()) or ())
+            for index, step in enumerate(steps, start=1):
+                x1, y1 = sx(float(step.src_x)), sy(float(step.src_y))
+                x2, y2 = sx(float(step.dst_x)), sy(float(step.dst_y))
+                if math.hypot(x2 - x1, y2 - y1) < 1.0:
+                    continue
+                shadow = QtGui.QPen(QtGui.QColor(0, 0, 0, 190), 5.6, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap)
+                painter.setPen(shadow)
+                painter.drawLine(QtCore.QPointF(x1, y1), QtCore.QPointF(x2, y2))
+                painter.setPen(QtGui.QPen(_ROUTE_ACTIVE, 3.2, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
+                painter.drawLine(QtCore.QPointF(x1, y1), QtCore.QPointF(x2, y2))
+                angle = math.atan2(y2 - y1, x2 - x1)
+                for delta in (math.radians(155), math.radians(-155)):
+                    painter.drawLine(
+                        QtCore.QPointF(x2, y2),
+                        QtCore.QPointF(x2 + 9 * math.cos(angle + delta), y2 + 9 * math.sin(angle + delta)),
+                    )
+                mid = QtCore.QPointF((x1 + x2) / 2.0, (y1 + y2) / 2.0)
+                painter.setBrush(QtGui.QColor(20, 24, 30, 230))
+                painter.setPen(QtGui.QPen(_ROUTE_ACTIVE, 1.5))
+                painter.drawEllipse(mid, 9.0, 9.0)
+                painter.setPen(_ROUTE_ACTIVE)
+                painter.setFont(QtGui.QFont("Consolas", 8, QtGui.QFont.Bold))
+                painter.drawText(
+                    QtCore.QRectF(mid.x() - 9.0, mid.y() - 9.0, 18.0, 18.0),
+                    QtCore.Qt.AlignCenter,
+                    str(index),
+                )
+                painter.setBrush(QtCore.Qt.NoBrush)
         self._paint_legend(painter, counts)
 
     def _paint_legend(self, painter: QtGui.QPainter, counts: dict[str, int]) -> None:
+        """左上预设切换 + 右上可点击动作图例（隐藏项灰显）。"""
+        self._mode_rects = []
+        self._legend_rects = []
+        self._legend_box = None
+        painter.setFont(QtGui.QFont("Consolas", 8))
+        metrics = painter.fontMetrics()
+        modes = (("simple", "精简"), ("all", "全图"))
+        x = 12.0
+        y0 = 10.0
+        btn_h = 22.0
+        for mode, label in modes:
+            width = metrics.horizontalAdvance(label) + 18.0
+            rect = QtCore.QRectF(x, y0, width, btn_h)
+            active = self.view_mode == mode
+            bg = QtGui.QColor(_ACCENT)
+            bg.setAlpha(76 if active else 24)
+            painter.setBrush(bg)
+            painter.setPen(QtGui.QPen(_ACCENT if active else _OVERLAY_BORDER, 1.0))
+            painter.drawRoundedRect(rect, 6, 6)
+            painter.setPen(_TEXT_STRONG if active else _MUTED)
+            painter.drawText(rect, QtCore.Qt.AlignCenter, label)
+            self._mode_rects.append((rect, mode))
+            x += width + 4.0
+        painter.setPen(_MUTED)
+        painter.drawText(QtCore.QPointF(x + 4.0, y0 + 15.0), "左键开关 · 右键编辑 · 滚轮缩放")
         entries = [
-            (action_label(action), color, counts.get(action, 0))
+            (action, action_label(action), color, counts.get(action, 0))
             for action, color in _EDGE_COLORS.items()
             if counts.get(action, 0)
         ]
         if not entries:
             return
-        painter.setFont(QtGui.QFont("Consolas", 8))
-        metrics = painter.fontMetrics()
-        pad_x, pad_y, row_h, swatch = 12, 9, 16, 18
-        label_w = max(metrics.horizontalAdvance(label) for label, _, _ in entries)
-        count_w = max(metrics.horizontalAdvance(f"x{count}") for _, _, count in entries)
-        box_w = pad_x * 2 + swatch + 8 + label_w + 12 + count_w
+        pad_x, pad_y, row_h, swatch = 12, 8, 17, 18
+        label_w = max(metrics.horizontalAdvance(label) for _, label, _, _ in entries)
+        count_w = max(metrics.horizontalAdvance(f"x{count}") for *_, count in entries)
+        box_w = max(128.0, pad_x * 2 + swatch + 8 + label_w + 12 + count_w)
         box_h = pad_y * 2 + row_h + len(entries) * row_h
-        x = self.width() - box_w - 12
-        y0 = 10
-        panel_rect = QtCore.QRectF(x, y0, box_w, box_h)
+        bx = self.width() - box_w - 12
+        panel_rect = QtCore.QRectF(bx, y0, box_w, box_h)
+        self._legend_box = panel_rect
         painter.setPen(QtGui.QPen(_OVERLAY_BORDER, 1.0))
         painter.setBrush(_OVERLAY_BG)
         painter.drawRoundedRect(panel_rect, 8, 8)
         painter.setBrush(QtCore.Qt.NoBrush)
         painter.setPen(_MUTED)
-        painter.drawText(QtCore.QPointF(x + pad_x, y0 + pad_y + 10), "图例")
-        y = y0 + pad_y + row_h + 11
-        for label, color, count in entries:
-            painter.setPen(
-                QtGui.QPen(color, 3.0, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap)
-            )
-            painter.drawLine(
-                QtCore.QPointF(x + pad_x, y - 4),
-                QtCore.QPointF(x + pad_x + swatch, y - 4),
-            )
-            painter.setPen(_TEXT)
-            painter.drawText(QtCore.QPointF(x + pad_x + swatch + 8, y), label)
-            count_text = f"x{count}"
-            painter.setPen(_MUTED)
+        painter.drawText(QtCore.QPointF(bx + pad_x, y0 + pad_y + 10), "图例（点击开关）")
+        y = y0 + pad_y + row_h + 12
+        for action, label, color, count in entries:
+            row_rect = QtCore.QRectF(bx + 3, y - 12, box_w - 6, row_h - 1)
+            self._legend_rects.append((row_rect, action))
+            visible = self._action_visible.get(action, True)
+            if visible:
+                painter.setPen(QtGui.QPen(color, 3.0, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
+                painter.drawLine(
+                    QtCore.QPointF(bx + pad_x, y - 4),
+                    QtCore.QPointF(bx + pad_x + swatch, y - 4),
+                )
+                painter.setPen(_TEXT)
+                painter.drawText(QtCore.QPointF(bx + pad_x + swatch + 8, y), label)
+                count_text = f"x{count}"
+                painter.setPen(_MUTED)
+            else:
+                dim = QtGui.QColor(_EDGE_DISABLED)
+                painter.setPen(QtGui.QPen(dim, 2.0, QtCore.Qt.DashLine))
+                painter.drawLine(
+                    QtCore.QPointF(bx + pad_x, y - 4),
+                    QtCore.QPointF(bx + pad_x + swatch, y - 4),
+                )
+                painter.setPen(_MUTED)
+                painter.drawText(QtCore.QPointF(bx + pad_x + swatch + 8, y), label)
+                count_text = "关闭"
+                painter.setPen(_EDGE_DISABLED)
             painter.drawText(
                 QtCore.QPointF(
-                    x + box_w - pad_x - metrics.horizontalAdvance(count_text), y
+                    bx + box_w - pad_x - metrics.horizontalAdvance(count_text), y
                 ),
                 count_text,
             )
@@ -844,6 +1151,26 @@ class VisionCanvas(QtWidgets.QWidget):
         self._drag: QtCore.QPointF | None = None
         # T6.1 省流开关：关闭后不拉帧、不画叠加层，稳定挂机时显著降 CPU/GPU。
         self.render_enabled = True
+        # 预览显示模式：compact=平时挂机清爽（默认），debug=全量诊断。
+        self.view_mode = "compact"
+        self._COMPACT_LAYERS = {
+            "attack_range": True,
+            "monsters": True,
+            "yolo": False,
+            "cv": False,
+            "minimap": False,
+            "status": True,
+        }
+        self._DEBUG_LAYERS = {
+            "attack_range": True,
+            "monsters": True,
+            "yolo": True,
+            "cv": True,
+            "minimap": True,
+            "status": True,
+        }
+        self.layers: dict[str, bool] = dict(self._COMPACT_LAYERS)
+        self._hover_frame: tuple[float, float] | None = None
         # T7.3 预览页人工接管：获得焦点后把键鼠转给 CommandArbiter 的 OVERRIDE 通道。
         self._manual = None
         self.manual_active = False
@@ -1019,6 +1346,23 @@ class VisionCanvas(QtWidgets.QWidget):
     def set_render_enabled(self, enabled: bool) -> None:
         self.render_enabled = bool(enabled)
         self.update()
+
+    def set_view_mode(self, mode: str) -> None:
+        """切换预览预设：compact（简洁默认）/ debug（全量诊断）。"""
+        value = "debug" if str(mode or "").strip().lower() == "debug" else "compact"
+        self.view_mode = value
+        self.layers = dict(self._DEBUG_LAYERS if value == "debug" else self._COMPACT_LAYERS)
+        self.update()
+
+    def set_layer(self, name: str, visible: bool) -> None:
+        """单独开关某个预览图层（不影响感知/融合数据）。"""
+        key = str(name or "")
+        if key in self.layers:
+            self.layers[key] = bool(visible)
+            self.update()
+
+    def layer_visible(self, name: str) -> bool:
+        return bool(self.layers.get(str(name), False))
 
     def _clear_held_overlays(self) -> None:
         self._held_yolo_player = None
@@ -1398,12 +1742,22 @@ class VisionCanvas(QtWidgets.QWidget):
             event.accept()
             return
         if self._drag is None:
+            point = self._frame_point(event.position())
+            if point != self._hover_frame:
+                self._hover_frame = point
+                self.update()
             return
         delta = event.position() - self._drag
         self._drag = event.position()
         self._pan_x += delta.x()
         self._pan_y += delta.y()
         self.update()
+
+    def leaveEvent(self, event: QtCore.QEvent) -> None:  # noqa: N802 - Qt 命名
+        if self._hover_frame is not None:
+            self._hover_frame = None
+            self.update()
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
         if self.manual_active:
@@ -1529,11 +1883,13 @@ class VisionCanvas(QtWidgets.QWidget):
         cv_estimated = _cv_player_is_estimate(cv_player)
         label_font = QtGui.QFont("Consolas", 9)
         label_font.setBold(True)
+        compact = self.view_mode != "debug"
+        layers = self.layers
 
         # 小地图内画布框 + 人物黄点：源码 preview 的第一层叠加
         # （box(tr.inner_box, ..., 'MINIMAP') + 以 tr.subpixel_pos 画黄点圈）。
         minimap = getattr(snapshot, "minimap_view", None)
-        if minimap is not None and minimap.inner_box:
+        if layers.get("minimap", True) and minimap is not None and minimap.inner_box:
             mx, my, mw, mh = (float(value) for value in minimap.inner_box)
             self._halo_box(
                 painter,
@@ -1553,7 +1909,7 @@ class VisionCanvas(QtWidgets.QWidget):
         # 这样预览里的框和「怪在不在框内」的判定是同一组数。
         combat = snapshot.combat or {}
         reach = combat.get("reach") if isinstance(combat, dict) else None
-        if isinstance(reach, dict) and reach:
+        if layers.get("attack_range", True) and isinstance(reach, dict) and reach:
             # 与 MonsterFusion 同口径：world_camera_estimate 可作锚点，其余估算/保留回退 YOLO。
             cv_ok = _cv_player_anchor_ok(cv_player)
             cv_anchor = (cv_player or {}).get("feet") if cv_ok else None
@@ -1574,17 +1930,24 @@ class VisionCanvas(QtWidgets.QWidget):
                 rect = QtCore.QRectF(
                     sx(left), sy(top), (right - left) * scale, (bottom - top) * scale
                 )
-                painter.setBrush(_ATTACK_RANGE_FILL)
-                painter.setPen(QtGui.QPen(_ATTACK_RANGE, 2.0, QtCore.Qt.DashLine))
+                if compact:
+                    fill = QtGui.QColor(_ATTACK_RANGE)
+                    fill.setAlpha(16)
+                    painter.setBrush(fill)
+                    painter.setPen(QtGui.QPen(_ATTACK_RANGE, 1.2, QtCore.Qt.DashLine))
+                    text = str(reach.get("skill", "") or "攻击范围")
+                else:
+                    painter.setBrush(_ATTACK_RANGE_FILL)
+                    painter.setPen(QtGui.QPen(_ATTACK_RANGE, 2.0, QtCore.Qt.DashLine))
+                    text = (
+                        f"攻击范围 {reach.get('skill', '')} "
+                        f"{forward:.0f}/{behind:.0f} 上{float(reach.get('up', 0.0)):.0f}"
+                        f" 下{float(reach.get('down', 0.0)):.0f}"
+                    )
                 painter.drawRect(rect)
                 painter.setBrush(QtCore.Qt.NoBrush)
                 painter.setFont(label_font)
                 painter.setPen(QtGui.QColor(0, 0, 0, 200))
-                text = (
-                    f"攻击范围 {reach.get('skill', '')} "
-                    f"{forward:.0f}/{behind:.0f} 上{float(reach.get('up', 0.0)):.0f}"
-                    f" 下{float(reach.get('down', 0.0)):.0f}"
-                )
                 anchor_text = QtCore.QPointF(rect.left() + 4.0, max(14.0, rect.top() - 5.0))
                 painter.drawText(anchor_text + QtCore.QPointF(1.0, 1.0), text)
                 painter.setPen(_ATTACK_RANGE)
@@ -1595,36 +1958,46 @@ class VisionCanvas(QtWidgets.QWidget):
         #   灰虚线 = extrapolated，只为渲染连续性，禁止出招；
         #   红虚线 = 其他禁攻（过期 / misses 超限 / 无锚点），原因写在标签里。
         fused = tuple(snapshot.world.monsters or ())
-        for item in fused:
-            bbox = item.get("bbox")
-            if not bbox:
-                continue
-            x1, y1, x2, y2 = (float(value) for value in bbox)
-            attackable = bool(item.get("attackable"))
-            extrapolated = bool(item.get("extrapolated"))
-            if attackable:
-                color, width, dash = _MONSTER_USABLE, 2.8, False
-            elif extrapolated:
-                color, width, dash = _MONSTER_BRIDGED, 2.2, True
-            else:
-                color, width, dash = _MONSTER_BLOCKED, 2.2, True
-            track = int(item.get("track_id", 0) or 0)
-            tag = f"#{track}" if track > 0 else "#-"
-            misses = int(item.get("misses", 0) or 0)
-            reason = str(item.get("gate_reason", "") or "")
-            text = f"{tag} {item.get('name', '?')} {float(item.get('score', 0.0)):.2f}"
-            if misses:
-                text += f" 漏检{misses}"
-            if not attackable and reason:
-                text += f" [{reason}]"
-            self._halo_box(
-                painter,
-                QtCore.QRectF(sx(x1), sy(y1), (x2 - x1) * scale, (y2 - y1) * scale),
-                color,
-                text,
-                dash=dash,
-                width=width,
-            )
+        if layers.get("monsters", True):
+            for item in fused:
+                bbox = item.get("bbox")
+                if not bbox:
+                    continue
+                x1, y1, x2, y2 = (float(value) for value in bbox)
+                attackable = bool(item.get("attackable"))
+                extrapolated = bool(item.get("extrapolated"))
+                if attackable:
+                    color, width, dash = _MONSTER_USABLE, (1.8 if compact else 2.8), False
+                elif extrapolated:
+                    color, width, dash = _MONSTER_BRIDGED, (1.2 if compact else 2.2), True
+                else:
+                    color, width, dash = _MONSTER_BLOCKED, (1.2 if compact else 2.2), True
+                if compact and not attackable:
+                    color = QtGui.QColor(color)
+                    color.setAlpha(95)
+                track = int(item.get("track_id", 0) or 0)
+                name = str(item.get("name", "") or "?")
+                if compact:
+                    # 简洁模式只保留极简名称标签，不可攻击/外推怪不画标签减少干扰。
+                    text = (name if name else f"#{track}") if attackable else ""
+                else:
+                    tag = f"#{track}" if track > 0 else "#-"
+                    misses = int(item.get("misses", 0) or 0)
+                    reason = str(item.get("gate_reason", "") or "")
+                    text = f"{tag} {name} {float(item.get('score', 0.0)):.2f}"
+                    if misses:
+                        text += f" 漏检{misses}"
+                    if not attackable and reason:
+                        text += f" [{reason}]"
+                self._halo_box(
+                    painter,
+                    QtCore.QRectF(sx(x1), sy(y1), (x2 - x1) * scale, (y2 - y1) * scale),
+                    color,
+                    text,
+                    dash=dash,
+                    width=width,
+                    chip=not compact or attackable,
+                )
 
         # 主角色：YOLO 框为主；YOLO 漏检时 CV 框顶上（虚线，明确标注来源）。
         # 两个框都在时只画 YOLO 实体框 + CV 脚底十字，避免两条框线互相压着看不清。
@@ -1641,19 +2014,23 @@ class VisionCanvas(QtWidgets.QWidget):
         if cv_conflicted:
             cv_bbox = cv_nametag = cv_feature = None
 
-        if yolo_has_box:
+        if layers.get("yolo", True) and yolo_has_box:
             x1, y1, x2, y2 = (float(value) for value in player["bbox"])
             agree = None if cv_player is None else cv_player.get("facing_agree")
+            yolo_text = "YOLO" if compact else (
+                f"YOLO {facing_label(player.get('facing') or '—')}"
+                + ("" if agree is None else f" 朝向一致={agree}")
+            )
             self._halo_box(
                 painter,
                 QtCore.QRectF(sx(x1), sy(y1), (x2 - x1) * scale, (y2 - y1) * scale),
                 _YOLO_PLAYER,
-                f"YOLO {facing_label(player.get('facing') or '—')}"
-                + ("" if agree is None else f" 朝向一致={agree}"),
+                yolo_text,
+                chip=not compact,
             )
             feet = player.get("feet")
             facing = player.get("facing")
-            if feet:
+            if feet and not compact:
                 point = QtCore.QPointF(sx(feet[0]), sy(feet[1]))
                 painter.setBrush(_YOLO_PLAYER)
                 painter.setPen(QtCore.Qt.NoPen)
@@ -1667,40 +2044,45 @@ class VisionCanvas(QtWidgets.QWidget):
         # CV 标定结果：主角色框 / 名牌框 / 特征框各自一色，等价于源码 lab 的
         # box(bbox)/box(last_feature_bbox) 叠加；YOLO 漏检时把它标成「兜底」。
         # 注意 CV 的 bbox 是 vendor 口气 (x, y, w, h)，YOLO 的是角点，不能混用。
-        if cv_bbox:
-            bx, by, bw, bh = (float(value) for value in cv_bbox[:4])
-            if cv_estimated:
-                source_low = str(cv_player.get("source") or "").lower()
-                tag = "CV 估算" if "estimate" in source_low else "CV 保留"
-                cv_color = _CV_ESTIMATE
-            else:
-                tag = "CV 框" if yolo_has_box else "CV 兜底"
-                cv_color = _CV_PLAYER
-            self._halo_box(
-                painter,
-                QtCore.QRectF(sx(bx), sy(by), bw * scale, bh * scale),
-                cv_color,
-                f"{tag} {facing_label(cv_player.get('facing', '—'))}",
-                dash=True,
-            )
-        if cv_nametag:
-            nx, ny, nw, nh = (float(value) for value in cv_nametag[:4])
-            self._halo_box(
-                painter,
-                QtCore.QRectF(sx(nx), sy(ny), nw * scale, nh * scale),
-                _CV_NAMETAG,
-                "名牌",
-            )
-        if cv_feature:
-            fx, fy, fw, fh = (float(value) for value in cv_feature[:4])
-            self._halo_box(
-                painter,
-                QtCore.QRectF(sx(fx), sy(fy), fw * scale, fh * scale),
-                _CV_FEATURE,
-                "特征",
-            )
+        if layers.get("cv", True):
+            if cv_bbox:
+                bx, by, bw, bh = (float(value) for value in cv_bbox[:4])
+                if cv_estimated:
+                    source_low = str(cv_player.get("source") or "").lower()
+                    tag = "CV 估算" if "estimate" in source_low else "CV 保留"
+                    cv_color = _CV_ESTIMATE
+                else:
+                    tag = "CV 框" if yolo_has_box else "CV 兜底"
+                    cv_color = _CV_PLAYER
+                cv_text = tag if compact else f"{tag} {facing_label(cv_player.get('facing', '—'))}"
+                self._halo_box(
+                    painter,
+                    QtCore.QRectF(sx(bx), sy(by), bw * scale, bh * scale),
+                    cv_color,
+                    cv_text,
+                    dash=True,
+                    chip=False if compact else True,
+                )
+            if cv_nametag:
+                nx, ny, nw, nh = (float(value) for value in cv_nametag[:4])
+                self._halo_box(
+                    painter,
+                    QtCore.QRectF(sx(nx), sy(ny), nw * scale, nh * scale),
+                    _CV_NAMETAG,
+                    "名牌",
+                    chip=not compact,
+                )
+            if cv_feature:
+                fx, fy, fw, fh = (float(value) for value in cv_feature[:4])
+                self._halo_box(
+                    painter,
+                    QtCore.QRectF(sx(fx), sy(fy), fw * scale, fh * scale),
+                    _CV_FEATURE,
+                    "特征",
+                    chip=not compact,
+                )
 
-        if cv_player is not None and not cv_conflicted and cv_player.get("feet"):
+        if not compact and cv_player is not None and not cv_conflicted and cv_player.get("feet"):
             fx, fy = (float(value) for value in cv_player["feet"])
             point = QtCore.QPointF(sx(fx), sy(fy))
             feet_color = _CV_ESTIMATE if cv_estimated else _CV_FEET
@@ -1723,9 +2105,48 @@ class VisionCanvas(QtWidgets.QWidget):
                 f" 来源={cv_player.get('source', '—')}"
                 f" ({fx:.0f},{fy:.0f})",
             )
+        elif compact:
+            # 简洁模式：无论 YOLO/CV 调试框是否勾选，都保留「最终生效脚底点 + 朝向箭头」。
+            cv_ok = _cv_player_anchor_ok(cv_player)
+            eff_feet = None
+            eff_color = _YOLO_PLAYER
+            eff_facing = None
+            eff_source = ""
+            if cv_ok and cv_player is not None and cv_player.get("feet"):
+                eff_feet = cv_player.get("feet")
+                eff_color = _CV_ESTIMATE if cv_estimated else _CV_FEET
+                eff_facing = cv_player.get("facing")
+                eff_source = f"CV 来源={cv_player.get('source', '—')}"
+            elif player is not None and player.get("feet"):
+                eff_feet = player.get("feet")
+                eff_color = _YOLO_PLAYER
+                eff_facing = player.get("facing")
+                eff_source = "YOLO 脚底"
+            if eff_feet is not None:
+                fx, fy = float(eff_feet[0]), float(eff_feet[1])
+                point = QtCore.QPointF(sx(fx), sy(fy))
+                self._feet_marker(painter, point, eff_color)
+                if eff_facing in ("left", "right"):
+                    direction = -1.0 if eff_facing == "left" else 1.0
+                    painter.setPen(QtGui.QPen(eff_color, 2.0))
+                    painter.drawLine(
+                        point, QtCore.QPointF(point.x() + direction * 24.0, point.y())
+                    )
+                # 长串来源仅在鼠标悬停脚底附近时显示，平时保持清爽。
+                if (
+                    self._hover_frame is not None
+                    and math.hypot(self._hover_frame[0] - fx, self._hover_frame[1] - fy) <= 36.0
+                ):
+                    painter.setFont(label_font)
+                    painter.setPen(eff_color)
+                    painter.drawText(
+                        QtCore.QPointF(point.x() + 12.0, point.y() + 20.0),
+                        f"{eff_source} ({fx:.0f},{fy:.0f})",
+                    )
 
         painter.setClipping(False)
-        self._paint_status(painter, snapshot, vision, len(fused))
+        if layers.get("status", True):
+            self._paint_status(painter, snapshot, vision, len(fused))
         if self.manual_active and self._manual_pos is not None:
             point = self._manual_pos
             painter.setBrush(QtCore.Qt.NoBrush)
@@ -1765,11 +2186,12 @@ class VisionCanvas(QtWidgets.QWidget):
         *,
         dash: bool = False,
         width: float = 2.2,
+        chip: bool = True,
     ) -> None:
         """源码 lab ``box()`` 的同款画法：黑描边打底 + 彩色线 + 框上方标签。
 
         实机背景有草地/树木/云，单根细彩线几乎看不见（用户反馈太细）；
-        先铺一层半透明黑边加粗对比，标签也用加粗字体。
+        先铺一层半透明黑边加粗对比，标签用极简半透明底条避免压线看不清。
         """
         painter.setBrush(QtCore.Qt.NoBrush)
         painter.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 180), width + 2.4))
@@ -1785,6 +2207,22 @@ class VisionCanvas(QtWidgets.QWidget):
         font.setBold(True)
         painter.setFont(font)
         anchor = QtCore.QPointF(rect.left() + 3.0, max(14.0, rect.top() - 5.0))
+        if chip:
+            metrics = painter.fontMetrics()
+            width_px = metrics.horizontalAdvance(label)
+            chip_rect = QtCore.QRectF(
+                anchor.x() - 3.0,
+                anchor.y() - metrics.ascent() - 2.0,
+                width_px + 7.0,
+                metrics.height() + 3.0,
+            )
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(_OVERLAY_BG)
+            painter.drawRoundedRect(chip_rect, 3.0, 3.0)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(color)
+            painter.drawText(anchor, label)
+            return
         painter.setPen(QtGui.QColor(0, 0, 0, 210))
         painter.drawText(anchor + QtCore.QPointF(1.0, 1.0), label)
         painter.setPen(color)
@@ -1819,6 +2257,94 @@ class VisionCanvas(QtWidgets.QWidget):
         )
         painter.drawEllipse(point, 9.0, 9.0)
 
+    def _paint_status_compact(
+        self,
+        painter: QtGui.QPainter,
+        snapshot: UIStateSnapshot,
+        vision,
+        fused_count: int,
+        metrics,
+        pill_h: float,
+        gap_x: float,
+        margin: float,
+    ) -> None:
+        """简洁模式：顶部仅 1 行紧凑状态条，异常/聚怪/瞬移活跃时动态追加高亮徽章。"""
+        owner = str(snapshot.control_owner or "—")
+        items: list[tuple[str, QtGui.QColor]] = [
+            (f"掌权 {owner_label(owner)}", _OWNER_COLORS.get(owner, _TEXT))
+        ]
+        bar = snapshot.status_bar
+        if bar is None or not bar.available:
+            items.append(("HP·MP 未识别", _WARNING if bar is not None and bar.occluded else _MUTED))
+        else:
+            hp = "—" if bar.hp_pct is None else f"{bar.hp_pct:.0f}%"
+            mp = "—" if bar.mp_pct is None else f"{bar.mp_pct:.0f}%"
+            items.append((f"HP {hp} · MP {mp}", _DANGER if bar.occluded else _TEXT))
+        combat = snapshot.combat or {}
+        reason = ""
+        if isinstance(combat, dict) and combat:
+            reason = str(combat.get("reason", "") or "—")
+            locked = " · 硬直" if combat.get("cast_locked") else ""
+            items.append((f"打怪 {reason}{locked}", _OWNER_COLORS.get("Combat", _TEXT)))
+            features = combat.get("features")
+            if isinstance(features, dict) and features:
+                if features.get("clustering_enabled"):
+                    settle = float(features.get("clustering_settle_sec") or 0.0)
+                    cool = float(features.get("clustering_cooldown_sec") or 0.0)
+                    if reason == "cluster_settle" or settle > 0.0:
+                        items.append((f"聚怪 等待聚拢 {settle:.1f}s", _WARNING))
+                    elif cool > 0.0:
+                        items.append((f"聚怪 冷却 {cool:.1f}s", _WARNING))
+                    elif reason == "cluster_lure" or features.get("clustering_lure_active"):
+                        items.append(("聚怪 走位中", _ACCENT))
+                if features.get("teleport_enabled"):
+                    cool = float(features.get("teleport_cooldown_sec") or 0.0)
+                    if features.get("teleport_active") or reason == "combat:teleport_confirm_wait":
+                        items.append(("瞬移 确认中", _ACCENT))
+                    elif cool > 0.0:
+                        items.append((f"瞬移 冷却 {cool:.1f}s", _WARNING))
+        if vision is not None:
+            age = (
+                "—"
+                if vision.batch_ts is None
+                else f"{max(0.0, snapshot.ts - vision.batch_ts) * 1000.0:.0f}ms"
+            )
+            items.append(
+                (
+                    f"批次龄 {age}",
+                    _TEXT if vision.usable_for_attack else _WARNING,
+                )
+            )
+        if self._blank_since is not None:
+            held = max(0.0, time.perf_counter() - self._blank_since) * 1000.0
+            items.append((f"采集断流 {held:.0f}ms × {self.stall_count}", _DANGER))
+        if "status_bar_occluded" in (snapshot.alerts or ()):
+            items.append(("状态栏遮挡", _DANGER))
+        x = margin
+        y = margin
+        for text, color in items:
+            width = 9.0 * 2 + 6.0 + 5.0 + metrics.horizontalAdvance(text)
+            if x > margin and x + width > self.width() - margin:
+                break  # 窗口较窄时宁可不画末尾次要徽章，也绝不换行叠压画面
+            rect = QtCore.QRectF(x, y, width, pill_h)
+            radius = pill_h / 2.0
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(_OVERLAY_BG)
+            painter.drawRoundedRect(rect, radius, radius)
+            border = QtGui.QColor(color)
+            border.setAlpha(110)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(QtGui.QPen(border, 1.0))
+            painter.drawRoundedRect(rect, radius, radius)
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(color)
+            painter.drawEllipse(QtCore.QPointF(x + 9.0 + 3.0, y + pill_h / 2.0), 3.0, 3.0)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(_TEXT)
+            baseline = y + pill_h / 2.0 + metrics.ascent() / 2.0 - 1.0
+            painter.drawText(QtCore.QPointF(x + 9.0 + 6.0 + 5.0, baseline), text)
+            x += width + gap_x
+
     def _paint_status(
         self,
         painter: QtGui.QPainter,
@@ -1840,9 +2366,15 @@ class VisionCanvas(QtWidgets.QWidget):
         gap_x = 6.0
         gap_y = 5.0
         margin = 8.0
+        compact = self.view_mode != "debug"
 
         owner = str(snapshot.control_owner or "—")
         owner_color = _OWNER_COLORS.get(owner, _TEXT)
+        if compact:
+            self._paint_status_compact(
+                painter, snapshot, vision, fused_count, metrics, pill_h, gap_x, margin
+            )
+            return
 
         def pill_width(text: str) -> float:
             return pad_x * 2 + dot_r * 2 + 5.0 + metrics.horizontalAdvance(text)
@@ -2004,6 +2536,10 @@ class HudWindow(QtWidgets.QMainWindow):
         self._command_sink = command_sink
         self._penalty_provider = penalty_provider
         self._config_dir = config_dir
+        self._ui_pref_path = (
+            Path(config_dir) / "ui_preferences.json" if config_dir is not None else None
+        )
+        self._ui_prefs = self._read_ui_prefs()
         self._manual = manual
         self._single_mode = bool(single_mode)
         # 单机人工接管窗口态：控制台置顶不抢焦点，游戏保持前台接收键盘。
@@ -2033,6 +2569,9 @@ class HudWindow(QtWidgets.QMainWindow):
 
         self.canvas = TopologyCanvas()
         self.vision_canvas = VisionCanvas()
+        self._apply_ui_prefs_to_canvases()
+        self.canvas.on_view_changed = self._save_ui_prefs
+        self.canvas.penalty_provider = self._penalty_provider
         self.vision_canvas.set_manual_controller(manual)
         self.vision_canvas.on_manual_exit = self._end_manual
         self.vision_canvas.on_emergency = self._post_manual_emergency
@@ -2068,6 +2607,36 @@ class HudWindow(QtWidgets.QMainWindow):
         self.vision_label.setSizePolicy(
             QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
         )
+        # 预览工具条：简洁/调试预设 + 按需图层开关（状态写入本地 UI 偏好）。
+        vision_toolbar = QtWidgets.QHBoxLayout()
+        vision_toolbar.setSpacing(SPACE_XS)
+        vision_toolbar.addWidget(QtWidgets.QLabel("预览"))
+        self.vision_mode_combo = QtWidgets.QComboBox()
+        self.vision_mode_combo.addItem("简洁", "compact")
+        self.vision_mode_combo.addItem("调试", "debug")
+        self.vision_mode_combo.setToolTip(
+            "简洁：极简怪物框 + 生效脚底点 + 精简攻击范围；调试：显示全部诊断叠加层"
+        )
+        self.vision_mode_combo.setMaximumWidth(88)
+        self.vision_mode_combo.currentIndexChanged.connect(self._on_vision_mode_changed)
+        vision_toolbar.addWidget(self.vision_mode_combo)
+        self.vision_layer_checks: dict[str, QtWidgets.QCheckBox] = {}
+        for key, title in (
+            ("attack_range", "攻击范围"),
+            ("monsters", "怪物框"),
+            ("yolo", "角色YOLO"),
+            ("cv", "角色CV/名牌/特征"),
+            ("minimap", "小地图框"),
+            ("status", "状态胶囊"),
+        ):
+            box = QtWidgets.QCheckBox(title)
+            box.setFocusPolicy(QtCore.Qt.NoFocus)
+            box.setChecked(self.vision_canvas.layer_visible(key))
+            box.toggled.connect(lambda checked, name=key: self._on_vision_layer_toggled(name, checked))
+            self.vision_layer_checks[key] = box
+            vision_toolbar.addWidget(box)
+        vision_toolbar.addStretch(1)
+        self._sync_vision_toolbar()
 
         # 右侧配置面板先构建：它的顶栏 / 横幅 / 底部状态条会被取出合并为全局布局，
         # 避免 HUD 与控制面板各画一套重复状态区。
@@ -2131,6 +2700,7 @@ class HudWindow(QtWidgets.QMainWindow):
         vision_layout.setContentsMargins(10, 10, 10, 10)
         vision_layout.setSpacing(SPACE_SM)
         vision_layout.addLayout(manual_bar)
+        vision_layout.addLayout(vision_toolbar)
         vision_layout.addWidget(self.vision_canvas, 1)
         vision_layout.addWidget(self.vision_label)
 
@@ -2204,6 +2774,85 @@ class HudWindow(QtWidgets.QMainWindow):
     @property
     def refresh_interval_ms(self) -> int:
         return self._timer.interval()
+
+    # ---- 本地 UI 偏好（视觉图层 / 拓扑筛选，纯显示不碰业务） ----------------
+
+    def _read_ui_prefs(self) -> dict:
+        path = getattr(self, "_ui_pref_path", None)
+        if path is None:
+            return {}
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _apply_ui_prefs_to_canvases(self) -> None:
+        prefs = self._ui_prefs if isinstance(self._ui_prefs, dict) else {}
+        topo = prefs.get("topology")
+        if isinstance(topo, dict):
+            mode = topo.get("mode")
+            if mode:
+                self.canvas.set_view_mode(str(mode))
+            actions = topo.get("actions")
+            if isinstance(actions, dict):
+                for action, visible in actions.items():
+                    self.canvas.set_action_visible(str(action), bool(visible))
+        vision = prefs.get("vision")
+        if isinstance(vision, dict):
+            mode = vision.get("mode")
+            if mode:
+                self.vision_canvas.set_view_mode(str(mode))
+            layers = vision.get("layers")
+            if isinstance(layers, dict):
+                for name, visible in layers.items():
+                    self.vision_canvas.set_layer(str(name), bool(visible))
+
+    def _save_ui_prefs(self) -> None:
+        path = getattr(self, "_ui_pref_path", None)
+        if path is None:
+            return
+        data = {
+            "topology": {
+                "mode": self.canvas.view_mode,
+                "actions": self.canvas.action_visibility,
+            },
+            "vision": {
+                "mode": self.vision_canvas.view_mode,
+                "layers": dict(self.vision_canvas.layers),
+            },
+        }
+        try:
+            target = Path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(target)
+        except OSError:
+            pass
+
+    def _sync_vision_toolbar(self) -> None:
+        combo = getattr(self, "vision_mode_combo", None)
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        index = combo.findData(self.vision_canvas.view_mode)
+        combo.setCurrentIndex(max(0, index))
+        combo.blockSignals(False)
+        for key, box in getattr(self, "vision_layer_checks", {}).items():
+            box.blockSignals(True)
+            box.setChecked(self.vision_canvas.layer_visible(key))
+            box.blockSignals(False)
+
+    def _on_vision_mode_changed(self, _index: int) -> None:
+        mode = self.vision_mode_combo.currentData()
+        self.vision_canvas.set_view_mode(str(mode or "compact"))
+        self._sync_vision_toolbar()
+        self._save_ui_prefs()
+
+    def _on_vision_layer_toggled(self, name: str, checked: bool) -> None:
+        self.vision_canvas.set_layer(name, bool(checked))
+        self._save_ui_prefs()
 
     def _on_tab_changed(self, index: int) -> None:
         if index != 1 and self.manual_button.isChecked():

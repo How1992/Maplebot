@@ -767,7 +767,7 @@ class PerceptionEngine:
             control_owner=str(owner),
             pressed_keys=tuple(sorted(self._last_keys)),
             world=frozen_world,
-            route=None,
+            route=extra.get("route"),
             nav_state=str(nav_state),
             perf=self._timings.snapshot(),
             alerts=tuple(packet.alerts) if packet is not None else (),

@@ -122,7 +122,7 @@
         "cast_lock_ms": 280.0,
         "cooldown_ms": 0.0,
         "priority": 10,
-        "aoe_min_targets": 1,
+        "aoe_min_targets": 3,
         "target_names": []
       },
       {

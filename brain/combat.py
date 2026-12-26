@@ -220,6 +220,11 @@ class Combat:
     def skills(self) -> SkillBook:
         return self._skills
 
+    @property
+    def stand_max_vy_px(self) -> float:
+        """站稳判定阈值（与 runtime 放行 Combat 抢权共用同一配置来源）。"""
+        return float(self._p["stand_max_vy_px"])
+
     def set_platform_bounds(self, provider) -> None:
         """注入当前平台边界查询；None 表示关闭同平台过滤（兼容单测）。"""
         self._platform_bounds = provider
@@ -311,6 +316,54 @@ class Combat:
     def in_teleport_guard(self, now: float) -> bool:
         """是否处于瞬移位移屏蔽窗（含确认完成后的短暂余震宽限）。"""
         return now < self._teleport_guard_until
+
+    def teleport_cooldown_remaining(self, now: float) -> float:
+        """瞬移物理冷却剩余秒数（供组合根与 Navigator 同步，避免交还后白按）。"""
+        return max(0.0, self._teleport_cooldown_until - float(now))
+
+    def set_teleport_cooldown_remaining(self, now: float, seconds: float) -> None:
+        """同步外部（Navigator）瞬移剩余冷却，只延长不缩短。"""
+        remaining = max(0.0, float(seconds))
+        if remaining > 0.0:
+            self._teleport_cooldown_until = max(
+                self._teleport_cooldown_until, float(now) + remaining
+            )
+
+    def cluster_alignment_warning(self) -> str:
+        """聚怪垂直带 / AoE 门槛与当前启用技能射程口径的只读校验提示。"""
+        params = self._cluster_params
+        if not params.enabled:
+            return ""
+        skills = tuple(self._skills.skills)
+        if not skills:
+            return ""
+        covering = [
+            skill
+            for skill in skills
+            if params.dy_min_px >= -skill.box.reach_y_down - 1e-6
+            and params.dy_max_px <= skill.box.reach_y_up + 1e-6
+        ]
+        warnings: list[str] = []
+        if not covering:
+            ranges = "、".join(
+                f"{skill.name}[-{skill.box.reach_y_down:.0f},{skill.box.reach_y_up:.0f}]"
+                for skill in skills
+            )
+            warnings.append(
+                f"聚怪垂直带[{params.dy_min_px:.0f},{params.dy_max_px:.0f}]超出启用技能垂直射程({ranges})，"
+                "聚拢后可能打不到；请调整 clustering.dy_min_px/dy_max_px 或技能 reach_y_up/down"
+            )
+        low_targets = [
+            f"{skill.name}={skill.aoe_min_targets}"
+            for skill in skills
+            if skill.mode == MODE_AOE and skill.aoe_min_targets < params.min_cluster_size
+        ]
+        if low_targets:
+            warnings.append(
+                f"AoE 技能触发门槛低于聚怪最少目标数 {params.min_cluster_size}（{'、'.join(low_targets)}），"
+                "原地少量目标就会直接出招，聚怪可能很少触发"
+            )
+        return "；".join(warnings)
 
     def cooldown_remaining(self, now: float) -> dict[str, float]:
         return {
@@ -881,7 +934,12 @@ class Combat:
             self._aoe_abort_until = now + self._p["aoe_reposition_cooldown_sec"]
             return None, stand
         tp = self._teleport_toward(
-            world, delta, now, skill=choice.skill.name, aoe_stand_x=stand.x
+            world,
+            delta,
+            now,
+            skill=choice.skill.name,
+            aoe_stand_x=stand.x,
+            precision_tol_px=max(1.0, float(self._p["aoe_scan_step_px"])),
         )
         if tp is not None:
             return tp, stand
@@ -912,11 +970,14 @@ class Combat:
         target: MonsterTarget | None = None,
         skill: str = "",
         aoe_stand_x: float | None = None,
+        precision_tol_px: float | None = None,
     ) -> CombatDecision | None:
         """追怪 / AoE 走位距离足够远时，用一次水平瞬移替代逐帧走路。
 
         条件：瞬移已启用且当前可用（总开关/MP）、不在冷却、水平距离 ≥
         ``horizontal_dist_px - min_confirm_dist_px``、瞬移终点在当前平台安全边距内。
+        ``precision_tol_px`` 用于聚怪/AoE 等精确站位：若固定瞬移距离会越过目标
+        超过该容差则放弃瞬移改走路，避免越过簇中心后来回折返。
         任一不满足（或拿不到平台边界）返回 None，回退原来的方向键走路。
         """
         cfg = self._teleport_cfg
@@ -932,6 +993,8 @@ class Combat:
         if dist_px <= 0.0:
             return None
         if distance < max(0.0, dist_px - float(cfg["min_confirm_dist_px"])):
+            return None
+        if precision_tol_px is not None and (dist_px - distance) > float(precision_tol_px) + 1e-6:
             return None
         direction = 1 if dx > 0 else -1
         bounds = self._current_platform_bounds(world)
@@ -1034,8 +1097,10 @@ class Combat:
                 return self._decision(
                     True, None, "cluster_settle", aoe_stand_x=float(plan.stand_x)
                 )
-            # 到点等待到期：清锁后交回正常出招 / _reposition_for_aoe 流程。
+            # 到点等待到期：清锁并进入短暂再触发冷却，避免原地仍无达标技能时
+            # 下一帧又命中同一簇反复 cluster_lure → cluster_settle 空等。
             self._clear_cluster_transient()
+            self._cluster_abort_until = now + float(params.lure_cooldown_sec)
             return None
         self._cluster_world_x = float(plan.world_x)
         if self._cluster_until <= 0.0:
@@ -1046,7 +1111,13 @@ class Combat:
             self._cluster_abort_until = now + float(params.lure_cooldown_sec)
             return None
         if params.use_teleport:
-            tp = self._teleport_toward(world, delta, now, aoe_stand_x=float(plan.stand_x))
+            tp = self._teleport_toward(
+                world,
+                delta,
+                now,
+                aoe_stand_x=float(plan.stand_x),
+                precision_tol_px=arrive_tol,
+            )
             if tp is not None:
                 return tp
         key = KEY_RIGHT if delta > 0 else KEY_LEFT

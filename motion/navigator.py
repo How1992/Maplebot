@@ -376,6 +376,18 @@ class Navigator:
     def teleport_available(self) -> bool:
         return self._teleport_available and self._teleport_enabled
 
+    def teleport_cooldown_remaining(self) -> float:
+        """瞬移冷却剩余秒数（按 Navigator 内部时间基准）。"""
+        return max(0.0, self._teleport_cooldown_until - self._now)
+
+    def set_teleport_cooldown_remaining(self, seconds: float) -> None:
+        """同步外部（Combat）瞬移剩余冷却，只延长不缩短。"""
+        remaining = max(0.0, float(seconds))
+        if remaining > 0.0:
+            self._teleport_cooldown_until = max(
+                self._teleport_cooldown_until, self._now + remaining
+            )
+
     # ---- 对外状态 -------------------------------------------------------
 
     @property
@@ -753,6 +765,9 @@ class Navigator:
         for item in world.monsters or ():
             if not isinstance(item, dict):
                 continue
+            if item.get("attackable") is False:
+                # 不可攻击/外推怪 Combat 不会出手，等它只会白耗 landing_wait_sec。
+                continue
             try:
                 dx = float(item.get("dx", 0.0))
                 dy = float(item.get("dy", 0.0)) - 30.0
@@ -786,6 +801,8 @@ class Navigator:
         dy0 = (float(world.wy) - float(step.dst_y)) + 30.0
         for item in world.monsters or ():
             if not isinstance(item, dict):
+                continue
+            if item.get("attackable") is False:
                 continue
             try:
                 tx = float(world.wx) + float(item.get("dx", 0.0))

@@ -1318,6 +1318,8 @@ def clustering_lure_flow() -> str:
         raise AssertionError(f"settle 到期后应清锁交回正常流程: {after}")
     if arrive._cluster_world_x is not None or arrive._cluster_settle_until != 0.0:
         raise AssertionError("settle 到期后应清聚类锁")
+    if arrive._cluster_abort_until <= 1.4:
+        raise AssertionError("settle 到期后应进入再触发冷却，避免下一帧原地重进 cluster_settle")
 
     # use_teleport=True 且满足安全边距：复用 _teleport_toward() 打怪瞬移。
     tp_combat = _combat(profile=profile)
@@ -1341,7 +1343,24 @@ def clustering_lure_flow() -> str:
         raise AssertionError(f"聚类走位应复用打怪瞬移: {tp_move}")
     if tuple(tp_move.request.keys) != ("right", "e") or tp_move.aoe_stand_x is None:
         raise AssertionError(f"聚类瞬移键/站位错误: {tp_move}")
-    return "cluster_lure→cluster_settle→超时冷却；release 保留冷却 reset 全清；聚类走位复用瞬移"
+    # 瞬移会明显越过簇中心时（距离 120 < 150，越过 30 > 到站容差）不应瞬移，改走路防折返。
+    tp_combat2 = _combat(profile=profile)
+    tp_combat2.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    tp_combat2.set_teleport_config(dict(tp_combat._teleport_cfg))
+    tp_combat2.set_teleport_available(True)
+    # 目标 dx=80/120/160、窗半宽 80 → 簇中心 dx=120，站位 delta=120（瞬移 150 会越过 30px）。
+    overshoot_targets = [
+        _monster(80.0, track_id=1),
+        _monster(120.0, track_id=2),
+        _monster(160.0, track_id=3),
+    ]
+    tp_combat2.set_clustering_params(
+        dict(section, window_half_width_px=80.0, use_teleport=True)
+    )
+    no_tp = tp_combat2.update(_world(overshoot_targets), 1.0)
+    if no_tp.reason == "combat:teleport" or (no_tp.request and "e" in no_tp.request.keys):
+        raise AssertionError(f"瞬移明显越过簇中心时不应触发瞬移: {no_tp}")
+    return "cluster_lure→cluster_settle→超时冷却；release 保留冷却 reset 全清；聚类走位复用瞬移且不越过簇中心"
 
 
 _OFFLINE_TESTS = (

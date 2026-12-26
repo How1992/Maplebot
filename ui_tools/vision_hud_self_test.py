@@ -11,6 +11,9 @@ import os
 import sys
 import time
 
+import json
+import tempfile
+
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,10 +26,15 @@ if __package__ in (None, ""):
 
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
-from contracts import ObservationPacket, UIStateSnapshot, VisionView, WorldState
+from contracts import ObservationPacket, RoutePlan, UIStateSnapshot, VisionView, WorldState
 from engine import PerceptionEngine
 from perception.capture_source import CaptureSource
-from ui_tools.hud import VisionCanvas, _is_blank
+from planner.map_compiler import load_compiled
+from planner.path_planner import edge_key
+from ui_tools.hud import HudWindow, TopologyCanvas, VisionCanvas, _is_blank
+from world.platform import PlatformMap
+
+_ROOT = Path(__file__).resolve().parent.parent
 
 
 class _FakeSource(CaptureSource):
@@ -273,8 +281,21 @@ def canvas_paints_three_states() -> str:
         combat={"reason": "chase", "skill": "", "cast_locked": False, "cooldowns": {}, "handovers": 1},
     )
     try:
+        # 默认简洁模式：可攻击怪物绿框可见，不可攻击怪淡虚线；调试模式才全量原色绘制。
         canvas.set_state(snapshot, np.full((768, 1366, 3), (40, 60, 80), np.uint8), "")
         canvas.show()
+        app.processEvents()
+        compact_img = canvas.grab().toImage()
+        if compact_img.isNull():
+            raise AssertionError("画布离屏渲染失败")
+        compact_colors = {
+            compact_img.pixelColor(px, py).name()
+            for px in range(0, compact_img.width(), 2)
+            for py in range(0, compact_img.height(), 2)
+        }
+        if "#3fbf7f" not in compact_colors:
+            raise AssertionError("简洁模式应绘制可攻击怪绿框")
+        canvas.set_view_mode("debug")
         app.processEvents()
         image = canvas.grab()
         if image.isNull():
@@ -295,7 +316,7 @@ def canvas_paints_three_states() -> str:
     finally:
         canvas.close()
         app.processEvents()
-    return "三态怪框 + 掌权色全部绘制"
+    return "简洁/调试模式下三态怪框 + 掌权色绘制正确"
 
 
 def overlay_hold_no_flicker() -> str:
@@ -345,12 +366,13 @@ def overlay_hold_no_flicker() -> str:
 
     expected = ("#ffd23f", "#4dd0e1", "#ff4d4f", "#ff70ff", "#ff9f43")
     try:
+        canvas.set_view_mode("debug")
         canvas.set_state(_snapshot(), frame, "")
         canvas.show()
         app.processEvents()
         live = _colors()
         if any(color not in live for color in expected):
-            raise AssertionError("实帧应绘出 YOLO/CV 玩家框、脚底、特征与名牌")
+            raise AssertionError("调试模式实帧应绘出 YOLO/CV 玩家框、脚底、特征与名牌")
         # 后续快照没有玩家检测（异步间隙/漏检）：所有玩家框应继续显示，不闪烁
         canvas.set_state(_snapshot(yolo=False, cv=False), frame, "")
         app.processEvents()
@@ -576,6 +598,288 @@ def manual_preview_input() -> str:
     return "帧坐标/按键/鼠标/滚轮转发，Esc 退出"
 
 
+def vision_compact_and_toolbar() -> str:
+    """视觉预览简洁/调试预设、图层开关与本地偏好持久化。"""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    frame = np.full((768, 1366, 3), (40, 60, 80), np.uint8)
+    snapshot = UIStateSnapshot(
+        ts=10.0,
+        control_owner="Patrol",
+        pressed_keys=(),
+        world=WorldState(0.0, 0.0, 0.0, 0.0, 0.0, 1, None),
+        route=None,
+        nav_state="IDLE",
+        perf={},
+        alerts=(),
+        map_id=1,
+        frame_size=(1366, 768),
+        vision=VisionView(frame_id=2, batch_ts=9.98, usable_for_attack=True),
+        combat={
+            "reason": "chase",
+            "skill": "",
+            "cast_locked": False,
+            "cooldowns": {},
+            "reach": {
+                "skill": "群体治愈",
+                "reach_x": 200.0,
+                "behind_x": 200.0,
+                "up": 115.0,
+                "down": 112.0,
+            },
+        },
+        yolo_player={"bbox": (600.0, 300.0, 640.0, 380.0), "feet": (620.0, 380.0), "facing": "right"},
+        cv_player={
+            "feet": (620.0, 380.0),
+            "bbox": (600, 300, 40, 80),
+            "feature_bbox": (606, 312, 24, 20),
+            "nametag_bbox": (598.0, 382.0, 52.0, 21.0),
+            "facing": "right",
+            "source": "nametag_text",
+            "fresh": True,
+            "matched": True,
+        },
+    )
+    with tempfile.TemporaryDirectory() as name:
+        window = HudWindow(
+            lambda: snapshot,
+            lambda map_id: None,
+            refresh_hz=12.0,
+            frame_provider=lambda max_width=960: frame,
+            config_dir=name,
+        )
+        try:
+            canvas = window.vision_canvas
+            if canvas.view_mode != "compact":
+                raise AssertionError("默认应为简洁模式")
+            if any(canvas.layers[k] for k in ("yolo", "cv", "minimap")):
+                raise AssertionError(f"简洁模式默认应关闭诊断层: {canvas.layers}")
+            window.show()
+            window.tabs.setCurrentIndex(1)
+            app.processEvents()
+            window.refresh_once()
+            image = window.grab().toImage()
+            if image.isNull():
+                raise AssertionError("简洁模式离屏渲染失败")
+            colors = {
+                image.pixelColor(px, py).name()
+                for px in range(0, image.width(), 3)
+                for py in range(0, image.height(), 3)
+            }
+            # 简洁模式不应绘制 CV 诊断层颜色（角色青框/特征品红）。
+            for hidden_color in ("#ff70ff", "#4dd0e1"):
+                if hidden_color in colors:
+                    raise AssertionError(f"简洁模式不应绘制诊断色 {hidden_color}")
+            # 切到调试模式：全部图层开启，工具条复选框同步，偏好落盘。
+            idx = window.vision_mode_combo.findData("debug")
+            window.vision_mode_combo.setCurrentIndex(idx)
+            app.processEvents()
+            if canvas.view_mode != "debug" or not all(canvas.layers.values()):
+                raise AssertionError(f"调试模式应开启全部图层: {canvas.view_mode}/{canvas.layers}")
+            if not window.vision_layer_checks["cv"].isChecked():
+                raise AssertionError("工具条图层复选框未同步调试模式")
+            window.vision_layer_checks["monsters"].setChecked(False)
+            app.processEvents()
+            if canvas.layers["monsters"] is not False:
+                raise AssertionError("图层开关未生效")
+            prefs = json.loads((Path(name) / "ui_preferences.json").read_text(encoding="utf-8"))
+            if (
+                prefs["vision"]["mode"] != "debug"
+                or prefs["vision"]["layers"]["monsters"] is not False
+            ):
+                raise AssertionError(f"UI 偏好未正确落盘: {prefs['vision']}")
+        finally:
+            window.close()
+            app.processEvents()
+        # 新建窗口应恢复上次偏好
+        window2 = HudWindow(
+            lambda: snapshot,
+            lambda map_id: None,
+            refresh_hz=12.0,
+            frame_provider=lambda max_width=960: frame,
+            config_dir=name,
+        )
+        try:
+            if window2.vision_canvas.view_mode != "debug":
+                raise AssertionError("重启后未恢复视觉调试模式偏好")
+            if window2.vision_canvas.layers["monsters"] is not False:
+                raise AssertionError("重启后未恢复图层开关偏好")
+        finally:
+            window2.close()
+            app.processEvents()
+    return "简洁/调试模式切换、图层开关、诊断色隐藏与本地偏好恢复正确"
+
+
+def topology_filters_and_hover() -> str:
+    """拓扑预设/动作筛选、活动路线高亮、禁用/惩罚样式、悬停详情与隐藏边不可点。"""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    map_id = 100000203
+    compiled = load_compiled(_ROOT / "data" / "compiled" / f"{map_id}.json")
+    topology = PlatformMap.load(map_id, _ROOT / "data" / "maps")
+    if not compiled.edges:
+        raise AssertionError("测试编译产物没有边")
+    first_edge = compiled.edges[0]
+    step = first_edge.to_route_step()
+    base_plat = topology.platforms[0]
+    snapshot = UIStateSnapshot(
+        ts=10.0,
+        control_owner="Patrol",
+        pressed_keys=(),
+        world=WorldState(100.0, 200.0, 0.0, 0.0, 100.0, base_plat.plat_id, None),
+        route=RoutePlan(steps=[step]),
+        nav_state="IDLE",
+        perf={},
+        alerts=(),
+        map_id=map_id,
+    )
+    canvas = TopologyCanvas()
+    canvas.resize(900, 560)
+    try:
+        canvas.set_state(snapshot, topology, compiled)
+        canvas.show()
+        app.processEvents()
+        image = canvas.grab().toImage()
+        if image.isNull():
+            raise AssertionError("拓扑画布离屏渲染失败")
+        if canvas.view_mode != "all":
+            raise AssertionError(f"默认预设应为全图模式（保持原有画法）: {canvas.view_mode}")
+        if len(canvas._mode_rects) != 2 or not canvas._legend_rects:  # noqa: SLF001
+            raise AssertionError("交互预设应为 精简/全图 两项且图例已绘制")
+        all_edges = list(compiled.edges)
+        route_key = edge_key(first_edge)
+        if not canvas._visible_edges(compiled) or not any(  # noqa: SLF001
+            edge_key(e) == route_key for e in canvas._visible_edges(compiled)  # noqa: SLF001
+        ):
+            raise AssertionError("全图模式应包含活动路线与全部编译边")
+        canvas.set_view_mode("simple")
+        simple = canvas._visible_edges(compiled)  # noqa: SLF001
+        if not simple or any(edge_key(e) != route_key for e in simple):
+            raise AssertionError(f"精简模式只应保留当前路线: {[edge_key(e) for e in simple]}")
+        canvas.set_view_mode("all")
+        if len(canvas._visible_edges(compiled)) != len(all_edges):  # noqa: SLF001
+            raise AssertionError("全图模式应显示全部动作边")
+        # 点击右上图例隐藏 JUMP 类动作边（活动路线边仍保留）。
+        target_action = first_edge.action
+        canvas.set_action_visible(target_action, False)
+        shown = canvas._visible_edges(compiled)  # noqa: SLF001
+        if any(e.action == target_action and edge_key(e) != route_key for e in shown):
+            raise AssertionError("图例关闭后对应动作边仍被绘制")
+        canvas.set_action_visible(target_action, True)
+        # 活动路线高亮色真实绘制
+        colors = set()
+        grab = canvas.grab().toImage()
+        for px in range(0, grab.width(), 2):
+            for py in range(0, grab.height(), 2):
+                colors.add(grab.pixelColor(px, py).name())
+        if "#ffd166" not in colors:
+            raise AssertionError("活动路线高亮色 #ffd166 未绘制")
+        # 悬停/禁用/惩罚详情
+        canvas.penalty_provider = lambda: {route_key: 2}
+        info = canvas.edge_info_text(first_edge)
+        if "失败惩罚 x2" not in info or "动作" not in info or "代价" not in info:
+            raise AssertionError(f"悬停详情缺少惩罚字段: {info}")
+        canvas.edge_disabled_predicate = lambda edge: edge_key(edge) == route_key
+        if "已人工禁用" not in canvas.edge_info_text(first_edge):
+            raise AssertionError("悬停详情未标注人工禁用")
+        canvas.edge_disabled_predicate = None
+        canvas.penalty_provider = None
+        # 悬停高亮：用边直线中点触发鼠标移动
+        sx, sy, _ = canvas._transform(canvas.width(), canvas.height())
+        geometry = canvas._edge_geometry(canvas._visible_edges(compiled), sx, sy)  # noqa: SLF001
+        edge, x1, y1, x2, y2 = next(item for item in geometry if edge_key(item[0]) == route_key)
+        mid = QtCore.QPointF((x1 + x2) / 2.0, (y1 + y2) / 2.0)
+        canvas.mouseMoveEvent(
+            QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove,
+                mid,
+                QtCore.Qt.NoButton,
+                QtCore.Qt.NoButton,
+                QtCore.Qt.NoModifier,
+            )
+        )
+        if canvas._hover_edge != route_key:  # noqa: SLF001
+            raise AssertionError(f"悬停未命中活动路线边: {canvas._hover_edge}")
+        # 全部动作关闭后，隐藏边不可被右键命中。
+        canvas.set_view_mode("all")
+        for action in list(canvas.action_visibility):
+            canvas.set_action_visible(action, False)
+        empty_snapshot = replace(snapshot, route=None)
+        hidden = TopologyCanvas()
+        hidden.resize(900, 560)
+        try:
+            hidden.set_state(empty_snapshot, topology, compiled)
+            hidden.show()
+            app.processEvents()
+            hidden.grab()
+            for action in list(hidden.action_visibility):
+                hidden.set_action_visible(action, False)
+            hidden.grab()
+            h_sx, h_sy, _ = hidden._transform(hidden.width(), hidden.height())
+            point = QtCore.QPointF(h_sx(first_edge.src_x), h_sy(first_edge.src_y))
+            if hidden._edge_at(point) is not None:  # noqa: SLF001
+                raise AssertionError("被筛选隐藏的边不应被命中/误点")
+        finally:
+            hidden.close()
+            app.processEvents()
+    finally:
+        canvas.close()
+        app.processEvents()
+    return "拓扑预设/动作筛选、活动路线高亮、禁用/惩罚样式、悬停详情与隐藏边防误点均正确"
+
+
+def topology_ladder_rope_style() -> str:
+    """拓扑画布按 is_ladder 区分梯子（双轨+横档）与绳子（单线+端点横杠）。"""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    payload = {
+        "map_id": 999,
+        "footholds": [
+            {"x1": 0.0, "y1": 300.0, "x2": 400.0, "y2": 300.0},
+            {"x1": 0.0, "y1": 50.0, "x2": 400.0, "y2": 50.0},
+        ],
+        "ladders": [
+            {"x": 100.0, "y1": 50.0, "y2": 300.0, "l": 1},
+            {"x": 300.0, "y1": 50.0, "y2": 300.0, "l": 0},
+        ],
+    }
+    topology = PlatformMap.from_map_payload(payload)
+    ladders = [rope for rope in topology.ropes if rope.is_ladder]
+    ropes = [rope for rope in topology.ropes if not rope.is_ladder]
+    if len(ladders) != 1 or len(ropes) != 1:
+        raise AssertionError(
+            f"绳/梯类型标记错误: ladders={len(ladders)} ropes={len(ropes)}"
+        )
+    snapshot = UIStateSnapshot(
+        ts=10.0,
+        control_owner="Patrol",
+        pressed_keys=(),
+        world=WorldState(20.0, 300.0, 0.0, 0.0, 20.0, 0, None),
+        route=None,
+        nav_state="IDLE",
+        perf={},
+        alerts=(),
+        map_id=999,
+    )
+    canvas = TopologyCanvas()
+    canvas.resize(640, 420)
+    try:
+        canvas.set_state(snapshot, topology, None)
+        canvas.show()
+        app.processEvents()
+        image = canvas.grab().toImage()
+        colors = {
+            image.pixelColor(px, py).name()
+            for px in range(0, image.width(), 1)
+            for py in range(0, image.height(), 1)
+        }
+        if "#e0a458" not in colors:
+            raise AssertionError("梯子未使用独立暖木色 #e0a458 绘制双轨")
+        if "#3fbf7f" not in colors:
+            raise AssertionError("绳子未使用绿色 #3fbf7f 绘制单线")
+    finally:
+        canvas.close()
+        app.processEvents()
+    return "拓扑画布已区分梯子（双轨横档/暖木色）与绳子（单线端点杠/绿色）"
+
+
 _OFFLINE_TESTS = (
     ("snapshot_combat", snapshot_carries_combat),
     ("provider_compat", snapshot_provider_compat),
@@ -586,6 +890,9 @@ _OFFLINE_TESTS = (
     ("overlay_hold", overlay_hold_no_flicker),
     ("overlay_hold_follow", overlay_hold_yolo_follows_cv),
     ("manual_input", manual_preview_input),
+    ("vision_compact", vision_compact_and_toolbar),
+    ("topology_filters", topology_filters_and_hover),
+    ("topology_ladder_rope", topology_ladder_rope_style),
 )
 
 

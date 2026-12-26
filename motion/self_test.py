@@ -1280,8 +1280,46 @@ def teleport_config_reload() -> str:
     return "热重载瞬移开关/按键立即生效（right+q）"
 
 
+def teleport_cooldown_sync() -> str:
+    """暴露瞬移剩余冷却读写接口，供 runtime 在 Combat ↔ Navigator 间同步。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    fired = nav.update(_world(200.0, 300.0, plat_id=0), _DT)
+    if fired.reason != "teleport":
+        raise AssertionError(f"首帧应发瞬移: {fired}")
+    remaining = nav.teleport_cooldown_remaining()
+    if remaining <= 0.3:
+        raise AssertionError(f"瞬移冷却剩余异常: {remaining}")
+    other = Navigator(params=_params(), teleport=_teleport_cfg())
+    other.set_teleport_cooldown_remaining(remaining)
+    other.set_plan(RoutePlan(steps=[_teleport_step()]))
+    wait = other.update(_world(200.0, 300.0, plat_id=0), _DT)
+    if wait.reason != "teleport_cooldown_wait" or "e" in wait.keys:
+        raise AssertionError(f"同步冷却后应等待而不是再次按瞬移: {wait}")
+    if other.teleport_cooldown_remaining() <= 0.0:
+        raise AssertionError("冷却等待后剩余冷却应递减但未清零")
+    return f"瞬移剩余冷却同步 {remaining:.2f}s 后先等待不重复按键"
+
+
+def mob_guard_ignores_unattackable() -> str:
+    """落点等待只把可攻击怪当作 Combat 会清掉的目标；不可攻击/外推怪不白等。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    world = _world(200.0, 300.0, plat_id=0)
+    world.monsters = [
+        {"dx": 10.0, "dy": 35.0, "attackable": False, "extrapolated": True}
+    ]
+    if nav._nearby_mob(world):  # noqa: SLF001
+        raise AssertionError("不可攻击/外推怪不应触发 landing_wait")
+    world.monsters = [{"dx": 10.0, "dy": 35.0, "attackable": True}]
+    if not nav._nearby_mob(world):  # noqa: SLF001
+        raise AssertionError("可攻击近身怪应触发 landing_wait 等待 Combat 先清怪")
+    return "mob_guard 仅对可攻击怪等待，不可攻击目标不造成防僵持白等"
+
+
 _TESTS = (
     ("actions", actions_contract),
+    ("teleport_cooldown_sync", teleport_cooldown_sync),
+    ("mob_guard", mob_guard_ignores_unattackable),
     ("teleport_action", teleport_action_contract),
     ("teleport_wait_stall", teleport_waits_no_false_stall),
     ("teleport_unsettled", teleport_unsettled_replans),

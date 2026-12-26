@@ -180,6 +180,9 @@ _CLUSTER_DEFAULTS: dict[str, object] = {
     "enabled": True,
     "min_cluster_size": 3,
     "window_half_width_px": 180.0,
+    # dy 正=目标中心在角色脚底上方；该垂直带应落在启用技能
+    # [-reach_y_down_px, +reach_y_up_px] 内，否则聚拢后可能打不到。
+    # Combat.cluster_alignment_warning() 会给出只读校验提示。
     "dy_min_px": -40.0,
     "dy_max_px": 80.0,
     "edge_margin_px": 36.0,

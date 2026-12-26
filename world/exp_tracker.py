@@ -50,6 +50,17 @@ class ExpState:
     samples: int
 
 
+def _percent_looks_like_level_up(old: float | None, new: float | None) -> bool:
+    """无 level 字段时，用「高百分比骤降到低百分比」判定合理升级跨级。"""
+    return (
+        old is not None
+        and new is not None
+        and old >= 50.0
+        and new <= 30.0
+        and new < old - 1e-6
+    )
+
+
 @dataclass(frozen=True)
 class _Sample:
     level: int | None
@@ -72,6 +83,7 @@ class ExpTracker:
         confirm_frames: int = 2,
         min_average_sec: float = 1.0,
         trend_limit: int = 240,
+        point_interval_sec: float = 1.0,
     ) -> None:
         self.window_short_sec = float(window_short_sec)
         self.window_mid_sec = float(window_mid_sec)
@@ -81,6 +93,8 @@ class ExpTracker:
         self.confirm_frames = max(1, int(confirm_frames))
         self.min_average_sec = float(min_average_sec)
         self.trend_limit = max(10, int(trend_limit))
+        # 窗口/趋势队列按秒级最小间隔采样：高频 update() 不会把 1 小时参考点提前挤出队列。
+        self.point_interval_sec = max(0.05, float(point_interval_sec))
         self.reset()
 
     # ---- 控制 -----------------------------------------------------------
@@ -100,9 +114,11 @@ class ExpTracker:
         self._max_exp: float | None = None
         self._exp_pct: float | None = None
         self._kills = 0
+        self._last_point_sec: float | None = None
         # 必须保留覆盖最长窗口（1 小时）的历史样本，否则 1h 滑动窗口永远缺参考点。
+        needed = int(math.ceil(self.window_long_sec / self.point_interval_sec))
         self._points: deque[tuple[float, float | None, float | None]] = deque(
-            maxlen=max(1024, int(self.window_long_sec) + self.trend_limit * 4)
+            maxlen=max(1024, needed + self.trend_limit * 4 + 16)
         )
         self._samples = 0
         self._waiting = True
@@ -184,11 +200,26 @@ class ExpTracker:
         ):
             sample = _Sample(sample.level, sample.exp_value, sample.exp_percent, None)
         # OCR 慢通道短暂空窗时保留上次精确 EXP 基线，避免丢弃增量基准；
-        # 等下一个精确值回来时一次性结算空窗期间的真实增长。
+        # 但若当帧百分比/等级已明确发生合理升级（98%→2%），绝不能用旧高值覆盖新样本，
+        # 否则等真实低 exp_value 回来会被误判成异常回落而卡死基线。
+        level_raised = (
+            sample.level is not None
+            and self._baseline is not None
+            and self._baseline.level is not None
+            and sample.level > self._baseline.level
+        )
+        pct_level_up = (
+            self._baseline is not None
+            and _percent_looks_like_level_up(
+                self._baseline.exp_percent, sample.exp_percent
+            )
+        )
         if (
             self._baseline is not None
             and sample.exp_value is None
             and self._baseline.exp_value is not None
+            and not level_raised
+            and not pct_level_up
         ):
             sample = _Sample(
                 sample.level if sample.level is not None else self._baseline.level,
@@ -212,7 +243,8 @@ class ExpTracker:
             self._accept(sample, exp_gain=exp_gain, pct_gain=pct_gain)
             return self.snapshot(now)
 
-        # 异常跳变（OCR 抖动/瞬移式乱跳）：连续 confirm_frames 帧一致才接受。
+        # 异常跳变（OCR 抖动/瞬移式乱跳）：连续 confirm_frames 帧一致才接受；
+        # 若稳定低于旧基线（如跨级后只有 exp_value 无 max_exp/level），重建基线不计负收益。
         if self._pending is not None and self._same_sample(self._pending, sample):
             self._pending_count += 1
         else:
@@ -222,7 +254,7 @@ class ExpTracker:
             res = self._assess(self._baseline, sample, confirmed=True)
             self._pending = None
             self._pending_count = 0
-            if res[0] in ("levelup", "normal", "confirmed"):
+            if res[0] in ("levelup", "normal", "confirmed", "rebased"):
                 _, exp_gain, pct_gain = res
                 self._accept(sample, exp_gain=exp_gain, pct_gain=pct_gain)
         return self.snapshot(now)
@@ -236,11 +268,12 @@ class ExpTracker:
                 return x is None and y is None
             return abs(x - y) <= tol
 
+        # 百分比来自色条 HSV，跨级确认期间会有小数级抖动；精确 exp_value 仍要求一致。
         return (
             a.level == b.level
             and same(a.exp_value, b.exp_value, 1e-6)
-            and same(a.exp_percent, b.exp_percent, 1e-6)
-            and same(a.max_exp, b.max_exp, 1e-6)
+            and same(a.exp_percent, b.exp_percent, 1.0)
+            and same(a.max_exp, b.max_exp, 1.0)
         )
 
     def _reset_baseline(self) -> None:
@@ -269,7 +302,7 @@ class ExpTracker:
         )
         # 无等级字段时，合理升级：从高百分比掉到低百分比（如 98% → 2%）。
         if not level_up and pct_drop:
-            if old_pct is not None and new_pct is not None and old_pct >= 50.0 and new_pct <= 30.0:
+            if _percent_looks_like_level_up(old_pct, new_pct):
                 level_up = True
             elif old.max_exp and old_val is not None and new_val is not None:
                 old_ratio = old_val / old.max_exp
@@ -292,8 +325,11 @@ class ExpTracker:
                 pct_gain = max(0.0, 100.0 - old_pct) + new_pct
             return "levelup", exp_gain, pct_gain
 
-        # 非升级的负向跳变：按异常处理（过滤 OCR 回落抖动）。
+        # 非升级的负向跳变：单帧按异常过滤；连续 confirm_frames 帧稳定低于旧基线时
+        # 允许重建基线（不计负收益），避免跨级且 max_exp/level 缺失时基线永久卡在高值。
         if pct_drop or val_drop:
+            if confirmed:
+                return "rebased", None, None
             return "abnormal", None, None
 
         exp_gain = None
@@ -343,7 +379,12 @@ class ExpTracker:
             self._total_pct is None and sample.exp_percent is not None
         ):
             self._total_pct = (self._total_pct or 0.0) + max(0.0, pct_gain or 0.0)
-        self._points.append((self._active_sec, self._total_exp, self._total_pct))
+        if (
+            self._last_point_sec is None
+            or self._active_sec - self._last_point_sec >= self.point_interval_sec - 1e-9
+        ):
+            self._points.append((self._active_sec, self._total_exp, self._total_pct))
+            self._last_point_sec = self._active_sec
 
     # ---- 输出与计算 -----------------------------------------------------
 

@@ -79,6 +79,9 @@ PLATFORM_CURRENT = "#ffb347"
 DECOR = "#5a6572"
 ROPE = "#3fbf7f"
 ROPE_CURRENT = "#7cfc9a"
+# 梯子（WZ ladder l=1）与绳子分开配色：梯子用暖木色，绳子保持绿色。
+LADDER = "#e0a458"
+LADDER_CURRENT = "#ffd08a"
 PLAYER = "#ffd23f"
 VELOCITY = "#ff7043"
 EFF_X = "#b06bff"
@@ -106,6 +109,10 @@ CV_ESTIMATE = "#ffb428"
 MINIMAP_BOX = "#3cf028"
 MINIMAP_DOT = "#ffff00"
 ATTACK_RANGE = "#6ea8ff"
+# 拓扑/寻路高亮语义色：活动路线、人工禁用边、失败惩罚边。
+ROUTE_ACTIVE = "#ffd166"
+EDGE_DISABLED = "#657384"
+EDGE_PUNISHED = "#ffb347"
 
 # 掌权层配色：Safety 红 / Event 黄 / Combat 橙 / Patrol 绿 / Override 青。
 OWNER_COLORS = {
@@ -156,6 +163,11 @@ COLORS = {
     "danger": DANGER,
     "danger_soft": DANGER_SOFT,
     "muted_soft": MUTED_SOFT,
+    "route_active": ROUTE_ACTIVE,
+    "edge_disabled": EDGE_DISABLED,
+    "edge_punished": EDGE_PUNISHED,
+    "ladder": LADDER,
+    "ladder_current": LADDER_CURRENT,
 }
 
 

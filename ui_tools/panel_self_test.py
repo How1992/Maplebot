@@ -2479,8 +2479,53 @@ def clustering_ui_and_runtime() -> str:
     return "聚怪参数载入/校验/保存，聚怪与瞬移运行态标签随只读快照刷新正确"
 
 
+def runtime_teleport_cooldown_sync() -> str:
+    """runtime 在交还/每帧把 Combat 与 Navigator 的瞬移剩余冷却取最大值同步。"""
+    from types import SimpleNamespace
+
+    class _Combat:
+        def __init__(self, remaining: float) -> None:
+            self.remaining = remaining
+            self.synced = 0.0
+
+        def teleport_cooldown_remaining(self, now: float) -> float:
+            return self.remaining
+
+        def set_teleport_cooldown_remaining(self, now: float, seconds: float) -> None:
+            self.synced = max(self.synced, float(seconds))
+            self.remaining = max(self.remaining, float(seconds))
+
+    class _Nav:
+        def __init__(self, remaining: float) -> None:
+            self.remaining = remaining
+            self.synced = 0.0
+
+        def teleport_cooldown_remaining(self) -> float:
+            return self.remaining
+
+        def set_teleport_cooldown_remaining(self, seconds: float) -> None:
+            self.synced = max(self.synced, float(seconds))
+            self.remaining = max(self.remaining, float(seconds))
+
+    combat = _Combat(0.55)
+    nav = _Nav(0.0)
+    stub = SimpleNamespace(_brain=SimpleNamespace(combat=combat), _navigator=nav)
+    BotRuntime._sync_teleport_cooldown(stub, 7.0)  # noqa: SLF001
+    if abs(nav.synced - 0.55) > 1e-6:
+        raise AssertionError(f"Combat 冷却未同步给 Navigator: {nav.synced}")
+    # 反向：Navigator 剩余冷却更长时应回灌给 Combat
+    combat2 = _Combat(0.0)
+    nav2 = _Nav(0.9)
+    stub2 = SimpleNamespace(_brain=SimpleNamespace(combat=combat2), _navigator=nav2)
+    BotRuntime._sync_teleport_cooldown(stub2, 8.0)  # noqa: SLF001
+    if abs(combat2.synced - 0.9) > 1e-6:
+        raise AssertionError(f"Navigator 冷却未同步给 Combat: {combat2.synced}")
+    return "Combat ↔ Navigator 瞬移剩余冷却双向取最大同步正确"
+
+
 _TESTS = (
     ("command_inbox", command_inbox_thread_safe),
+    ("teleport_cooldown_sync", runtime_teleport_cooldown_sync),
     ("config_roundtrip", config_roundtrip),
     ("planner_blacklist", planner_blacklist),
     ("runtime_commands", runtime_commands),

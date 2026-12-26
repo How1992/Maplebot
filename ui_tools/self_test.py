@@ -209,6 +209,8 @@ def compiled_overlay() -> str:
         compiled_provider=lambda mid: compiled if mid == map_id else None,
     )
     try:
+        # 叠加层全量颜色检查需看全部编译边（显式切全图模式，避免受本地精简偏好影响）。
+        window.canvas.set_view_mode("all")
         window.show()
         app.processEvents()
         window.refresh_once()
@@ -568,6 +570,9 @@ def vision_tab() -> str:
         vision_status_provider=lambda: "CV 模板缺失（降级）",
     )
     try:
+        # 全量诊断颜色断言前切到调试模式；简洁模式默认只保留关键叠加层。
+        window.vision_canvas.set_view_mode("debug")
+        window._sync_vision_toolbar()  # noqa: SLF001
         window.show()
         window.tabs.setCurrentIndex(1)
         app.processEvents()
