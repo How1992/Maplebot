@@ -94,6 +94,30 @@ _SOFT_PAUSE_REASONS = (
 # 仅当站稳、非起跳瞬间、非挂绳中才抢；绝不在寻路跳跃空中插队放技能）。
 # DROP 的地面走边阶段由 _nav_busy_for 单独放行。
 _NAV_BUSY_ACTIONS = frozenset({"JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN", "TELEPORT"})
+
+
+def _knockback_step_action(
+    *,
+    navigator_state: str,
+    nav_reason: str,
+    combat_reason: str,
+    combat_teleport_guard: bool,
+    step,
+) -> str:
+    """击退守卫用的动作归类：瞬移判定优先于 ALIGN→WALK 覆盖。
+
+    Combat 抢权执行瞬移时 Navigator 可能仍停在 ALIGN；若先按 ALIGN 改写成 WALK，
+    150px 瞬移位移会被 KnockbackGuard 误判为被击退，因此瞬移优先返回 TELEPORT。
+    """
+    if (
+        nav_reason in ("teleport", "teleport_hold", "teleport_confirm_wait")
+        or str(combat_reason or "").startswith("combat:teleport")
+        or combat_teleport_guard
+    ):
+        return "TELEPORT"
+    if navigator_state == "ALIGN":
+        return "WALK"
+    return "" if step is None else step.action
 # 这些导航结果说明角色已被下达/正在执行起跳、下跳、抓绳按键：此时即使是贴地帧也
 # 不能让 Combat 插队（会覆盖按键导致起跳失效横走出台）。
 # 惯性助跑的前段仍允许 Combat 先手清怪，但贴近起跳窗的最后一段由
@@ -1681,16 +1705,13 @@ class BotRuntime:
         combat_reason = str(getattr(combat, "last_reason", "") or "")
         guard_fn = getattr(combat, "in_teleport_guard", None)
         combat_teleport_guard = bool(callable(guard_fn) and guard_fn(now))
-        if self._navigator.state == "ALIGN":
-            step_action = "WALK"
-        elif (
-            nav_reason in ("teleport", "teleport_hold", "teleport_confirm_wait")
-            or combat_reason.startswith("combat:teleport")
-            or combat_teleport_guard
-        ):
-            step_action = "TELEPORT"
-        else:
-            step_action = "" if step is None else step.action
+        step_action = _knockback_step_action(
+            navigator_state=self._navigator.state,
+            nav_reason=nav_reason,
+            combat_reason=combat_reason,
+            combat_teleport_guard=combat_teleport_guard,
+            step=step,
+        )
         if not self._knockback_hold and self._knockback is not None:
             if self._knockback.observe(world, now, step_action):
                 if self._buff_active:

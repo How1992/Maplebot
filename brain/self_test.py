@@ -486,6 +486,37 @@ def runtime_airborne_reasons_and_launch_guard() -> str:
     return "漏项 reason 已补齐；EXEC 已起跳/抓绳/DOWN_JUMP/TELEPORT 时禁止 Combat 抢占"
 
 
+def runtime_knockback_step_action() -> str:
+    """击退守卫动作归类：ALIGN 且 Combat 在瞬移时必须判 TELEPORT，不被 WALK 覆盖。"""
+    from types import SimpleNamespace
+
+    from runtime import _knockback_step_action
+
+    step = SimpleNamespace(action="CLIMB_DOWN")
+    cases = (
+        ("ALIGN", "align_walk", "combat:teleport", False, step, "TELEPORT"),
+        ("ALIGN", "align_walk", "chase", True, step, "TELEPORT"),
+        ("ALIGN", "teleport_confirm_wait", "chase", False, step, "TELEPORT"),
+        ("ALIGN", "align_walk", "chase", False, step, "WALK"),
+        ("EXEC", "climb", "", False, step, "CLIMB_DOWN"),
+        ("EXEC", "", "", False, None, ""),
+    )
+    for state, nav_reason, combat_reason, guard, item, expect in cases:
+        got = _knockback_step_action(
+            navigator_state=state,
+            nav_reason=nav_reason,
+            combat_reason=combat_reason,
+            combat_teleport_guard=guard,
+            step=item,
+        )
+        if got != expect:
+            raise AssertionError(
+                f"step_action 归类错误 state={state} nav={nav_reason} "
+                f"combat={combat_reason} guard={guard}: 期望 {expect} 实际 {got}"
+            )
+    return "ALIGN+Combat瞬移(含护盾) 优先判 TELEPORT；其余保持 ALIGN→WALK / 步骤动作"
+
+
 def runtime_teleport_availability() -> str:
     """运行时瞬移开关随 MP 变化：低蓝跳过、回蓝恢复、状态栏不可用按配置降级、总开关关闭禁用。"""
     from dataclasses import replace
@@ -1255,6 +1286,7 @@ _TESTS = (
     ("runtime_midair", runtime_midair_no_start_waits),
     ("runtime_drop_combat", runtime_drop_walk_keeps_combat),
     ("runtime_airborne_guard", runtime_airborne_reasons_and_launch_guard),
+    ("runtime_knockback_action", runtime_knockback_step_action),
     ("runtime_teleport", runtime_teleport_availability),
     ("runtime_teleport_reload", runtime_teleport_reload),
     ("runtime_keys", runtime_plans_and_sends_keys),
