@@ -44,6 +44,7 @@ from planner.map_compiler import DEFAULT_COMPILED_ROOT, CompiledMap, load_compil
 from planner.path_planner import edge_key
 from planner.topology_cache import TopologyCache
 from ui_tools.control_panel import ControlPanel
+from ui_tools.exp_panel import ExpPanel
 from ui_tools.labels import (
     SNAPSHOT_STALE_SEC,
     action_label,
@@ -2138,8 +2139,15 @@ class HudWindow(QtWidgets.QMainWindow):
         self.tabs.setDocumentMode(True)
         self.tabs.setUsesScrollButtons(False)
         self.tabs.setElideMode(QtCore.Qt.ElideNone)
+        exp_tab = QtWidgets.QWidget()
+        exp_layout = QtWidgets.QVBoxLayout(exp_tab)
+        exp_layout.setContentsMargins(10, 10, 10, 10)
+        exp_layout.setSpacing(6)
+        self.exp_panel = ExpPanel(clock=time.perf_counter)
+        exp_layout.addWidget(self.exp_panel, 1)
         self.tabs.addTab(topology_tab, "拓扑 / 寻路")
         self.tabs.addTab(vision_tab, "视觉融合预览")
+        self.tabs.addTab(exp_tab, "经验统计")
 
         self._splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self._splitter.setChildrenCollapsible(False)
@@ -2204,6 +2212,9 @@ class HudWindow(QtWidgets.QMainWindow):
             # 切到视觉页后由 12Hz 定时刷新拉一次最新帧（≤83ms）；这里不直接刷新，
             # 避免窗口布局未完成时提前绘制。
             self.vision_canvas.update()
+        if index == 2:
+            # 经验页重新可见：立即用最新统计刷一次显示（隐藏期间仍按 1Hz 累计）。
+            self.exp_panel.render_now()
 
     def _toggle_panel_collapsed(self, collapsed: bool | None = None) -> None:
         """折叠/展开右侧配置面板：挂机时收成一个开关按钮，留出整块大画布。"""
@@ -2426,15 +2437,33 @@ class HudWindow(QtWidgets.QMainWindow):
             if stale_sec is not None and stale_sec >= SNAPSHOT_STALE_SEC
             else ""
         )
-        # 右侧面板降到 5Hz（或快照/停滞状态变化时立即刷新），不再每 tick 全量刷。
+        # 右侧面板降到 5Hz（明确限频，日志批量 flush/文本刷新控制在 ~200ms），
+        # 仅在切图或停滞告警变化时立即刷新，避免随 15Hz 快照每帧全量重绘。
+        map_changed = snapshot is not None and snapshot.map_id != self._map_id
         if (
-            snapshot_changed
+            map_changed
             or stale_text != self._panel_stale_text
             or now - self._panel_refresh_at >= 0.2
         ):
             self._panel_stale_text = stale_text
             self._panel_refresh_at = now
             self.panel.refresh(snapshot, stale_sec=stale_sec)
+        # 经验统计：1Hz 喂数据；仅在经验页可见时重绘文字/趋势（隐藏只累计不渲染）。
+        exp_runtime = (snapshot.runtime or {}) if snapshot is not None else {}
+        exp_override = (snapshot.override or {}) if snapshot is not None else {}
+        exp_paused = bool(
+            snapshot is None
+            or (stale_sec is not None and stale_sec >= SNAPSHOT_STALE_SEC)
+            or exp_runtime.get("paused")
+            or exp_override.get("active")
+            or exp_override.get("lease_active")
+        )
+        self.exp_panel.update_from_snapshot(
+            snapshot,
+            now,
+            paused=exp_paused,
+            render=(self.tabs.currentIndex() == 2),
+        )
         if snapshot is None:
             self.vision_canvas.set_state(None, None, self._vision_status())
             if self._offline_map_id is None:

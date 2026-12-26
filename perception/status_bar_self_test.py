@@ -201,6 +201,56 @@ def ocr_cross_check_and_jump_reject() -> str:
         reader.stop()
 
 
+def status_bar_ocr_parse() -> str:
+    """状态栏 OCR 文本解析：精确 EXP 整数与常见数字形近字纠正。"""
+    from perception.status_bar_ocr import parse_status_bar_text
+
+    raw = (
+        [
+            [[[0, 0], [1, 0], [1, 1], [0, 1]], "HP[209/690] ", 0.99],
+            [[[0, 0], [1, 0], [1, 1], [0, 1]], "MP[1059/2260] ", 0.98],
+            [[[0, 0], [1, 0], [1, 1], [0, 1]], "EXP 174555[61.13%]", 0.96],
+        ],
+        [0.1, 0.2, 0.3],
+    )
+    values = parse_status_bar_text(raw)
+    if values != {
+        "exp_int": 174555,
+        "hp_int": 209,
+        "hp_max": 690,
+        "mp_int": 1059,
+        "mp_max": 2260,
+    }:
+        raise AssertionError(f"状态栏 OCR 解析错误: {values}")
+    # RapidOCR 2x 放大时会把 EXP 误认成 EXR、数字 5 误认成 S，仍应纠正出精确值
+    fuzzy = [[[[0, 0], [1, 0], [1, 1], [0, 1]], "EXR 17455S[61.13%]", 0.95]]
+    fz = parse_status_bar_text(fuzzy)
+    if not fz or fz.get("exp_int") != 174555:
+        raise AssertionError(f"EXP 形近字纠正失败: {fz}")
+    return "exp=174555 hp=209/690 mp=1059/2260（含形近字纠正）"
+
+
+def exp_yellow_green_bar() -> str:
+    """新客户端 EXP 条是黄绿渐变（OpenCV Hue≈31~33），不能因阈值偏绿读成 0%。"""
+    exp_rect = (200, 240, 120, 12)
+    params = _params(
+        hp_bar=None,
+        mp_bar=None,
+        exp_bar=[0.5, 0.8, 0.3, 0.04],
+    )
+    frame = _frame()
+    frame[exp_rect[1] : exp_rect[1] + exp_rect[3], exp_rect[0] : exp_rect[0] + exp_rect[2]] = (
+        200,
+        200,
+        200,
+    )
+    _draw_bar(frame, exp_rect, 60.0, (0, 238, 222))  # 实测客户端 EXP 填充色（BGR）
+    bar = StatusBarReader(params=params, clock=_Clock()).read(frame, 0.0)
+    if bar.exp_pct is None or abs(bar.exp_pct - 60.0) > 2.0:
+        raise AssertionError(f"黄绿 EXP 条读数错误: {bar}")
+    return f"exp={bar.exp_pct:.1f}%"
+
+
 def missing_mp_geometry_is_none_not_zero() -> str:
     params = _params(mp_bar=None, roi=None)
     frame = _frame()
@@ -278,6 +328,8 @@ _TESTS = (
     ("never_seen_degrades", never_seen_degrades),
     ("auto_detect_bottom_band", auto_detect_bottom_band),
     ("relative_layout_side_by_side", relative_layout_side_by_side),
+    ("status_bar_ocr_parse", status_bar_ocr_parse),
+    ("exp_yellow_green_bar", exp_yellow_green_bar),
     ("missing_mp_geometry_is_none_not_zero", missing_mp_geometry_is_none_not_zero),
     ("auto_pair_rejects_unrelated_bars", auto_pair_rejects_unrelated_bars),
     ("auto_hp_zero_after_calibration", auto_hp_zero_after_calibration),

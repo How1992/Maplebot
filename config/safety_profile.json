@@ -71,8 +71,8 @@
     ],
     "exp_hsv": [
       [
-        35,
-        120,
+        25,
+        100,
         80
       ],
       [
@@ -90,7 +90,14 @@
     "pair_min_overlap_ratio": 0.6,
     "pair_max_left_shift_ratio": 0.15,
     "empty_both_occluded": true,
-    "ocr_enabled": false,
+    "ocr_enabled": true,
+    "ocr_roi": [
+      0.0,
+      0.9505,
+      0.6003,
+      0.0495
+    ],
+    "ocr_scale": 3.0,
     "ocr_max_age_sec": 5.0,
     "ocr_max_deviation_pct": 15.0,
     "exp_max_jump": 100000000,

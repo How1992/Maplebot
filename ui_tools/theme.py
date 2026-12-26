@@ -662,6 +662,21 @@ QTextEdit#logView {{
     border-radius: {RADIUS_MD}px;
     padding: 4px;
 }}
+QLabel#sectionTitle {{
+    color: {TEXT_STRONG};
+    font-size: 14px;
+    font-weight: 600;
+    background: transparent;
+}}
+QFrame#expMetricCard {{
+    background: {SURFACE_ALT};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: {RADIUS_MD}px;
+}}
+QLabel#expMetricValue {{
+    color: {TEXT_STRONG};
+    background: transparent;
+}}
 """
 
 

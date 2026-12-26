@@ -199,7 +199,17 @@ class StatusBarReader:
         self.latest: StatusBar | None = None
 
         # 慢通道：OCR 独立线程 + latest-wins，绝不阻塞 60Hz 视觉线程。
-        self._ocr_reader = ocr_reader if bool(self._params["ocr_enabled"]) else None
+        # 未显式注入 ocr_reader 且配置开启时，使用默认状态栏文字 OCR（精确 EXP 整数）。
+        if ocr_reader is not None:
+            self._ocr_reader = ocr_reader if bool(self._params["ocr_enabled"]) else None
+        elif bool(self._params["ocr_enabled"]):
+            from perception.status_bar_ocr import StatusBarOcrReader
+
+            self._ocr_reader = StatusBarOcrReader(
+                scale=float(self._params.get("ocr_scale", 3.0))
+            )
+        else:
+            self._ocr_reader = None
         self._ocr_lock = threading.Lock()
         self._ocr_wake = threading.Event()
         self._ocr_stop = threading.Event()
@@ -827,7 +837,10 @@ class StatusBarReader:
 
     @property
     def _ocr_roi(self):
-        return self._params["roi"]
+        # 状态栏文字区域与色条粗定位 roi 可分开标定：roi 覆盖 HP/MP/EXP 色条，
+        # ocr_roi 覆盖同一行文字（含 EXP 精确数值），未配置时回退 roi。
+        value = self._params.get("ocr_roi")
+        return value if value is not None else self._params["roi"]
 
     def _submit_ocr(self, frame, now: float) -> None:
         if self._ocr_reader is None or now - self._last_ocr_submit < self._ocr_interval:

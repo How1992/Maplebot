@@ -1846,6 +1846,83 @@ def log_dedup_and_filters() -> str:
     return "重复日志折叠 (xN)、节流、结构化字段、面板关键词/模块筛选与清空二次确认均正确"
 
 
+def exp_panel_ui() -> str:
+    """经验统计面板：1Hz 节流、隐藏时仍累计、等待态、暂停/恢复与重置确认。"""
+    from contracts import StatusBar
+    from types import SimpleNamespace
+
+    from ui_tools.exp_panel import ExpPanel
+
+    app = _app()
+    now = [0.0]
+    panel = ExpPanel(clock=lambda: now[0])
+    try:
+        empty = SimpleNamespace(status_bar=None)
+        panel.update_from_snapshot(empty, 0.0, paused=True, render=True)
+        if "等待" not in panel._status_label.text() and "冻结" not in panel._status_label.text():
+            raise AssertionError(f"无经验源应显示等待/冻结: {panel._status_label.text()}")
+        # 隐藏时 render=False：只累计不刷新标签，但恢复可见后应看到累计值
+        snap0 = SimpleNamespace(
+            status_bar=StatusBar(ts=0.0, exp_pct=10.0, exp_int=1000, available=True)
+        )
+        panel.update_from_snapshot(snap0, 1.0, render=False)
+        now[0] = 1.0
+        before_hidden_text = panel._metric_labels["current"].text()
+        snap1 = SimpleNamespace(
+            status_bar=StatusBar(ts=1.0, exp_pct=30.0, exp_int=3000, available=True)
+        )
+        now[0] = 2.0
+        panel.update_from_snapshot(snap1, 2.0, render=False)
+        if panel._metric_labels["current"].text() != before_hidden_text:
+            raise AssertionError("隐藏 Tab 的 render=False 不应刷新文字")
+        panel.render_now(2.0)
+        if "3,000 EXP" not in panel._metric_labels["current"].text():
+            raise AssertionError(f"恢复可见后应刷新当前经验: {panel._metric_labels['current'].text()}")
+        if "+2,000 EXP" != panel._metric_labels["total"].text():
+            raise AssertionError(f"累计获得应显示精确 EXP 数字: {panel._metric_labels['total'].text()}")
+        for key in ("rate_10m", "rate_30m", "rate_1h", "avg", "total"):
+            text = panel._metric_labels[key].text()
+            if "%" in text:
+                raise AssertionError(f"{key} 不应显示百分比: {text}")
+        if len(panel._trend._values) < 2:
+            raise AssertionError("趋势图应已有样本点")
+        # 暂停统计：切换按钮并冻结收益
+        panel.toggle_suspended()
+        if panel._pause_button.text() != "恢复统计":
+            raise AssertionError("暂停统计后按钮文案应切换")
+        now[0] = 3.0
+        panel.update_from_snapshot(
+            SimpleNamespace(
+                status_bar=StatusBar(ts=3.0, exp_pct=60.0, exp_int=6000, available=True)
+            ),
+            3.0,
+            render=True,
+        )
+        before = panel._metric_labels["total"].text()
+        panel.toggle_suspended()
+        now[0] = 4.0
+        panel.update_from_snapshot(
+            SimpleNamespace(
+                status_bar=StatusBar(ts=4.0, exp_pct=61.0, exp_int=6100, available=True)
+            ),
+            4.0,
+            render=True,
+        )
+        if panel._metric_labels["total"].text() != before:
+            raise AssertionError("暂停/恢复不应丢失既有累计")
+        # 重置需二次确认
+        panel._on_reset_clicked()
+        if panel._reset_button.text() != "确认重置？":
+            raise AssertionError("首次点击重置应进入确认态")
+        panel._on_reset_clicked()
+        if "+2,000 EXP" in panel._metric_labels["total"].text():
+            raise AssertionError("二次确认后应清空累计")
+    finally:
+        panel.close()
+    app.processEvents()
+    return "经验页等待态、1Hz 节流/隐藏不渲染、精确 EXP 累计与无百分比效率、暂停与二次确认重置正确"
+
+
 def job_skill_loading() -> str:
     app = _app()
     with tempfile.TemporaryDirectory() as name:
@@ -2197,8 +2274,11 @@ def ui_layout_modernized() -> str:
             app.processEvents()
             window.refresh_once()
             app.processEvents()
-            if window.tabs.count() != 2:
-                raise AssertionError("左侧主视图应保留拓扑/视觉两个分段")
+            if window.tabs.count() != 3:
+                raise AssertionError("左侧主视图应保留拓扑/视觉/经验统计三个分段")
+            tab_names = [window.tabs.tabText(i) for i in range(window.tabs.count())]
+            if not any("经验统计" in name for name in tab_names):
+                raise AssertionError(f"缺少经验统计 Tab: {tab_names}")
             window._toggle_panel_collapsed(True)
             if not window.panel.isHidden():
                 raise AssertionError("右栏折叠未生效")
@@ -2417,6 +2497,7 @@ _TESTS = (
     ("knockback_runtime", runtime_knockback_exit_reset),
     ("log_panel", log_bus_and_panel),
     ("log_filters", log_dedup_and_filters),
+    ("exp_panel", exp_panel_ui),
     ("control_panel", control_panel_offscreen),
     ("job_skill_loading", job_skill_loading),
     ("hud_panel", hud_panel_and_render_toggle),
