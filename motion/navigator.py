@@ -1153,9 +1153,11 @@ class Navigator:
             return self._tick_settle(world, ctx)
         if moved and world.plat_id is not None and world.plat_id != step.dst_plat_id:
             return self._replan(ctx, "teleport_missed")
-        if not moved and self._now >= ctx.tp_confirm_until:
-            # 确认窗超时仍未位移：被击退/后摇吞键/蓝空/卡墙，交回上层重规划回退普通边。
-            return self._replan(ctx, "teleport_failed")
+        if self._now >= ctx.tp_confirm_until:
+            # 确认窗超时统一重规划：未位移=teleport_failed；已位移但 plat_id 持续为 None
+            # （迟迟没归属到 dst）也立即退出 wait，避免干等到 step_timeout_sec(10s)。
+            reason = "teleport_unsettled" if moved else "teleport_failed"
+            return self._replan(ctx, reason)
         return self._emit(ctx, CRESTING, self._actions.release(), "teleport_confirm_wait")
 
     def _tick_walk_teleport(

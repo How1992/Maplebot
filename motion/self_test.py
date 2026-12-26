@@ -1228,6 +1228,39 @@ def teleport_waits_no_false_stall() -> str:
     return f"TELEPORT EXEC 等待冷却/后摇 {wait_sec:.1f}s 无 wall_reverse/teleport_stalled"
 
 
+def teleport_unsettled_replans() -> str:
+    """已位移但 plat_id 持续 None 超过确认窗 → 立即 REPLAN(teleport_unsettled)，不等 step_timeout。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    world = _world(200.0, 300.0, plat_id=0)
+    if nav.update(world, _DT).reason != "teleport":
+        raise AssertionError("首帧应发瞬移")
+    for _ in range(10):
+        frame = nav.update(world, _DT)
+        if frame.reason == "teleport_confirm_wait":
+            break
+    else:
+        raise AssertionError("应进入 confirm_wait")
+    airborne = WorldState(
+        wx=350.0, wy=300.0, vx=0.0, vy=0.0, eff_x=350.0, plat_id=None, rope_id=None
+    )
+    replan = None
+    elapsed = 0.0
+    for _ in range(30):
+        frame = nav.update(airborne, 0.02)
+        elapsed += 0.02
+        if frame.replan:
+            replan = frame
+            break
+    if replan is None or replan.reason != "teleport_unsettled":
+        raise AssertionError(f"位移达标但 plat_id=None 超时应 REPLAN(teleport_unsettled): {replan}")
+    if elapsed > 0.5:
+        raise AssertionError(f"确认窗超时应立即重规划，不应等 step_timeout: {elapsed:.2f}s")
+    if nav.plan is not None:
+        raise AssertionError("REPLAN 后必须清空旧路线")
+    return "位移达标但 plat_id 持续 None → 确认窗超时立即 REPLAN(teleport_unsettled)"
+
+
 def teleport_config_reload() -> str:
     """UI 热重载瞬移开关/按键：enabled/key 立即生效且不重建导航器。"""
     nav = Navigator(params=_params(), teleport=_teleport_cfg(enabled=False, key="e"))
@@ -1251,6 +1284,7 @@ _TESTS = (
     ("actions", actions_contract),
     ("teleport_action", teleport_action_contract),
     ("teleport_wait_stall", teleport_waits_no_false_stall),
+    ("teleport_unsettled", teleport_unsettled_replans),
     ("teleport_reload", teleport_config_reload),
     ("teleport_step", teleport_step_success),
     ("teleport_failed", teleport_confirm_timeout),
