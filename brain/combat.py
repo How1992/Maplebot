@@ -319,6 +319,26 @@ class Combat:
             if deadline > now
         }
 
+    def runtime_state(self, now: float) -> dict:
+        """聚怪定位 / 法师瞬移的只读运行态（供 UI 快照展示，不触发任何计算）。"""
+        params = self._cluster_params
+        cfg = self._teleport_cfg or {}
+        return {
+            "teleport_enabled": bool(self._teleport_enabled),
+            "teleport_available": bool(self._teleport_available),
+            "teleport_key": str(cfg.get("key") or ""),
+            "teleport_active": bool(self._teleport_active),
+            "teleport_cooldown_sec": round(max(0.0, self._teleport_cooldown_until - now), 2),
+            "teleport_guard": bool(now < self._teleport_guard_until),
+            "clustering_enabled": bool(params.enabled),
+            "clustering_min_size": int(params.min_cluster_size),
+            "clustering_names": len(params.target_names),
+            "clustering_lure_active": self._cluster_world_x is not None,
+            "clustering_settle_sec": round(max(0.0, self._cluster_settle_until - now), 2),
+            "clustering_budget_sec": round(max(0.0, self._cluster_until - now), 2),
+            "clustering_cooldown_sec": round(max(0.0, self._cluster_abort_until - now), 2),
+        }
+
     def reach_box(self) -> dict | None:
         """当前（或最近出招）技能的判定框，供 T4.6 预览叠「攻击范围」。
 

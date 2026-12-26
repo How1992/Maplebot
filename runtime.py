@@ -699,6 +699,8 @@ class BotRuntime:
             return {}
         combat = brain.combat
         now = self._clock()
+        feature_fn = getattr(combat, "runtime_state", None)
+        features = feature_fn(now) if callable(feature_fn) else {}
         return {
             "owner": brain.owner,
             "reason": combat.last_reason,
@@ -708,6 +710,8 @@ class BotRuntime:
             "handovers": brain.handover_count,
             # T4.6：预览要把技能判定框画出来，几何必须与 Combat 实际判定一致。
             "reach": combat.reach_box(),
+            # 聚怪定位 / 法师瞬移运行态（只读，面板展示状态标签用）。
+            "features": features,
         }
 
     def runtime_state(self) -> dict:
