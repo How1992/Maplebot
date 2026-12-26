@@ -124,9 +124,16 @@ def _world(monsters=(), *, plat_id: int | None = 1, rope_id: int | None = None, 
 
 def _combat(*, profile: dict | None = None, face_lock=None) -> Combat:
     data = profile or _profile()
+    params = {
+        key: float(value)
+        for key, value in data["combat"].items()
+        if isinstance(value, (int, float))
+    }
+    # 老测试夹具未显式配置聚怪：默认关闭，保持既有行为断言稳定。
+    params["clustering"] = {"enabled": False}
     return Combat(
         skills=SkillBook.from_profile(data),
-        params={key: float(value) for key, value in data["combat"].items() if isinstance(value, (int, float))},
+        params=params,
         face_lock=face_lock,
     )
 
@@ -1067,10 +1074,284 @@ def aoe_turn_timer_isolated() -> str:
     if reset_combat._aoe_turn_started_at != 0.0:  # noqa: SLF001
         raise AssertionError("reset 应清 AoE 转身计时")
     return "单目标转身计时与 AoE 独立；未到站不误触发；release/reset/_clear_target 清零"
+
+
+def _cluster_params(**overrides):
+    from world.targeting import ClusterParams
+
+    base = dict(
+        enabled=True,
+        min_cluster_size=3,
+        window_half_width_px=120.0,
+        dy_min_px=-40.0,
+        dy_max_px=80.0,
+        edge_margin_px=36.0,
+        switch_hysteresis_px=35.0,
+        min_gain_targets=1,
+        settle_hold_sec=0.25,
+        lure_budget_sec=2.2,
+        lure_cooldown_sec=1.8,
+        use_teleport=False,
+        target_names=(),
+    )
+    base.update(overrides)
+    return ClusterParams(**base)
+
+
+def _cluster_mt(dx: float, dy: float = 0.0, *, track_id: int = 1, name: str = "mob",
+                is_fresh: bool = True, extrapolated: bool = False,
+                attackable: bool = True):
+    from world.monster_fusion import MonsterTarget
+
+    data = _monster(dx, dy, track_id=track_id)
+    data["name"] = name
+    data["attackable"] = attackable
+    data["is_fresh"] = is_fresh
+    data["extrapolated"] = extrapolated
+    return MonsterTarget.from_dict(data)
+
+
+def clustering_filters() -> str:
+    """聚怪候选严格过滤：外推/不新鲜/不可攻击/垂直带外/跨平台/白名单外全部排除。"""
+    from world.targeting import find_best_cluster
+
+    params = _cluster_params()
+    valid = [
+        _cluster_mt(-40.0, track_id=1),
+        _cluster_mt(0.0, track_id=2),
+        _cluster_mt(40.0, track_id=3),
+    ]
+    invalid = [
+        _cluster_mt(10.0, track_id=11, extrapolated=True),
+        _cluster_mt(20.0, track_id=12, is_fresh=False),
+        _cluster_mt(30.0, track_id=13, attackable=False),
+        _cluster_mt(5.0, 120.0, track_id=14),
+        _cluster_mt(6.0, -60.0, track_id=15),
+        _cluster_mt(60.0, track_id=16),  # 跨平台：world=1060 超出 bounds 1040
+    ]
+    plan = find_best_cluster(
+        valid + invalid, 600.0, 1000.0, params, plat_bounds=(900.0, 1040.0)
+    )
+    if plan is None:
+        raise AssertionError("应找到合格怪堆")
+    if plan.count != 3 or set(plan.member_ids) != {1, 2, 3}:
+        raise AssertionError(f"未严格过滤无效怪: {plan}")
+    named = _cluster_params(target_names=("小幽灵",))
+    named_targets = [
+        _cluster_mt(-30.0, track_id=1, name="小幽灵"),
+        _cluster_mt(0.0, track_id=2, name="小幽灵"),
+        _cluster_mt(30.0, track_id=3, name="小幽灵"),
+        _cluster_mt(5.0, track_id=4, name="蛇"),
+    ]
+    named_plan = find_best_cluster(named_targets, 600.0, 1000.0, named)
+    if named_plan is None or set(named_plan.member_ids) != {1, 2, 3}:
+        raise AssertionError(f"target_names 白名单未生效: {named_plan}")
+    return "外推/不新鲜/不可攻击/垂直带外/跨平台/非白名单目标均被排除"
+
+
+def clustering_edge_clamp() -> str:
+    """edge_margin_px 钳位 + 钳位后重统计门槛 + 超窄平台退回中点。"""
+    from world.targeting import find_best_cluster
+
+    params = _cluster_params(window_half_width_px=50.0)
+    targets = [
+        _cluster_mt(-100.0, track_id=1),
+        _cluster_mt(-90.0, track_id=2),
+        _cluster_mt(-80.0, track_id=3),
+    ]
+    plan = find_best_cluster(targets, 600.0, 1000.0, params, plat_bounds=(900.0, 1040.0))
+    if plan is None:
+        raise AssertionError("钳位后仍应有合格簇")
+    if abs(plan.world_x - 936.0) > 1e-6 or abs(plan.stand_x - 536.0) > 1e-6:
+        raise AssertionError(f"未钳制到安全边距 [936,1004]: {plan}")
+    if plan.count != 3:
+        raise AssertionError(f"钳位后重统计数量错误: {plan}")
+    narrow = find_best_cluster(targets, 600.0, 1000.0, params, plat_bounds=(900.0, 960.0))
+    if narrow is None or abs(narrow.world_x - 930.0) > 1e-6:
+        raise AssertionError(f"过窄平台应退回平台中点 930: {narrow}")
+    far_targets = [
+        _cluster_mt(100.0, track_id=1),
+        _cluster_mt(120.0, track_id=2),
+        _cluster_mt(140.0, track_id=3),
+    ]
+    dropped = find_best_cluster(
+        far_targets, 600.0, 1000.0, params, plat_bounds=(900.0, 1040.0)
+    )
+    if dropped is not None:
+        raise AssertionError(f"钳位后 count 低于门槛应丢弃: {dropped}")
+    return "edge_margin 钳位、窄平台取中点、钳位后重统计不足门槛丢弃"
+
+
+def clustering_hysteresis() -> str:
+    """滞后防抖：等量两簇切换在 hysteresis 内保持原锁定；提升达到 min_gain 才切换。"""
+    from world.targeting import find_best_cluster
+
+    params = _cluster_params(
+        min_cluster_size=2,
+        window_half_width_px=15.0,
+        edge_margin_px=0.0,
+        switch_hysteresis_px=50.0,
+        min_gain_targets=1,
+    )
+    targets = [
+        _cluster_mt(-120.0, track_id=1),
+        _cluster_mt(-105.0, track_id=2),
+        _cluster_mt(-80.0, track_id=3),
+        _cluster_mt(-65.0, track_id=4),
+    ]
+    prev_world_x = 1000.0 + (487.5 - 600.0)
+    held = find_best_cluster(
+        targets, 600.0, 1000.0, params, prev_world_x=prev_world_x
+    )
+    if held is None or abs(held.stand_x - 487.5) > 1e-6:
+        raise AssertionError(f"等量两簇不应来回切换，应保留更接近 prev 的簇: {held}")
+    stronger = targets + [_cluster_mt(-55.0, track_id=5)]
+    switched = find_best_cluster(
+        stronger, 600.0, 1000.0, params, prev_world_x=prev_world_x
+    )
+    if switched is None or switched.count < 3:
+        raise AssertionError(f"新簇多 1 只怪且达到 min_gain_targets 应切换: {switched}")
+    if abs(switched.stand_x - 487.5) <= 1e-6:
+        raise AssertionError(f"新簇更优时应切换，实际仍锁旧簇: {switched}")
+    return "等量簇在滞后窗内保持原簇；提升 ≥ min_gain_targets 才切换"
+
+
+def clustering_lure_flow() -> str:
+    """cluster_lure → cluster_settle → 超时冷却；release 保留冷却、reset 全清；use_teleport 复用瞬移。"""
+    from world.targeting import ClusterParams, load_clustering_params
+
+    real_params = load_clustering_params()
+    if not real_params.enabled:
+        raise AssertionError("真实配置默认 clustering.enabled 应为 true")
+    if real_params.target_names:
+        raise AssertionError(f"默认应适配所有怪物 target_names 为空: {real_params.target_names}")
+    if not ClusterParams().enabled:
+        raise AssertionError("ClusterParams 默认应开启聚怪")
+    if ClusterParams.from_profile({"combat": {}}).enabled:
+        raise AssertionError("老配置缺少 clustering 段应平滑回退 disabled")
+    if _cluster_params().enabled is not True:
+        raise AssertionError("测试聚怪参数构造失败")
+
+    profile = _profile()
+    for skill in profile["combat"]["skills"]:
+        skill["target_names"] = ["boss"]  # 让 select 永远选不出技能，专测聚怪分支
+
+    # 默认关闭（真实配置 disabled）时行为与修改前一致：远距离目标不进入聚怪走位。
+    legacy_targets = [
+        _monster(400.0, track_id=1),
+        _monster(450.0, track_id=2),
+        _monster(500.0, track_id=3),
+    ]
+    legacy = _combat(profile=profile)
+    legacy.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    legacy_res = legacy.update(_world(legacy_targets), 1.0)
+    if legacy_res.reason in ("cluster_lure", "cluster_settle") or legacy_res.active:
+        raise AssertionError(f"默认关闭时不应进入聚怪走位: {legacy_res}")
+    section = {
+        "enabled": True,
+        "min_cluster_size": 3,
+        "window_half_width_px": 100.0,
+        "dy_min_px": -40.0,
+        "dy_max_px": 80.0,
+        "edge_margin_px": 36.0,
+        "switch_hysteresis_px": 35.0,
+        "min_gain_targets": 1,
+        "settle_hold_sec": 0.25,
+        "lure_budget_sec": 0.5,
+        "lure_cooldown_sec": 1.5,
+        "use_teleport": False,
+        "target_names": [],
+    }
+    far = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    combat = _combat(profile=profile)
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(section)
+    move = combat.update(_world(far), 1.0)
+    if move.reason != "cluster_lure" or move.request is None or tuple(move.request.keys) != ("right",):
+        raise AssertionError(f"应进入聚怪走位: {move}")
+    if move.aoe_stand_x is None or abs(move.aoe_stand_x - 900.0) > 1e-6:
+        raise AssertionError(f"聚怪站位应为簇中心 900: {move.aoe_stand_x}")
+    if combat._cluster_world_x is None or abs(combat._cluster_world_x - 1300.0) > 1e-6:
+        raise AssertionError(f"聚怪锁点世界坐标错误: {combat._cluster_world_x}")
+    # 预算耗尽 → 清瞬态并进入 lure_cooldown_sec 冷却
+    expired = combat.update(_world(far), 1.6)
+    if combat._cluster_abort_until <= 1.6:
+        raise AssertionError("超预算应进入聚怪冷却")
+    if expired.reason == "cluster_lure":
+        raise AssertionError("冷却/超预算后不得继续聚怪走位")
+    abort_at = combat._cluster_abort_until
+    combat.release_control()
+    if combat._cluster_abort_until != abort_at:
+        raise AssertionError("release_control 应保留聚怪失败冷却")
+    if combat._cluster_world_x is not None or combat._cluster_until != 0.0:
+        raise AssertionError("release_control 应清聚怪瞬态")
+    combat.reset()
+    if combat._cluster_abort_until != 0.0:
+        raise AssertionError("reset 必须全清聚怪状态（含冷却）")
+
+    # 到站先 cluster_settle，等待到期后交回正常流程。
+    arrive = _combat(profile=profile)
+    arrive.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    arrive.set_clustering_params(section)
+    from dataclasses import replace as _replace
+
+    arrived_targets = [
+        _monster(-50.0, track_id=1),
+        _monster(0.0, track_id=2),
+        _monster(50.0, track_id=3),
+    ]
+    arrived_world = _replace(_world(arrived_targets), wx=1300.0, eff_x=1300.0)
+    settle = arrive.update(arrived_world, 1.0)
+    if settle.reason != "cluster_settle" or not settle.active or settle.request is not None:
+        raise AssertionError(f"到站应进入 cluster_settle 等待聚拢: {settle}")
+    if arrive._cluster_settle_until <= 0.0:
+        raise AssertionError("到站应设置 settle 截止时刻")
+    still = arrive.update(arrived_world, 1.1)
+    if still.reason != "cluster_settle":
+        raise AssertionError(f"settle 窗内应保持等待: {still}")
+    after = arrive.update(arrived_world, 1.4)
+    if after.reason in ("cluster_settle", "cluster_lure"):
+        raise AssertionError(f"settle 到期后应清锁交回正常流程: {after}")
+    if arrive._cluster_world_x is not None or arrive._cluster_settle_until != 0.0:
+        raise AssertionError("settle 到期后应清聚类锁")
+
+    # use_teleport=True 且满足安全边距：复用 _teleport_toward() 打怪瞬移。
+    tp_combat = _combat(profile=profile)
+    tp_combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    tp_combat.set_clustering_params(dict(section, use_teleport=True))
+    tp_combat.set_teleport_config(
+        {
+            "enabled": True,
+            "key": "e",
+            "horizontal_dist_px": 150.0,
+            "min_confirm_dist_px": 40.0,
+            "press_sec": 0.05,
+            "confirm_sec": 0.25,
+            "cooldown_sec": 0.6,
+            "walk_edge_margin_px": 30.0,
+        }
+    )
+    tp_combat.set_teleport_available(True)
+    tp_move = tp_combat.update(_world(far), 1.0)
+    if tp_move.reason != "combat:teleport" or tp_move.request is None:
+        raise AssertionError(f"聚类走位应复用打怪瞬移: {tp_move}")
+    if tuple(tp_move.request.keys) != ("right", "e") or tp_move.aoe_stand_x is None:
+        raise AssertionError(f"聚类瞬移键/站位错误: {tp_move}")
+    return "cluster_lure→cluster_settle→超时冷却；release 保留冷却 reset 全清；聚类走位复用瞬移"
+
+
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
     ("combat_teleport_guard", combat_teleport_guard),
     ("aoe_turn_timer", aoe_turn_timer_isolated),
+    ("clustering_filters", clustering_filters),
+    ("clustering_edge", clustering_edge_clamp),
+    ("clustering_hysteresis", clustering_hysteresis),
+    ("clustering_flow", clustering_lure_flow),
     ("safety", safety_overrides_all),
     ("event", event_overrides_combat),
     ("combat", combat_overrides_patrol),

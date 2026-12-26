@@ -32,6 +32,11 @@ from pathlib import Path
 
 from contracts import COMBAT, KeyRequest, WorldState
 from world.monster_fusion import MonsterTarget
+from world.targeting import (
+    ClusterParams,
+    find_best_cluster,
+    load_clustering_params,
+)
 from brain.skills import (
     MODE_AOE,
     AoeStand,
@@ -133,7 +138,9 @@ class Combat:
         self._p = {
             key: float(value)
             for key, value in self._params.items()
-            if key != "edge_guard_oneshot_names"
+            if key not in ("edge_guard_oneshot_names", "clustering")
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
         }
         # 出招后的动作后摇时长（秒）：期间禁止起跳/抓绳，否则起跳键会被出招动画吞掉。
         self.attack_recovery_sec = float(self._params.get("attack_recovery_sec", 0.78))
@@ -196,6 +203,16 @@ class Combat:
         # 瞬移护盾截止时刻：发键时覆盖确认窗，确认完成后额外保留短暂余震宽限，
         # 防止感知滞后把一次瞬移的大位移拆成多帧到位时误触发击退守卫。
         self._teleport_guard_until = 0.0
+        # 同平台一维聚怪定位（默认关闭）：配置可选，缺段平滑回退 disabled。
+        custom_cluster = self._params.get("clustering")
+        if isinstance(custom_cluster, dict):
+            self._cluster_params = ClusterParams.from_section(custom_cluster)
+        else:
+            self._cluster_params = load_clustering_params(profile_path)
+        self._cluster_world_x: float | None = None
+        self._cluster_until = 0.0
+        self._cluster_settle_until = 0.0
+        self._cluster_abort_until = 0.0
 
     # ---- 只读状态 -------------------------------------------------------
 
@@ -246,6 +263,36 @@ class Combat:
     def set_teleport_available(self, available: bool) -> None:
         """运行时可用开关（总开关/MP 不足时关闭；由组合根每帧注入）。"""
         self._teleport_available = bool(available) and self._teleport_enabled
+
+    @property
+    def clustering_params(self) -> ClusterParams:
+        return self._cluster_params
+
+    def set_clustering_params(self, params) -> None:
+        """注入聚怪参数（ClusterParams / 完整 profile / clustering 段）；便于热重载与单测。"""
+        if isinstance(params, ClusterParams):
+            self._cluster_params = params
+        elif isinstance(params, dict):
+            if "clustering" in params and isinstance(params.get("clustering"), dict):
+                self._cluster_params = ClusterParams.from_section(params["clustering"])
+            elif isinstance(params.get("combat"), dict) and isinstance(
+                params["combat"].get("clustering"), dict
+            ):
+                self._cluster_params = ClusterParams.from_section(
+                    params["combat"]["clustering"]
+                )
+            else:
+                self._cluster_params = ClusterParams.from_section(params)
+        else:
+            self._cluster_params = ClusterParams.disabled()
+        self._clear_cluster_transient()
+        self._cluster_abort_until = 0.0
+
+    def _clear_cluster_transient(self) -> None:
+        """清聚类走位瞬态（锁点/预算/到点等待），保留失败冷却由调用方决定。"""
+        self._cluster_world_x = None
+        self._cluster_until = 0.0
+        self._cluster_settle_until = 0.0
 
     @property
     def last_skill(self) -> str:
@@ -312,6 +359,8 @@ class Combat:
         self._clear_teleport_active()
         self._teleport_cooldown_until = 0.0
         self._teleport_guard_until = 0.0
+        self._clear_cluster_transient()
+        self._cluster_abort_until = 0.0
         self.last_reason = ""
 
     def release_control(self) -> None:
@@ -334,6 +383,8 @@ class Combat:
         self._aoe_turn_started_at = 0.0
         # 瞬移确认窗属瞬态清掉；瞬移冷却按物理冷却保留（与技能冷却一致）。
         self._clear_teleport_active()
+        # 聚怪走位瞬态清掉，但保留失败冷却 _cluster_abort_until 防抖。
+        self._clear_cluster_transient()
 
     # ---- 每帧决策 -------------------------------------------------------
 
@@ -376,6 +427,11 @@ class Combat:
         # 3) 选技（含冷却与框内目标数校验）。
         choice = self._skills.select(targets, now, self._cooldowns)
         if choice is None:
+            # 3.2) 同平台一维聚怪定位：原地无达标技能时，先走位到怪堆中心等待聚拢
+            #      （默认关闭；未启用/冷却中/无合格簇返回 None，继续原流程）。
+            cluster = self._cluster_lure(world, targets, now)
+            if cluster is not None:
+                return cluster
             # 3.5) AoE 聚怪走位：原地因目标数不足被过滤时，若挪到扫描出的最优站位
             #      能达到 aoe_min_targets，先走位再出招（不再依赖 select 原地先达标）。
             for pending in self._aoe_pending_choices(targets, now):
@@ -923,6 +979,61 @@ class Combat:
             )
             return None
         return self._decision(True, None, "combat:teleport_confirm_wait")
+
+    # ---- 同平台一维聚怪定位（Clustering / Cluster Lure） ----------------
+
+    def _cluster_lure(
+        self, world: WorldState, targets: list[MonsterTarget], now: float
+    ) -> CombatDecision | None:
+        """原地无达标技能时走位到怪堆中心等待聚拢；到点 settle，超预算进冷却。"""
+        params = self._cluster_params
+        if not params.enabled or now < self._cluster_abort_until:
+            return None
+        player_cx = _player_cx(targets)
+        if player_cx is None:
+            return None
+        plat_bounds = self._current_platform_bounds(world)
+        plan = find_best_cluster(
+            targets,
+            player_cx,
+            float(world.wx),
+            params,
+            plat_bounds=plat_bounds,
+            prev_world_x=self._cluster_world_x,
+        )
+        if plan is None:
+            self._clear_cluster_transient()
+            return None
+        delta = float(plan.stand_x) - float(player_cx)
+        arrive_tol = max(float(self._p["turn_deadband_px"]), 16.0)
+        if abs(delta) <= arrive_tol:
+            self._cluster_world_x = float(plan.world_x)
+            if self._cluster_settle_until <= 0.0:
+                self._cluster_settle_until = now + float(params.settle_hold_sec)
+            if now < self._cluster_settle_until:
+                return self._decision(
+                    True, None, "cluster_settle", aoe_stand_x=float(plan.stand_x)
+                )
+            # 到点等待到期：清锁后交回正常出招 / _reposition_for_aoe 流程。
+            self._clear_cluster_transient()
+            return None
+        self._cluster_world_x = float(plan.world_x)
+        if self._cluster_until <= 0.0:
+            self._cluster_until = now + float(params.lure_budget_sec)
+        if now > self._cluster_until:
+            # 走位预算耗尽：放弃本次聚怪并进入失败冷却，避免顶着平台边缘空走。
+            self._clear_cluster_transient()
+            self._cluster_abort_until = now + float(params.lure_cooldown_sec)
+            return None
+        if params.use_teleport:
+            tp = self._teleport_toward(world, delta, now, aoe_stand_x=float(plan.stand_x))
+            if tp is not None:
+                return tp
+        key = KEY_RIGHT if delta > 0 else KEY_LEFT
+        request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
+        return self._decision(
+            True, request, "cluster_lure", aoe_stand_x=float(plan.stand_x)
+        )
 
     # ---- 输出 -----------------------------------------------------------
 

@@ -60,6 +60,21 @@
     "turn_deadband_px": 12.0,
     "turn_max_sec": 0.8,
     "turn_block_sec": 0.6,
+    "clustering": {
+      "enabled": true,
+      "min_cluster_size": 3,
+      "window_half_width_px": 180.0,
+      "dy_min_px": -40.0,
+      "dy_max_px": 80.0,
+      "edge_margin_px": 36.0,
+      "switch_hysteresis_px": 35.0,
+      "min_gain_targets": 1,
+      "settle_hold_sec": 0.25,
+      "lure_budget_sec": 2.2,
+      "lure_cooldown_sec": 1.8,
+      "use_teleport": true,
+      "target_names": []
+    },
     "skills": [
       {
         "skill_id": 2301005,

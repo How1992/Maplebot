@@ -251,6 +251,7 @@ def load_brain(
     combat = Combat(
         skills=load_skill_book(profile_path),
         params=load_combat_params(profile_path),
+        profile_path=profile_path,
         face_lock=face_lock,
     )
     return Brain(
