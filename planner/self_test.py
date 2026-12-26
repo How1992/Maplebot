@@ -1683,17 +1683,17 @@ def teleport_edges() -> str:
     if any(e.src_plat_id == e.dst_plat_id for e in on.edges if e.action == ACTION_TELEPORT):
         raise AssertionError("不得生成同平台自环 TELEPORT 边")
 
-    # 垂直穿层：仅 vertical_enabled=true 生成，且只连相邻最近主平台（不穿两层）。
+    # 垂直瞬移：固定距离 130，落点平台垂直误差 ≤18px 才生效；层距 125 时只连相邻层。
     vertical_payload = _payload(
         [
             _fh(0, 300, 200, 300),
-            _fh(0, 200, 200, 200),
-            _fh(0, 100, 200, 100),
+            _fh(0, 175, 200, 175),
+            _fh(0, 50, 200, 50),
         ]
     )
     v_params = dict(
-        teleport_vertical_up_dist_px=250.0,
-        teleport_vertical_down_dist_px=250.0,
+        teleport_vertical_up_dist_px=130.0,
+        teleport_vertical_down_dist_px=130.0,
     )
     v_off = compile_map(
         vertical_payload, replace(enabled, teleport_vertical_enabled=False, **v_params)
@@ -1702,17 +1702,19 @@ def teleport_edges() -> str:
         vertical_payload, replace(enabled, teleport_vertical_enabled=True, **v_params)
     )
     p_bottom = _pid(v_on, 100, 300)
-    p_mid = _pid(v_on, 100, 200)
-    p_top = _pid(v_on, 100, 100)
+    p_mid = _pid(v_on, 100, 175)
+    p_top = _pid(v_on, 100, 50)
     if any(e.action == ACTION_TELEPORT for e in v_off.edges):
         raise AssertionError("vertical_enabled=false 不应生成垂直瞬移边")
     if not _edges(v_on, ACTION_TELEPORT, p_bottom, p_mid):
-        raise AssertionError("向上相邻平台应生成垂直瞬移边")
+        raise AssertionError("向上应生成垂直瞬移边")
     if not _edges(v_on, ACTION_TELEPORT, p_mid, p_bottom):
-        raise AssertionError("向下相邻平台应生成垂直瞬移边")
+        raise AssertionError("向下应生成垂直瞬移边")
+    if not _edges(v_on, ACTION_TELEPORT, p_mid, p_top):
+        raise AssertionError("相邻上层应生成向上瞬移边")
     if _edges(v_on, ACTION_TELEPORT, p_bottom, p_top):
-        raise AssertionError("垂直瞬移不得跨过中间平台连成穿两层")
-    return "开启瞬移保留原有边并生成水平/垂直 TELEPORT 边，不穿两层、无自环"
+        raise AssertionError("超过 130px 垂直瞬移距离不得生成跨两层边")
+    return "开启瞬移保留原有边并按实测固定距离生成可吸附的水平/垂直 TELEPORT 边、无自环"
 
 
 def teleport_planner_fallback() -> str:

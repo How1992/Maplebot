@@ -47,19 +47,21 @@
   "teleport": {
     "enabled": false,
     "key": "e",
-    "horizontal_dist_px": 150.0,
+    "horizontal_dist_px": 130.0,
     "vertical_enabled": false,
-    "vertical_up_dist_px": 150.0,
-    "vertical_down_dist_px": 150.0,
+    "vertical_up_dist_px": 130.0,
+    "vertical_down_dist_px": 130.0,
+    "land_snap_px": 80.0,
+    "vertical_land_snap_px": 18.0,
     "stand_max_vy_px": 40.0,
     "min_mp_pct": 30.0,
-    "cooldown_sec": 0.6,
+    "cooldown_sec": 0.55,
     "press_sec": 0.05,
     "confirm_sec": 0.25,
     "min_confirm_dist_px": 40.0,
     "edge_penalty_px": 30.0,
     "walk_accel_enabled": true,
-    "walk_min_dist_px": 260.0,
+    "walk_min_dist_px": 180.0,
     "walk_edge_margin_px": 30.0
   },
   "path_planner": {
@@ -116,7 +118,19 @@
     "plat_y_tolerance_px": 20,
     "max_consecutive_skip": 3,
     "max_route_attempts": 3,
-    "travel_grace_sec": 0.0
+    "travel_grace_sec": 0.0,
+    "hotspot": {
+      "enabled": true,
+      "cluster_radius_px": 220.0,
+      "cluster_dy_px": 70.0,
+      "center_offset_px": 30.0,
+      "min_targets": 3,
+      "count_weight": 1.0,
+      "distance_weight": 0.00035,
+      "switch_margin": 0.6,
+      "skip_cooldown_sec": 8.0,
+      "target_names": []
+    }
   },
   "vendor_internal": [
     "dt_clamp_sec",

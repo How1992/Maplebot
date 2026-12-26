@@ -18,6 +18,18 @@
     "recycle_misses": 3,
     "new_track_grace_sec": 0.1
   },
+  "phantom_filter": {
+    "enabled": true,
+    "platform_check_enabled": true,
+    "center_offset_px": 30.0,
+    "platform_y_tolerance_px": 22.0,
+    "platform_x_margin_px": 12.0,
+    "confirm_sec": 0.8,
+    "static_span_px": 6.0,
+    "move_confirm_px": 12.0,
+    "forget_sec": 2.0,
+    "max_tracks": 512
+  },
   "targeting": {
     "reach_x_px": 260.0,
     "behind_x_px": 80.0,
@@ -39,12 +51,12 @@
     "min_targets": 1,
     "hold_attack_sec": 0.1,
     "lock_hold_sec": 0.5,
-    "chase_budget_sec": 3.0,
+    "chase_budget_sec": 1.2,
     "chase_abort_cooldown_sec": 0.5,
-    "chase_range_px": 650.0,
+    "chase_range_px": 320.0,
     "chase_hold_sec": 0.35,
-    "chase_dy_min_px": 0.0,
-    "chase_dy_max_px": 60.0,
+    "chase_dy_min_px": -35.0,
+    "chase_dy_max_px": 65.0,
     "attack_recovery_sec": 0.32,
     "edge_knockback_margin_px": 0.0,
     "edge_guard_oneshot_names": [
@@ -54,12 +66,12 @@
     "key_ttl_sec": 0.15,
     "aoe_scan_step_px": 10.0,
     "aoe_scan_radius_px": 180.0,
-    "aoe_reposition_budget_sec": 1.2,
+    "aoe_reposition_budget_sec": 0.6,
     "aoe_reposition_cooldown_sec": 2.0,
     "cast_lock_poll_sec": 0.016,
     "turn_deadband_px": 12.0,
-    "turn_max_sec": 0.8,
-    "turn_block_sec": 0.6,
+    "turn_max_sec": 0.45,
+    "turn_block_sec": 0.35,
     "clustering": {
       "enabled": true,
       "min_cluster_size": 3,
@@ -69,8 +81,8 @@
       "edge_margin_px": 36.0,
       "switch_hysteresis_px": 35.0,
       "min_gain_targets": 1,
-      "settle_hold_sec": 0.25,
-      "lure_budget_sec": 2.2,
+      "settle_hold_sec": 0.1,
+      "lure_budget_sec": 1.2,
       "lure_cooldown_sec": 1.8,
       "use_teleport": true,
       "target_names": []
@@ -117,13 +129,15 @@
         "mode": "aoe_only",
         "reach_x_px": 200.0,
         "behind_x_px": 200.0,
-        "reach_y_up_px": 115.0,
-        "reach_y_down_px": 112.0,
+        "reach_y_up_px": 80.0,
+        "reach_y_down_px": 60.0,
         "cast_lock_ms": 280.0,
         "cooldown_ms": 0.0,
         "priority": 10,
-        "aoe_min_targets": 3,
-        "target_names": []
+        "aoe_min_targets": 1,
+        "target_names": [
+          "小幽灵"
+        ]
       },
       {
         "skill_id": 2001005,
@@ -141,7 +155,7 @@
         "enabled": true,
         "mode": "single_only",
         "reach_x_px": 230.0,
-        "behind_x_px": 230.0,
+        "behind_x_px": 50.0,
         "reach_y_up_px": 120.0,
         "reach_y_down_px": 40.0,
         "cast_lock_ms": 280.0,

@@ -42,6 +42,7 @@ from brain.override_guard import OverrideGuard
 from brain.patrol import DEFAULT_WAYPOINT_PATH, Patrol, Waypoint, load_waypoints
 from brain.safety import Safety
 from brain.watchdog import HeartbeatWatchdog, SafetyWatchdog, load_watchdog_params
+from world.phantom_filter import PhantomFilter
 from contracts import COMBAT, EVENT, NAV, SAFETY, KeyRequest, RoutePlan, WorldState
 from input.arbiter import CommandArbiter
 from input.hotkey import EmergencyHotkey
@@ -330,6 +331,7 @@ class BotRuntime:
             valid_keys=CANONICAL_KEYS,
         )
         self._patrol = patrol if patrol is not None else Patrol(profile_path=self._profile_path)
+        self._patrol.set_surface_lookup(self._patrol_surface_y)
         self._explicit_waypoints = patrol is not None
         # 当前地图的完整航点（多强连通地图按站立平台动态裁剪可达子集，不丢原始配置）。
         self._map_waypoints: list[Waypoint] = list(self._patrol.waypoints)
@@ -339,6 +341,14 @@ class BotRuntime:
         self._combat_profile_path = (
             Path(combat_profile_path) if combat_profile_path is not None else DEFAULT_COMBAT_PROFILE
         )
+        # 静态背景装饰假阳性过滤（纯视觉/世界模型）：缺失或关闭时优雅降级放行。
+        self.phantom_filter_error = ""
+        self._phantom_filter: PhantomFilter | None = None
+        try:
+            self._phantom_filter = PhantomFilter(profile_path=self._combat_profile_path)
+            self._phantom_filter.set_platform_lookup(self._phantom_platform_lookup)
+        except Exception as exc:
+            self.phantom_filter_error = f"{type(exc).__name__}: {exc}"
         self._safety_profile_path = (
             Path(safety_profile_path) if safety_profile_path is not None else DEFAULT_SAFETY_PROFILE
         )
@@ -999,6 +1009,64 @@ class BotRuntime:
             # 冷却同步只是防重复按键的优化，任何桩对象/异常都不得影响主循环。
             pass
 
+    def _can_preserve_route_on_handover(self, world: WorldState, decision) -> bool:
+        """Combat 轻微交还（够不到/无目标/转身失败）且角色仍在原路线平台时保留 RoutePlan。"""
+        if decision is None or decision.handover_from != "Combat":
+            return False
+        combat_decision = getattr(decision, "combat", None)
+        exit_reason = str(getattr(combat_decision, "reason", "") or "")
+        if exit_reason not in ("out_of_range", "no_target", "turn_blocked"):
+            return False
+        nav = self._navigator
+        plan = getattr(nav, "plan", None)
+        if plan is None:
+            return False
+        step_fn = getattr(nav, "current_step", None)
+        step = step_fn() if callable(step_fn) else None
+        if step is None or world.plat_id is None:
+            return False
+        src = getattr(step, "src_plat_id", None)
+        if src is not None and int(src) != int(world.plat_id):
+            return False
+        action = str(getattr(step, "action", "") or "")
+        if action not in (
+            "WALK", "JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB",
+            "CLIMB", "CLIMB_DOWN", "ROPE_CHAIN", "TELEPORT",
+        ):
+            return False
+        launch = getattr(nav, "launch_in_progress", None)
+        if callable(launch):
+            try:
+                if launch():
+                    return False
+            except Exception:
+                return False
+        return True
+
+    def _check_stand_threshold_consistency(self) -> None:
+        """检查 Combat 站稳阈值与瞬移配置稳定阈值是否一致，不一致只告警不擅自改。"""
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        combat_vy = getattr(combat, "stand_max_vy_px", None)
+        params = getattr(self, "_teleport_params", None)
+        tp_vy = params.get("stand_max_vy_px") if isinstance(params, dict) else None
+        if combat_vy is None or tp_vy is None:
+            return
+        try:
+            a, b = float(combat_vy), float(tp_vy)
+        except (TypeError, ValueError):
+            return
+        if abs(a - b) > 1e-6:
+            self._log_once(
+                "stand_vy_mismatch",
+                f"{a:.3f}:{b:.3f}",
+                WARN,
+                "config",
+                "站起来判定阈值不一致",
+                combat=f"{a:.3f}",
+                teleport=f"{b:.3f}",
+            )
+
     def _log_feature_states(
         self,
         now: float,
@@ -1602,6 +1670,7 @@ class BotRuntime:
         )
         navigator.set_teleport_available(self._teleport_available)
         patrol = Patrol(profile_path=self._profile_path)
+        patrol.set_surface_lookup(self._patrol_surface_y)
         patrol.set_waypoints(waypoints)
         patrol.reset()
         self._navigator = navigator
@@ -1878,8 +1947,11 @@ class BotRuntime:
             if self._knockback is not None:
                 self._knockback.reset()
         self._sync_map(snapshot.map_id)
+        if self._phantom_filter is not None:
+            world = self._phantom_filter.filter(world, now)
         self._update_teleport_availability(world)
         self._sync_teleport_cooldown(now)
+        self._check_stand_threshold_consistency()
 
         # T6.3 击退检测：突变且不在合法跳跃/爬绳/瞬移步骤中 → 进入恢复守卫。
         step = self._navigator.current_step()
@@ -1986,6 +2058,15 @@ class BotRuntime:
             and self._combat_may_preempt_runup(step, world)
         ):
             nav_busy = False
+        # 显式以 Combat.can_attack(world) 作为最终站姿门禁：空中/挂绳/竖直速度过大时
+        # 即使上面的助跑/宽限逻辑一时放行，也不允许 Combat 抢权把角色卡在空中停步。
+        can_attack_fn = getattr(combat, "can_attack", None)
+        if callable(can_attack_fn):
+            try:
+                if not bool(can_attack_fn(world)):
+                    nav_busy = True
+            except Exception:
+                pass
         decision = (
             self._brain.update(world, now, dt, nav_state=nav_state, nav_busy=nav_busy)
             if self._brain is not None
@@ -2015,17 +2096,39 @@ class BotRuntime:
                 now, getattr(self._brain, "combat", None), decision, nav_reason
             )
         if decision is not None and decision.handover_from and self._brain.handover_resets_nav:
-            # 任何非 Patrol 层交还控制权：清瞬态并强制重新规划，
-            # 绝不续走旧 RouteStep（放完位移技/被击退后继续走会掉台）。
-            self._navigator.reset_transient_state_on_resume(now)
+            # 任何非 Patrol 层交还控制权默认清瞬态并重新规划；
+            # 但 Combat 因够不到/无目标/转身失败轻微交还、角色仍在原路线平台时保留 RoutePlan，
+            # 只松键并放行 NAV 继续，避免整条路线被无意义重置。
+            exit_combat = getattr(decision, "combat", None)
+            exit_reason = str(getattr(exit_combat, "reason", "") or "")
+            preserve_route = self._can_preserve_route_on_handover(world, decision)
+            if preserve_route:
+                release_fn = getattr(self._navigator, "release_keys", None)
+                if callable(release_fn):
+                    try:
+                        release_fn()
+                    except Exception:
+                        pass
+                self._log_once(
+                    "handover_preserve_route",
+                    f"{exit_reason}:{self._navigator.current_step().action if self._navigator.current_step() else '-'}",
+                    INFO,
+                    "nav",
+                    "轻微交还保留当前路线继续导航",
+                    from_layer=decision.handover_from,
+                    reason=exit_reason or "-",
+                )
+            else:
+                self._navigator.reset_transient_state_on_resume(now)
             # 交还重置会清导航瞬移冷却：立刻从 Combat 回灌剩余冷却，避免马上白按一次。
             self._sync_teleport_cooldown(now)
             # 交出层的最后一帧请求还带 key_ttl 残留（COMBAT/EVENT/SAFETY 都高于 NAV），
-            # 不清掉会压住刚恢复的 NAV 最多 0.2s，表现为交还后停顿一下才动。
+            # 不清掉会压住刚恢复的 NAV 最多 0.3s，表现为交还后停顿一下才动。
             for layer in (COMBAT, EVENT, SAFETY):
                 self._arbiter.clear_priority(layer)
-            self._last_patrol_index = -1
-            self._route_failures = 0
+            if not preserve_route:
+                self._last_patrol_index = -1
+                self._route_failures = 0
         if decision is not None and decision.safety_request is not None:
             # 不掌权的安全动作（吃药）：按 SAFETY 优先级单独提交，掌权者不变。
             self._arbiter.submit(decision.safety_request)
@@ -2231,7 +2334,7 @@ class BotRuntime:
             except (TypeError, ValueError):
                 recovery = 0.0
             if recovery > 0.0:
-                self._navigator.block_jumps_until(now + recovery)
+                self._navigator.block_jumps_for(recovery)
         result = NavResult("COMBAT", tuple(request.keys), 0, 0, reason=decision.reason)
         self.last_combat_reason = decision.reason
         self._trace_combat(decision, world, now)
@@ -2441,6 +2544,8 @@ class BotRuntime:
             new_map=map_id,
         )
         self._navigator.reset()
+        if self._phantom_filter is not None:
+            self._phantom_filter.reset()
         if self._brain is not None:
             # 换图清空战斗状态（冷却 / 前摇锁 / 目标锁定），避免跨图误判。
             self._brain.reset()
@@ -2628,6 +2733,54 @@ class BotRuntime:
             perf=None if snapshot is None else snapshot.perf,
             reason=result.reason,
         )
+
+    def _phantom_platform_lookup(self, world_x: float, foot_y: float) -> bool | None:
+        """给静态背景假目标过滤查询 (world_x, foot_y) 是否落在真实平台上。"""
+        engine = self._engine
+        topology = getattr(engine, "topology", None)
+        if not callable(topology):
+            return None
+        map_id = self._engine_map_id
+        if map_id is None:
+            map_id = getattr(engine, "map_id", None)
+        platform_map = topology(map_id) if map_id is not None else None
+        if platform_map is None:
+            return None
+        flt = self._phantom_filter
+        if flt is None:
+            return None
+        margin = flt.platform_x_margin_px
+        tol = flt.platform_y_tolerance_px
+        for platform in getattr(platform_map, "platforms", ()):
+            if world_x < platform.x_min - margin or world_x > platform.x_max + margin:
+                continue
+            try:
+                surface = float(platform.surface_y_at(world_x))
+            except (TypeError, ValueError):
+                continue
+            if abs(surface - foot_y) <= tol:
+                return True
+        return False
+
+    def _patrol_surface_y(self, plat_id: int, x: float) -> float | None:
+        """给 Patrol 动态聚怪定位查询候选航点平台表面 Y（只读拓扑，不触发感知）。"""
+        engine = self._engine
+        topology = getattr(engine, "topology", None)
+        if not callable(topology):
+            return None
+        map_id = self._engine_map_id
+        if map_id is None:
+            map_id = getattr(engine, "map_id", None)
+        platform_map = topology(map_id) if map_id is not None else None
+        if platform_map is None:
+            return None
+        platform = platform_map.platform(int(plat_id))
+        if platform is None:
+            return None
+        try:
+            return float(platform.surface_y_at(float(x)))
+        except (TypeError, ValueError):
+            return None
 
     def _install_combat_bounds(self) -> None:
         """把当前平台横向边界查询注入 Combat 与 Navigator（过滤越界怪/瞬移落点检查）。"""

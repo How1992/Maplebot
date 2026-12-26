@@ -380,6 +380,10 @@ class Navigator:
         """瞬移冷却剩余秒数（按 Navigator 内部时间基准）。"""
         return max(0.0, self._teleport_cooldown_until - self._now)
 
+    def release_keys(self) -> None:
+        """仅提交松键请求，不清路线；供 Combat 轻微交还时保留 RoutePlan 继续导航。"""
+        self._submit_request(self._actions.release())
+
     def set_teleport_cooldown_remaining(self, seconds: float) -> None:
         """同步外部（Combat）瞬移剩余冷却，只延长不缩短。"""
         remaining = max(0.0, float(seconds))
@@ -437,6 +441,16 @@ class Navigator:
     def block_jumps_until(self, deadline: float) -> None:
         """Combat 出招后调用：deadline 之前禁止起跳/抓绳（攻击后摇会吞掉起跳键）。"""
         self._jump_block_until = max(self._jump_block_until, float(deadline))
+
+    def block_jumps_for(self, seconds: float) -> None:
+        """按 Navigator 自身时钟禁止起跳/抓绳/瞬移 ``seconds`` 秒。
+
+        Runtime 的 ``clock()``（如 ``perf_counter``）与 Navigator 内部的累计 ``_now``
+        不是同一时间基准，直接用外部绝对时间会永久阻塞跳跃/瞬移步骤；统一由本方法换算。
+        """
+        duration = max(0.0, float(seconds))
+        if duration > 0.0:
+            self._jump_block_until = max(self._jump_block_until, self._now + duration)
 
     def reset_transient_state_on_resume(self, now: float) -> None:
         """控制权交还后的恢复钩子（蓝图 T4.5 强制要求）。
@@ -997,6 +1011,21 @@ class Navigator:
 
         if action == "WALK":
             if abs(world.wx - step.dst_x) <= arrive:
+                # 跨平台 WALK（如 P15→P16 贴右缘）即使 x 已在容差内，也必须确认平台
+                # 归属已切到 dst；否则平台粘滞会把角色留在源台，下一步 off_src_platform
+                # 无限重规划。继续沿边方向往目标台内部走，待归属切换后再 SETTLE。
+                cross_plat = (
+                    step.src_plat_id is not None
+                    and step.dst_plat_id is not None
+                    and int(step.src_plat_id) != int(step.dst_plat_id)
+                )
+                if (
+                    cross_plat
+                    and world.plat_id is not None
+                    and int(world.plat_id) == int(step.src_plat_id)
+                ):
+                    cross_dir = _sign(float(step.dst_x) - float(step.src_x)) or direction
+                    return self._emit(ctx, EXEC, self._actions.walk(cross_dir), "walk_cross_plat")
                 self._clear_walk_teleport(ctx)
                 self._enter(ctx, SETTLE)
                 return self._tick_settle(world, ctx)

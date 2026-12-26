@@ -63,7 +63,7 @@ DEFAULT_COMPILED_ROOT = _PROJECT_ROOT / "data" / "compiled"
 SCHEMA_VERSION = 3
 # 编译算法版本：改动 build_platforms / classify_platforms / generate_edges 的任何语义都要 +1，
 # 让旧产物在签名校验时自动失效重建（T3.2）。
-COMPILER_VERSION = 17
+COMPILER_VERSION = 18
 
 # contracts.RouteStep.action 允许的取值。
 ACTION_WALK = "WALK"
@@ -130,6 +130,8 @@ _TELEPORT_COMPILER_KEYS = (
     "vertical_enabled",
     "vertical_up_dist_px",
     "vertical_down_dist_px",
+    "land_snap_px",
+    "vertical_land_snap_px",
     "edge_penalty_px",
 )
 
@@ -191,6 +193,8 @@ class CompilerParams:
     teleport_vertical_enabled: bool
     teleport_vertical_up_dist_px: float
     teleport_vertical_down_dist_px: float
+    teleport_land_snap_px: float
+    teleport_vertical_land_snap_px: float
     teleport_edge_penalty_px: float
 
     @property
@@ -256,6 +260,8 @@ def load_compiler_params(
     values["teleport_vertical_enabled"] = bool(teleport.get("vertical_enabled", False))
     values["teleport_vertical_up_dist_px"] = float(teleport.get("vertical_up_dist_px", 0.0))
     values["teleport_vertical_down_dist_px"] = float(teleport.get("vertical_down_dist_px", 0.0))
+    values["teleport_land_snap_px"] = float(teleport.get("land_snap_px", 0.0))
+    values["teleport_vertical_land_snap_px"] = float(teleport.get("vertical_land_snap_px", 0.0))
     values["teleport_edge_penalty_px"] = float(teleport.get("edge_penalty_px", 0.0))
     params = CompilerParams(**values)
     if params.gravity <= 0 or params.vx_max <= 0 or params.push_accel <= 0 or params.max_fall_speed <= 0:
@@ -276,6 +282,8 @@ def load_compiler_params(
         raise ValueError("teleport 水平/向上距离不得为负")
     if params.teleport_vertical_down_dist_px < 0 or params.teleport_edge_penalty_px < 0:
         raise ValueError("teleport 向下距离/边惩罚不得为负")
+    if params.teleport_land_snap_px < 0 or params.teleport_vertical_land_snap_px < 0:
+        raise ValueError("teleport 吸附容差不得为负")
     if params.teleport_enabled and params.teleport_horizontal_dist_px <= 0:
         raise ValueError("teleport 开启时 horizontal_dist_px 必须为正")
     if params.teleport_enabled and params.teleport_vertical_enabled and (
@@ -2194,21 +2202,17 @@ def _teleport_horizontal_edge(
     mains: Sequence[CompiledPlatform],
     params: CompilerParams,
 ) -> CompiledEdge | None:
-    """水平瞬移：落到 dst（同高）或瞬移终点自由落体安全落到下方最近主平台 dst。"""
-    if params.teleport_horizontal_dist_px <= 0:
+    """水平瞬移（固定距离）：按实测机制，角色水平移动 ``horizontal_dist_px`` 后，
+    落在目标 x 处垂直距离最近的真实主平台上（可小幅上/下吸附，由
+    ``land_snap_px`` 限制）；不生成远距离自由落体边。"""
+    dist = float(params.teleport_horizontal_dist_px)
+    if dist <= 0:
         return None
+    snap = float(params.teleport_land_snap_px)
     src_band = _safe_band(src, params)
     dst_band = _safe_band(dst, params)
     if src_band is None or dst_band is None:
         return None
-    dist = float(params.teleport_horizontal_dist_px)
-    # 快速剪枝：目标平台必须与平移后的起跳区间有交集。
-    if direction > 0:
-        if dst_band[1] < src_band[0] + dist - _EPS or dst_band[0] > src_band[1] + dist + _EPS:
-            return None
-    else:
-        if dst_band[0] > src_band[1] - dist + _EPS or dst_band[1] < src_band[0] - dist - _EPS:
-            return None
     samples = _sample_points(src_band[0], src_band[1], params.jump_scan_step_px)
     runs: list[list[tuple[float, float]]] = []
     current: list[tuple[float, float]] = []
@@ -2216,23 +2220,20 @@ def _teleport_horizontal_edge(
         y0 = src.surface_y_at(x)
         x_land = x + direction * dist
         ok = False
-        if dst_band[0] - _EPS <= x_land <= dst_band[1] + _EPS:
-            src_surface_land = src.surface_y_at(x_land)
-            over_src = (
-                src.x_min - _EPS <= x_land <= src.x_max + _EPS
-                and y0 - params.foothold_merge_dy_px <= src_surface_land
-                <= y0 + params.drop_dy_max_px
-            )
-            if not over_src:
-                dst_y = dst.surface_y_at(x_land)
-                if abs(dst_y - y0) <= params.foothold_merge_dy_px:
+        # 落点横坐标仍在源平台范围内：这是同平台移动，不生成跨平台 TELEPORT 边。
+        if not (src.x_min - _EPS <= x_land <= src.x_max + _EPS):
+            if dst_band[0] - _EPS <= x_land <= dst_band[1] + _EPS:
+                nearest_id: int | None = None
+                nearest_dy = float("inf")
+                for platform in mains:
+                    band = _safe_band(platform, params)
+                    if band is None or not (band[0] - _EPS <= x_land <= band[1] + _EPS):
+                        continue
+                    dy = abs(platform.surface_y_at(x_land) - y0)
+                    if dy <= snap + _EPS and dy < nearest_dy - _EPS:
+                        nearest_id, nearest_dy = platform.plat_id, dy
+                if nearest_id == dst.plat_id:
                     ok = True
-                elif dst_y > y0 + params.foothold_merge_dy_px:
-                    drop = dst_y - y0
-                    if drop <= params.drop_dy_max_px:
-                        below = _platform_below(x_land, y0, mains, params)
-                        if below is not None and below.plat_id == dst.plat_id:
-                            ok = True
         if ok:
             current.append((x, x_land))
         elif current:
@@ -2250,7 +2251,8 @@ def _teleport_vertical_edge(
     mains: Sequence[CompiledPlatform],
     params: CompilerParams,
 ) -> CompiledEdge | None:
-    """垂直穿层瞬移：``direction=-1`` 向上、``+1`` 向下，只连相邻最近主平台。"""
+    """垂直瞬移（固定距离、可穿过平台）：向上/下移动 ``reach`` 后，落到落点一侧
+    最近的真实主平台。``direction=-1`` 向上、``+1`` 向下。"""
     reach = (
         float(params.teleport_vertical_up_dist_px)
         if direction < 0
@@ -2271,22 +2273,29 @@ def _teleport_vertical_edge(
     if low > high + _EPS:
         return None
     samples = _sample_points(low, high, params.jump_scan_step_px)
+    snap = float(params.teleport_vertical_land_snap_px)
     runs: list[list[tuple[float, float]]] = []
     current: list[tuple[float, float]] = []
     for x in samples:
         y0 = src.surface_y_at(x)
-        target = (
-            _platform_above(x, y0, mains, params)
-            if direction < 0
-            else _platform_below(x, y0, mains, params)
-        )
-        ok = False
-        if target is not None and target.plat_id == dst.plat_id:
-            dst_y = dst.surface_y_at(x)
-            dy = (y0 - dst_y) if direction < 0 else (dst_y - y0)
-            if 0.0 < dy <= reach + _EPS:
-                ok = True
-        if ok:
+        target_y = y0 - reach if direction < 0 else y0 + reach
+        best_id: int | None = None
+        best_gap = float("inf")
+        for platform in mains:
+            band = _safe_band(platform, params)
+            if band is None or not (band[0] - _EPS <= x <= band[1] + _EPS):
+                continue
+            sy = platform.surface_y_at(x)
+            if direction < 0:
+                if not (sy < y0 - _EPS):
+                    continue
+            else:
+                if not (sy > y0 + _EPS):
+                    continue
+            gap = abs(sy - target_y)
+            if gap <= snap + _EPS and gap < best_gap - _EPS:
+                best_id, best_gap = platform.plat_id, gap
+        if best_id == dst.plat_id:
             current.append((x, x))
         elif current:
             runs.append(current)

@@ -2,19 +2,21 @@
   "teleport": {
     "enabled": true,
     "key": "m",
-    "horizontal_dist_px": 150.0,
+    "horizontal_dist_px": 130.0,
     "vertical_enabled": true,
-    "vertical_up_dist_px": 150.0,
-    "vertical_down_dist_px": 150.0,
+    "vertical_up_dist_px": 130.0,
+    "vertical_down_dist_px": 130.0,
+    "land_snap_px": 80.0,
+    "vertical_land_snap_px": 18.0,
     "stand_max_vy_px": 40.0,
     "min_mp_pct": 12.0,
-    "cooldown_sec": 0.6,
+    "cooldown_sec": 0.55,
     "press_sec": 0.05,
     "confirm_sec": 0.25,
     "min_confirm_dist_px": 40.0,
     "edge_penalty_px": 30.0,
     "walk_accel_enabled": true,
-    "walk_min_dist_px": 260.0,
+    "walk_min_dist_px": 180.0,
     "walk_edge_margin_px": 30.0
   }
 }

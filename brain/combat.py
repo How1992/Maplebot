@@ -160,10 +160,10 @@ class Combat:
         )
         # 转身参数：技能只打前方，怪在身后必须先转身再出招（老配置不写也能跑）。
         self._p["turn_deadband_px"] = float(self._params.get("turn_deadband_px", 12.0))
-        # 0.8s 覆盖常见攻击后摇：后摇里方向键无效，给太短会在「转不动」和「再挥一刀」
-        # 之间死循环，表现就是一直朝一个方向空打。
-        self._p["turn_max_sec"] = float(self._params.get("turn_max_sec", 0.8))
-        self._p["turn_block_sec"] = float(self._params.get("turn_block_sec", 0.6))
+        # 0.45s 覆盖常见攻击后摇，同时避免 0.8s 才放弃转身造成明显发呆；
+        # 超时后短封禁 0.35s 并交还 Patrol，由走位自然转向。
+        self._p["turn_max_sec"] = float(self._params.get("turn_max_sec", 0.45))
+        self._p["turn_block_sec"] = float(self._params.get("turn_block_sec", 0.35))
         # 追怪方向粘滞：避免左右两边各有一只怪时每帧翻方向（左右抽）。
         self._p["chase_hold_sec"] = float(self._params.get("chase_hold_sec", 0.35))
         # AoE 走位预算/冷却：老配置或测试夹具未写时复用追怪参数（全部来自配置，无硬编码）。
@@ -224,6 +224,10 @@ class Combat:
     def stand_max_vy_px(self) -> float:
         """站稳判定阈值（与 runtime 放行 Combat 抢权共用同一配置来源）。"""
         return float(self._p["stand_max_vy_px"])
+
+    def can_attack(self, world: WorldState) -> bool:
+        """只读站姿门禁：与 Combat 内部出招判定同源，供 runtime 判断是否允许抢权。"""
+        return self._grounded(world)
 
     def set_platform_bounds(self, provider) -> None:
         """注入当前平台边界查询；None 表示关闭同平台过滤（兼容单测）。"""
@@ -505,13 +509,22 @@ class Combat:
             cluster = self._cluster_lure(world, targets, now)
             if cluster is not None:
                 return cluster
-            # 3.5) AoE 聚怪走位：原地因目标数不足被过滤时，若挪到扫描出的最优站位
-            #      能达到 aoe_min_targets，先走位再出招（不再依赖 select 原地先达标）。
-            for pending in self._aoe_pending_choices(targets, now):
-                reposition, _ = self._reposition_for_aoe(world, targets, pending, now)
-                if reposition is not None:
-                    return reposition
-            self._aoe_until = 0.0
+            # 3.2b) 聚怪刚进入冷却（settle 到期/预算耗尽/放弃）时，同一波未出手期间
+            #       不再立刻接力 AoE 走位，避免「聚怪 1.2s + AoE 走位 0.6s」串行空走；
+            #       直接回退追怪或交还 Patrol 正常推进。
+            cluster_abort_locking = (
+                self._cluster_params.enabled and now < self._cluster_abort_until
+            )
+            if cluster_abort_locking:
+                self._aoe_until = 0.0
+            else:
+                # 3.5) AoE 聚怪走位：原地因目标数不足被过滤时，若挪到扫描出的最优站位
+                #      能达到 aoe_min_targets，先走位再出招（不再依赖 select 原地先达标）。
+                for pending in self._aoe_pending_choices(targets, now):
+                    reposition, _ = self._reposition_for_aoe(world, targets, pending, now)
+                    if reposition is not None:
+                        return reposition
+                self._aoe_until = 0.0
             # 4) 框内无目标：先尝试追怪（带预算与冷却），否则 hold-attack 宽限。
             chase = self._chase(world, targets, now)
             if chase is not None:
@@ -932,6 +945,12 @@ class Combat:
             # 预算耗尽：放弃本次 AoE 走位并进入冷却，本帧回退为原地正常出手/决策。
             self._aoe_until = 0.0
             self._aoe_abort_until = now + self._p["aoe_reposition_cooldown_sec"]
+            # 与聚怪共享互斥节流：AoE 走位刚放弃时不要下一帧立刻接力聚怪再空走一轮。
+            if self._cluster_params.enabled:
+                self._cluster_abort_until = max(
+                    self._cluster_abort_until,
+                    now + float(self._cluster_params.lure_cooldown_sec),
+                )
             return None, stand
         tp = self._teleport_toward(
             world,
@@ -1065,12 +1084,27 @@ class Combat:
 
     # ---- 同平台一维聚怪定位（Clustering / Cluster Lure） ----------------
 
+    def _has_ready_aoe(self, now: float) -> bool:
+        """当前是否至少有一个冷却就绪的 AoE 技能（聚怪的前置条件）。"""
+        for skill in self._skills.skills:
+            if skill.mode != MODE_AOE:
+                continue
+            if now >= self._cooldowns.get(skill.name, 0.0):
+                return True
+        return False
+
     def _cluster_lure(
         self, world: WorldState, targets: list[MonsterTarget], now: float
     ) -> CombatDecision | None:
-        """原地无达标技能时走位到怪堆中心等待聚拢；到点 settle，超预算进冷却。"""
+        """原地无达标技能时走位到怪堆中心等待聚拢；到点 settle，超预算进冷却。
+
+        前置要求：至少一个 AoE 技能的冷却已就绪。只有单体技能或 AoE 全在冷却时，
+        聚拢后也打不出 AoE，直接跳过避免白白走位/原地空等。
+        """
         params = self._cluster_params
         if not params.enabled or now < self._cluster_abort_until:
+            return None
+        if not self._has_ready_aoe(now):
             return None
         player_cx = _player_cx(targets)
         if player_cx is None:

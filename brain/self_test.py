@@ -17,6 +17,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from brain.brain import BrainDecision
+from brain.combat import CombatDecision
 from brain.patrol import Patrol, Waypoint, load_patrol_params
 from contracts import COMBAT, NAV, OVERRIDE, KeyRequest, ObservationPacket, RoutePlan, RouteStep, UIStateSnapshot, WorldState
 from input.arbiter import CommandArbiter
@@ -39,6 +40,8 @@ def _world(x: float, y: float = 300.0, plat_id: int | None = 0, vx: float = 0.0)
 
 def _params(**overrides) -> dict:
     base = load_patrol_params()
+    # 既有顺序巡逻用例显式关闭动态热点；动态用例在各自用例里传 hotspot 配置启用。
+    base["hotspot"] = {"enabled": False}
     base.update(overrides)
     return base
 
@@ -233,6 +236,69 @@ def patrol_skip_unreachable() -> str:
     return "跳过 1 次返回新航点、达上限标记 exhausted"
 
 
+def patrol_hotspot_dynamic() -> str:
+    """动态聚怪定位：按当前可见怪物簇密度切换航点，平台高度不匹配不计分。"""
+    hotspot = dict(load_patrol_params()["hotspot"])
+    hotspot.update(
+        {
+            "enabled": True,
+            "cluster_radius_px": 150.0,
+            "cluster_dy_px": 50.0,
+            "min_targets": 1,
+            "count_weight": 1.0,
+            "distance_weight": 0.00035,
+            "switch_margin": 0.5,
+            "skip_cooldown_sec": 5.0,
+            "target_names": [],
+        }
+    )
+    params = _params(hotspot=hotspot)
+    patrol = Patrol(
+        [
+            Waypoint(x=100.0, plat_id=0, radius=10.0),
+            Waypoint(x=500.0, plat_id=0, radius=10.0),
+            Waypoint(x=300.0, plat_id=1, radius=10.0),
+        ],
+        params=params,
+    )
+    patrol.set_surface_lookup(lambda pid, x: 100.0 if int(pid) == 0 else 200.0)
+
+    def target(dx: float, dy: float = 0.0) -> dict:
+        return {"attackable": True, "name": "小幽灵", "dx": dx, "dy": dy}
+
+    # 世界原点 (0,100)：x500 平台0簇4只；x340 的3只若误按同高度计分会压过 x500，
+    # 但它们应归属 P1(y=200) 的候选，不应被 P0 候选命中；x100 附近1只。
+    monsters = [target(490), target(500), target(510), target(520)]
+    monsters += [target(335), target(340), target(345)]
+    monsters.append(target(95))
+    world = _world(0.0, y=100.0, plat_id=0)
+    world.monsters = monsters
+    decision = patrol.update(world, now=0.0)
+    if decision.reason != "hotspot_switch" or decision.index != 1:
+        raise AssertionError(f"应按可见簇密度切到 x=500，实际 {decision}")
+
+    # 到达 x=500 并完成防抖后，排除当前点，应改去剩余有怪的 x=100。
+    # 怪物 dx/dy 是相对当前角色的像素偏移，角色移动后需按新世界坐标重算。
+    arrived_world = _world(500.0, y=100.0, plat_id=0)
+    arrived_world.monsters = [
+        target(-10), target(-5), target(0), target(5),
+        target(-165), target(-160), target(-155),
+        target(-400),
+    ]
+    patrol.update(arrived_world, now=1.0)
+    decision = patrol.update(arrived_world, now=1.0 + params["arrive_hold_sec"] + 0.01)
+    if not decision.arrived or decision.waypoint is None or decision.waypoint.x != 100.0:
+        raise AssertionError(f"到点后应选剩余可见簇 x=100，实际 {decision}")
+
+    # 不可达跳过：当前候选进入冷却，下一帧应选非冷却的可见簇候选。
+    decision = patrol.skip_unreachable("unreachable")
+    if not decision.skipped or decision.exhausted or decision.waypoint is None:
+        raise AssertionError(f"热点模式跳过应立刻选下一候选，实际 {decision}")
+    if decision.waypoint.x != 500.0:
+        raise AssertionError(f"不可达的 x=100 已进冷却，应改选仍有可见簇的 x=500，实际 {decision}")
+    return "可见簇密度选点、平台高度过滤、到点后再选、不可达冷却均正确"
+
+
 # ---------------------------------------------------------------------------
 # 运行时主循环
 # ---------------------------------------------------------------------------
@@ -298,6 +364,79 @@ class _HandoverBrain:
             reason="patrol",
             handover_from="Combat" if self.calls == 2 else None,
         )
+
+
+class _LightHandoverBrain:
+    """Patrol 走路 → Combat 短暂掌权 → 因够不到怪轻微交还 Patrol。"""
+
+    handover_resets_nav = True
+    buff = None
+
+    def __init__(self) -> None:
+        self.owner = "Patrol"
+        self.calls = 0
+
+    def reset(self) -> None:
+        pass
+
+    def update(self, world, now, dt=0.0, *, nav_state="", nav_busy=False):
+        self.calls += 1
+        if self.calls == 1:
+            self.owner = "Patrol"
+            return BrainDecision(owner="Patrol", request=None, reason="patrol")
+        if self.calls == 2:
+            self.owner = "Combat"
+            combat = CombatDecision(
+                True, KeyRequest((), COMBAT, 0.2), "cast_lock"
+            )
+            return BrainDecision(
+                owner="Combat",
+                request=combat.request,
+                reason="combat:cast_lock",
+                combat=combat,
+            )
+        self.owner = "Patrol"
+        combat = CombatDecision(False, None, "out_of_range")
+        return BrainDecision(
+            owner="Patrol",
+            request=None,
+            reason="patrol:out_of_range",
+            handover_from="Combat",
+            combat=combat,
+        )
+
+
+def runtime_light_handover_preserves_route() -> str:
+    """Combat 因够不到怪轻微交还且角色仍在原平台时，保留 RoutePlan 不整条重置。"""
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+    brain = _LightHandoverBrain()
+    runtime = BotRuntime(
+        engine, service, patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        brain=brain,
+        enable_hotkey=False, enable_safety=False, enable_event=False,
+        enable_buff=False, enable_watchdog=False,
+        clock=lambda: 100.0,
+    )
+    runtime._combat_trace_reason = "combat:cast_lock"  # noqa: SLF001
+    runtime._combat_trace_at = 100.0  # noqa: SLF001
+    runtime.start()
+    engine.snapshot = _snapshot(_world(100.0))
+    engine.pulse()
+    if runtime.navigator.plan is None:
+        raise AssertionError("第 1 帧 Patrol 应已规划路线")
+    plan_before = runtime.navigator.plan
+    engine.pulse()  # Combat 短暂掌权
+    engine.pulse()  # 轻微交还 Patrol
+    if runtime.navigator.plan is not plan_before:
+        raise AssertionError("轻微交还（out_of_range）不应清空原 RoutePlan")
+    if "right" not in transport.pressed:
+        raise AssertionError(f"保留路线后 NAV 应立即继续下发: {transport.pressed}")
+    runtime.stop()
+    return "Combat out_of_range 轻微交还：保留原 RoutePlan 并继续 NAV，不整条重规划"
 
 
 def runtime_handover_clears_stale_layer() -> str:
@@ -1280,9 +1419,11 @@ _TESTS = (
     ("patrol_debounce", patrol_arrive_debounce),
     ("patrol_sticky", patrol_platform_sticky),
     ("patrol_skip", patrol_skip_unreachable),
+    ("patrol_hotspot", patrol_hotspot_dynamic),
     ("runtime_unreachable", runtime_unreachable_does_not_override),
     ("runtime_multi_scc", runtime_multi_scc_scopes_to_reachable),
     ("runtime_handover", runtime_handover_clears_stale_layer),
+    ("runtime_light_handover", runtime_light_handover_preserves_route),
     ("runtime_midair", runtime_midair_no_start_waits),
     ("runtime_drop_combat", runtime_drop_walk_keeps_combat),
     ("runtime_airborne_guard", runtime_airborne_reasons_and_launch_guard),

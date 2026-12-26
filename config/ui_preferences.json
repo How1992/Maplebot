@@ -10,7 +10,7 @@
       "CLIMB_DOWN": true,
       "ROPE_GRAB": true,
       "ROPE_CHAIN": true,
-      "TELEPORT": true
+      "TELEPORT": false
     }
   },
   "vision": {
@@ -18,9 +18,9 @@
     "layers": {
       "attack_range": true,
       "monsters": true,
-      "yolo": false,
-      "cv": false,
-      "minimap": false,
+      "yolo": true,
+      "cv": true,
+      "minimap": true,
       "status": true
     }
   }

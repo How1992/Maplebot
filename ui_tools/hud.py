@@ -920,6 +920,7 @@ class TopologyCanvas(QtWidgets.QWidget):
             elif hover is not None or (has_route and self.view_mode != "all"):
                 color.setAlpha(76)
             chain = getattr(edge, "chain", ()) or ()
+            arrow_x, arrow_y = x1, y1
             if edge.action == "ROPE_CHAIN" and chain:
                 # 绳链侧跳按真实执行路径画在绳子上：沿绳段实线，空中段虚线。
                 segments: list[tuple[tuple[float, float], tuple[float, float], bool]] = []
@@ -951,9 +952,25 @@ class TopologyCanvas(QtWidgets.QWidget):
             else:
                 pen = QtGui.QPen(color, width, style)
                 painter.setPen(pen)
-                painter.drawLine(QtCore.QPointF(x1, y1), QtCore.QPointF(x2, y2))
-            if math.hypot(x2 - x1, y2 - y1) >= 6.0:
-                angle = math.atan2(y2 - y1, x2 - x1)
+                horizontal_teleport = (
+                    edge.action == "TELEPORT"
+                    and abs(float(edge.dst_x) - float(edge.src_x)) > 1e-6
+                    and abs(float(edge.dst_y) - float(edge.src_y)) > 1e-6
+                )
+                if horizontal_teleport:
+                    # 水平瞬移先水平位移 130px，再吸附/落到目标平台：拐角折线更贴近真实轨迹。
+                    corner = QtCore.QPointF(x2, y1)
+                    painter.drawLine(QtCore.QPointF(x1, y1), corner)
+                    painter.drawLine(corner, QtCore.QPointF(x2, y2))
+                    painter.setBrush(color)
+                    painter.drawEllipse(corner, 2.0, 2.0)
+                    painter.setBrush(QtCore.Qt.NoBrush)
+                    arrow_x, arrow_y = x2, y1
+                else:
+                    painter.drawLine(QtCore.QPointF(x1, y1), QtCore.QPointF(x2, y2))
+                    arrow_x, arrow_y = x1, y1
+            if math.hypot(x2 - arrow_x, y2 - arrow_y) >= 6.0:
+                angle = math.atan2(y2 - arrow_y, x2 - arrow_x)
                 for delta in (math.radians(155), math.radians(-155)):
                     painter.drawLine(
                         QtCore.QPointF(x2, y2),

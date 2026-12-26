@@ -1363,6 +1363,73 @@ def clustering_lure_flow() -> str:
     return "cluster_lure→cluster_settle→超时冷却；release 保留冷却 reset 全清；聚类走位复用瞬移且不越过簇中心"
 
 
+def clustering_aoe_gate_and_mutex() -> str:
+    """聚怪前置：必须有冷却就绪的 AoE；聚怪刚进冷却时不得同波接力 AoE 走位。"""
+    import copy
+
+    profile = _profile()
+    for skill in profile["combat"]["skills"]:
+        skill["target_names"] = ["boss"]  # 原地 select 永远为空，专测聚怪与走位互斥
+    section = {
+        "enabled": True,
+        "min_cluster_size": 3,
+        "window_half_width_px": 100.0,
+        "dy_min_px": -40.0,
+        "dy_max_px": 80.0,
+        "edge_margin_px": 36.0,
+        "switch_hysteresis_px": 35.0,
+        "min_gain_targets": 1,
+        "settle_hold_sec": 0.1,
+        "lure_budget_sec": 1.2,
+        "lure_cooldown_sec": 1.5,
+        "use_teleport": False,
+        "target_names": [],
+    }
+    far = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    # 1) 仅单体技能（无可用 AoE）：不得进入聚怪走位。
+    single_profile = copy.deepcopy(profile)
+    for skill in single_profile["combat"]["skills"]:
+        skill["enabled"] = skill["name"] == "normal"
+    single = _combat(profile=single_profile)
+    single.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    single.set_clustering_params(section)
+    single_res = single.update(_world(far), 1.0)
+    if single_res.reason in ("cluster_lure", "cluster_settle"):
+        raise AssertionError(f"无 AoE 技能时不应聚怪走位: {single_res}")
+    # 2) AoE 在冷却：不聚怪；冷却结束恢复聚怪。
+    combat = _combat(profile=profile)
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(section)
+    combat._cooldowns["aoe"] = 50.0  # noqa: SLF001
+    cooling = combat.update(_world(far), 1.0)
+    if cooling.reason in ("cluster_lure", "cluster_settle"):
+        raise AssertionError(f"AoE 冷却中不应聚怪: {cooling}")
+    combat._cooldowns.clear()  # noqa: SLF001
+    ready = combat.update(_world(far), 51.0)
+    if ready.reason != "cluster_lure":
+        raise AssertionError(f"AoE 冷却结束后应恢复聚怪: {ready}")
+    # 3) 聚怪刚进入冷却时，同波目标不得接力 aoe_reposition 串行空走。
+    mutex = _combat()
+    mutex.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    mutex.set_clustering_params(section)
+    mutex._cluster_abort_until = 10.5  # noqa: SLF001 - 模拟 settle 到期/放弃后的冷却
+    pending_targets = [
+        _monster(-250.0, track_id=1),
+        _monster(-300.0, track_id=2),
+        _monster(-350.0, track_id=3),
+    ]
+    blocked = mutex.update(_world(pending_targets), 1.0)
+    if blocked.reason == "aoe_reposition":
+        raise AssertionError(f"聚怪冷却期间不应立刻接力 AoE 走位: {blocked}")
+    if mutex._aoe_until != 0.0:  # noqa: SLF001
+        raise AssertionError("跳过 AoE 走位时应清空其预算计时")
+    return "无就绪 AoE 不聚怪；AoE 冷却中不聚怪；聚怪冷却期间不接力 AoE 走位"
+
+
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
     ("combat_teleport_guard", combat_teleport_guard),
@@ -1371,6 +1438,7 @@ _OFFLINE_TESTS = (
     ("clustering_edge", clustering_edge_clamp),
     ("clustering_hysteresis", clustering_hysteresis),
     ("clustering_flow", clustering_lure_flow),
+    ("clustering_aoe_gate", clustering_aoe_gate_and_mutex),
     ("safety", safety_overrides_all),
     ("event", event_overrides_combat),
     ("combat", combat_overrides_patrol),
