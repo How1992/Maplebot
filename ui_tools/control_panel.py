@@ -925,6 +925,112 @@ class ControlPanel(QtWidgets.QWidget):
             form.addRow(labels.get(key, key), widget)
         param_body.addLayout(form)
 
+        cluster_card, cluster_body = self._card(
+            "聚怪定位",
+            "同平台内按滑窗寻找怪堆并走位到簇中心等待聚拢；保存后立即热重载。"
+            "目标名称留空表示适配所有怪物。",
+            effect="instant",
+            collapsible=True,
+            expanded=False,
+        )
+        self._cluster_fields = {
+            "enabled": self._check("启用聚怪定位（Clustering）", True),
+            "min_cluster_size": self._int_spin(3, 1, 20),
+            "min_gain_targets": self._int_spin(1, 0, 20),
+            "window_half_width_px": self._spin(180.0, 20.0, 800.0, 5.0, 1),
+            "edge_margin_px": self._spin(36.0, 0.0, 500.0, 2.0, 1),
+            "switch_hysteresis_px": self._spin(35.0, 0.0, 500.0, 5.0, 1),
+            "dy_min_px": self._spin(-40.0, -500.0, 500.0, 5.0, 1),
+            "dy_max_px": self._spin(80.0, -500.0, 500.0, 5.0, 1),
+            "settle_hold_sec": self._spin(0.25, 0.0, 5.0, 0.05, 2),
+            "lure_budget_sec": self._spin(2.2, 0.0, 15.0, 0.1, 2),
+            "lure_cooldown_sec": self._spin(1.8, 0.0, 30.0, 0.1, 2),
+            "use_teleport": self._check("走位聚怪时允许使用瞬移", True),
+            "target_names": self._line(),
+        }
+        cluster_labels = {
+            "min_cluster_size": "触发聚怪的最少目标数",
+            "min_gain_targets": "换簇最少增益目标数",
+            "window_half_width_px": "聚怪窗口半宽",
+            "edge_margin_px": "平台边缘安全边距",
+            "switch_hysteresis_px": "换簇滞后距离",
+            "dy_min_px": "候选垂直下界",
+            "dy_max_px": "候选垂直上界",
+            "settle_hold_sec": "到点等待时长",
+            "lure_budget_sec": "走位聚怪预算",
+            "lure_cooldown_sec": "放弃后冷却时长",
+            "target_names": "适配怪物名称（逗号分隔）",
+        }
+        cluster_suffix = {
+            "min_cluster_size": " 只",
+            "min_gain_targets": " 只",
+            "window_half_width_px": " px",
+            "edge_margin_px": " px",
+            "switch_hysteresis_px": " px",
+            "dy_min_px": " px",
+            "dy_max_px": " px",
+            "settle_hold_sec": " 秒",
+            "lure_budget_sec": " 秒",
+            "lure_cooldown_sec": " 秒",
+        }
+        cluster_tooltips = {
+            "min_cluster_size": "窗口内可攻击怪物达到该数量才认为值得聚怪",
+            "min_gain_targets": "切换到新簇至少多覆盖几只怪才换，避免来回摇摆",
+            "window_half_width_px": "滑窗半宽，窗口总宽=2×该值；越大越容易把远处怪算进同簇",
+            "edge_margin_px": "站位距平台左右边缘的安全距离，防止走位踩空掉台",
+            "switch_hysteresis_px": "当前已选站位与新最优站位差距小于该值时不切换，防止抖动",
+            "dy_min_px": "候选怪相对角色的垂直下界（主画面 dy 像素，负值向上）",
+            "dy_max_px": "候选怪相对角色的垂直上界（必须不小于下界）",
+            "settle_hold_sec": "到达簇中心原地等待聚拢的时长，结束后恢复正常出招",
+            "lure_budget_sec": "单次聚怪走位的最长时间预算，超时放弃本次聚怪",
+            "lure_cooldown_sec": "聚怪超时放弃后的冷却时长，期间不再触发聚怪",
+        }
+        cluster_form = self._form()
+        cluster_form.addRow(self._cluster_fields["enabled"])
+        for key in (
+            "min_cluster_size",
+            "min_gain_targets",
+            "window_half_width_px",
+            "edge_margin_px",
+            "switch_hysteresis_px",
+            "dy_min_px",
+            "dy_max_px",
+            "settle_hold_sec",
+            "lure_budget_sec",
+            "lure_cooldown_sec",
+        ):
+            widget = self._cluster_fields[key]
+            if key in cluster_suffix:
+                widget.setSuffix(cluster_suffix[key])
+            widget.setToolTip(
+                f"{cluster_tooltips.get(key, cluster_labels.get(key, key))}\n"
+                f"配置键：combat.clustering.{key}"
+            )
+            cluster_form.addRow(cluster_labels[key], widget)
+        cluster_form.addRow(
+            cluster_labels["target_names"],
+            self._cluster_fields["target_names"],
+            full=True,
+        )
+        self._cluster_fields["target_names"].setPlaceholderText(
+            "留空=适配所有怪物；多个名称用英文逗号分隔"
+        )
+        self._cluster_fields["target_names"].setToolTip(
+            "按怪物名称白名单过滤聚怪候选；留空表示所有怪物都参与聚怪计算\n"
+            "配置键：combat.clustering.target_names"
+        )
+        self._cluster_fields["use_teleport"].setToolTip(
+            "聚怪走位时若已启用法师瞬移且蓝量达标，优先用瞬移快速接近簇中心\n"
+            "配置键：combat.clustering.use_teleport"
+        )
+        cluster_form.addRow(self._cluster_fields["use_teleport"])
+        cluster_body.addLayout(cluster_form)
+        self._cluster_status_label = self._hint("聚怪运行态：等待快照…")
+        self._cluster_status_label.setToolTip(
+            "实时显示聚怪是否启用、走位/到点等待/失败冷却状态（来自只读运行快照）"
+        )
+        cluster_body.addWidget(self._cluster_status_label)
+
         buff_card, buff_body = self._card(
             "Buff 定时续杯",
             "Buff 在配置允许的导航状态内执行（默认可在移动/跳跃中补，绳索上不补）；"
@@ -1014,6 +1120,7 @@ class ControlPanel(QtWidgets.QWidget):
         page.layout().addWidget(job_card)
         page.layout().addWidget(skill_card)
         page.layout().addWidget(param_card)
+        page.layout().addWidget(cluster_card)
         page.layout().addWidget(buff_card)
         page.layout().addWidget(knockback_card)
         page.layout().addStretch(1)
@@ -1046,6 +1153,11 @@ class ControlPanel(QtWidgets.QWidget):
             for key, widget in self._combat_fields.items():
                 value = float(widget.value())
                 combat[key] = int(value) if key == "min_targets" else value
+            clustering = combat.get("clustering")
+            if not isinstance(clustering, dict):
+                clustering = {}
+            clustering.update(self._collect_clustering_ui())
+            combat["clustering"] = clustering
             skills = self._collect_skills()
             enabled_count = sum(1 for item in skills if item.get("enabled", True))
             if not skills:
@@ -1151,6 +1263,59 @@ class ControlPanel(QtWidgets.QWidget):
         except ValueError as exc:
             raise ValueError(f"瞬移技能按键无效: {raw}（{exc}）") from None
         return enabled, key
+
+    def _load_clustering_ui(self, section: Any) -> None:
+        """从 combat_profile.combat.clustering 载入聚怪定位参数到 UI。"""
+        from world.targeting import ClusterParams
+
+        fields = getattr(self, "_cluster_fields", None)
+        if not fields:
+            return
+        try:
+            params = ClusterParams.from_section(section if isinstance(section, dict) else None)
+        except ValueError:
+            params = ClusterParams.disabled()
+        fields["enabled"].setChecked(bool(params.enabled))
+        fields["min_cluster_size"].setValue(int(params.min_cluster_size))
+        fields["min_gain_targets"].setValue(int(params.min_gain_targets))
+        fields["window_half_width_px"].setValue(float(params.window_half_width_px))
+        fields["edge_margin_px"].setValue(float(params.edge_margin_px))
+        fields["switch_hysteresis_px"].setValue(float(params.switch_hysteresis_px))
+        fields["dy_min_px"].setValue(float(params.dy_min_px))
+        fields["dy_max_px"].setValue(float(params.dy_max_px))
+        fields["settle_hold_sec"].setValue(float(params.settle_hold_sec))
+        fields["lure_budget_sec"].setValue(float(params.lure_budget_sec))
+        fields["lure_cooldown_sec"].setValue(float(params.lure_cooldown_sec))
+        fields["use_teleport"].setChecked(bool(params.use_teleport))
+        fields["target_names"].setText(", ".join(params.target_names))
+
+    def _collect_clustering_ui(self) -> dict[str, Any]:
+        """收集聚怪定位 UI 参数并做范围校验（保存前调用）。"""
+        fields = self._cluster_fields
+        window = float(fields["window_half_width_px"].value())
+        if window <= 0.0:
+            raise ValueError("聚怪窗口半宽必须大于 0")
+        dy_min = float(fields["dy_min_px"].value())
+        dy_max = float(fields["dy_max_px"].value())
+        if dy_min > dy_max:
+            raise ValueError("聚怪垂直下界不得大于上界")
+        raw = fields["target_names"].text().replace("，", ",")
+        names = [part.strip() for part in raw.split(",") if part.strip()]
+        return {
+            "enabled": bool(fields["enabled"].isChecked()),
+            "min_cluster_size": int(fields["min_cluster_size"].value()),
+            "window_half_width_px": window,
+            "dy_min_px": dy_min,
+            "dy_max_px": dy_max,
+            "edge_margin_px": float(fields["edge_margin_px"].value()),
+            "switch_hysteresis_px": float(fields["switch_hysteresis_px"].value()),
+            "min_gain_targets": int(fields["min_gain_targets"].value()),
+            "settle_hold_sec": float(fields["settle_hold_sec"].value()),
+            "lure_budget_sec": float(fields["lure_budget_sec"].value()),
+            "lure_cooldown_sec": float(fields["lure_cooldown_sec"].value()),
+            "use_teleport": bool(fields["use_teleport"].isChecked()),
+            "target_names": names,
+        }
 
     def _save_teleport_settings(self, enabled: bool, key: str) -> None:
         """把瞬移开关/按键写回当前模式 physics 配置（保留其余字段；单机同步覆盖层）。"""
@@ -2792,6 +2957,8 @@ class ControlPanel(QtWidgets.QWidget):
         combat = (read_json(self._combat_path, {}) or {}).get("combat") or {}
         for key, widget in self._combat_fields.items():
             widget.setValue(_as_float(combat.get(key, widget.value()), widget.value()))
+        clustering = combat.get("clustering") if isinstance(combat, dict) else None
+        self._load_clustering_ui(clustering if isinstance(clustering, dict) else None)
         brain = (read_json(self._combat_path, {}) or {}).get("brain") or {}
         for key, widget in self._brain_fields.items():
             widget.setChecked(bool(brain.get(key, widget.isChecked())))
@@ -3050,6 +3217,7 @@ class ControlPanel(QtWidgets.QWidget):
         now = time.perf_counter()
         self._refresh_calibration(snapshot)
         self._refresh_buff(snapshot)
+        self._refresh_feature_status(snapshot)
         if now - self._last_penalty_at >= 1.0:
             self._last_penalty_at = now
             self._refresh_penalties()

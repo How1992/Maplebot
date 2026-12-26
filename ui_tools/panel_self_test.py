@@ -2232,6 +2232,96 @@ def teleport_ui_settings() -> str:
     return "仅法师系显示瞬移开关/按键；启用+有效按键保存即开启并热重载；非法师保存自动关闭"
 
 
+def clustering_ui_and_runtime() -> str:
+    """聚怪定位 UI：载入/校验/保存落盘，聚怪与瞬移运行态标签随只读快照刷新。"""
+    app = _app()
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        for fname in ("combat_profile.json", "physics_profile.json", "character_profile.json"):
+            source = _ROOT / "config" / fname
+            if source.exists():
+                (root / fname).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        commands: list[tuple[str, dict]] = []
+        snapshot = _snapshot()
+        panel = ControlPanel(
+            snapshot_provider=lambda: snapshot,
+            command_sink=lambda kind, payload: commands.append((kind, payload)),
+            penalty_provider=lambda: {},
+            config_dir=root,
+        )
+        panel.show()
+        app.processEvents()
+        try:
+            fields = panel._cluster_fields
+            if not fields["enabled"].isChecked():
+                raise AssertionError("combat_profile 默认启用聚怪时 UI 应勾选启用")
+            if fields["target_names"].text().strip():
+                raise AssertionError("默认适配所有怪物时名称白名单应为空")
+            # 非法的上下界：阻止保存且不投递热重载
+            fields["dy_min_px"].setValue(50.0)
+            fields["dy_max_px"].setValue(10.0)
+            panel._save_combat()
+            if "垂直下界" not in panel.status.text():
+                raise AssertionError(f"上下界倒置未拦截: {panel.status.text()}")
+            if any(kind == "reload_combat" for kind, _ in commands):
+                raise AssertionError("校验失败不应投递 reload_combat")
+            # 修正并保存：参数落盘到 combat.clustering
+            fields["dy_min_px"].setValue(-50.0)
+            fields["dy_max_px"].setValue(100.0)
+            fields["min_cluster_size"].setValue(4)
+            fields["target_names"].setText("蓝蘑菇, 绿蘑菇")
+            fields["use_teleport"].setChecked(False)
+            panel._save_combat()
+            saved = (read_json(root / "combat_profile.json", {}) or {}).get("combat", {})
+            clustering = saved.get("clustering") or {}
+            if (
+                clustering.get("min_cluster_size") != 4
+                or clustering.get("dy_min_px") != -50.0
+                or clustering.get("dy_max_px") != 100.0
+                or clustering.get("target_names") != ["蓝蘑菇", "绿蘑菇"]
+                or clustering.get("use_teleport") is not False
+            ):
+                raise AssertionError(f"聚怪参数未正确落盘: {clustering}")
+            if ("reload_combat", {}) not in commands:
+                raise AssertionError("保存聚怪参数未投递 reload_combat")
+            # 运行态标签：走位聚怪 / 失败冷却 / 瞬移确认与冷却
+            features = {
+                "teleport_enabled": True,
+                "teleport_available": True,
+                "teleport_key": "e",
+                "teleport_active": True,
+                "teleport_cooldown_sec": 0.0,
+                "clustering_enabled": True,
+                "clustering_names": 0,
+                "clustering_lure_active": True,
+                "clustering_settle_sec": 0.0,
+                "clustering_cooldown_sec": 0.0,
+            }
+            panel.refresh(replace(snapshot, combat={"reason": "cluster_lure", "features": features}))
+            if "走位聚怪中" not in panel._cluster_status_label.text():
+                raise AssertionError(f"聚怪走位态未显示: {panel._cluster_status_label.text()}")
+            if "确认位移中" not in panel._teleport_status_label.text():
+                raise AssertionError(f"瞬移确认态未显示: {panel._teleport_status_label.text()}")
+            cooled = dict(features)
+            cooled.update(
+                clustering_lure_active=False,
+                clustering_cooldown_sec=1.5,
+                teleport_active=False,
+                teleport_cooldown_sec=0.8,
+            )
+            panel.refresh(
+                replace(snapshot, combat={"reason": "attack", "features": cooled})
+            )
+            if "失败冷却中" not in panel._cluster_status_label.text():
+                raise AssertionError(f"聚怪冷却态未显示: {panel._cluster_status_label.text()}")
+            if "冷却中" not in panel._teleport_status_label.text():
+                raise AssertionError(f"瞬移冷却态未显示: {panel._teleport_status_label.text()}")
+        finally:
+            panel.close()
+            app.processEvents()
+    return "聚怪参数载入/校验/保存，聚怪与瞬移运行态标签随只读快照刷新正确"
+
+
 _TESTS = (
     ("command_inbox", command_inbox_thread_safe),
     ("config_roundtrip", config_roundtrip),
@@ -2254,6 +2344,7 @@ _TESTS = (
     ("hud_panel", hud_panel_and_render_toggle),
     ("ui_layout", ui_layout_modernized),
     ("teleport_ui", teleport_ui_settings),
+    ("feature_ui", clustering_ui_and_runtime),
     ("edge_hit", _point_segment_distance),
     ("theme_contrast", theme_contrast),
 )
