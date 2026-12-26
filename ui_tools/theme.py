@@ -651,6 +651,17 @@ QToolTip {{
     border: 1px solid {BORDER_STRONG};
     padding: 4px 6px;
 }}
+
+/* ---- 运行日志页 / 经验统计页 --------------------------------------- */
+QTextEdit#logView {{
+    font-family: {FONT_FAMILY_MONO};
+    font-size: {FONT_SMALL}px;
+    background: {SURFACE};
+    color: {TEXT};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: {RADIUS_MD}px;
+    padding: 4px;
+}}
 """
 
 

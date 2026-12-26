@@ -48,7 +48,7 @@ from input.hotkey import EmergencyHotkey
 from input.input_service import InputService
 from input.keymap import CANONICAL_KEYS, normalize_keys
 from input.transport import FocusLostError
-from logbus import configure_logging, get_bus
+from logbus import INFO, WARN, configure_logging, get_bus
 from motion.character_actions import CharacterActions
 from motion.knockback import KnockbackGuard, load_knockback_params
 from motion.navigator import (
@@ -94,6 +94,19 @@ _SOFT_PAUSE_REASONS = (
 # 仅当站稳、非起跳瞬间、非挂绳中才抢；绝不在寻路跳跃空中插队放技能）。
 # DROP 的地面走边阶段由 _nav_busy_for 单独放行。
 _NAV_BUSY_ACTIONS = frozenset({"JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN", "TELEPORT"})
+
+
+def _payload_text(payload) -> str:
+    """把 UI 指令 payload 压成单行 key=value 摘要（过长截断，避免日志刷屏）。"""
+    if not isinstance(payload, dict) or not payload:
+        return "-"
+    parts: list[str] = []
+    for key, value in payload.items():
+        text = str(value).replace("\n", " ").replace(" ", "_")
+        if len(text) > 48:
+            text = text[:48] + "…"
+        parts.append(f"{key}={text}")
+    return ",".join(parts) or "-"
 
 
 def _knockback_step_action(
@@ -255,6 +268,7 @@ class BotRuntime:
         # T6.1 UI→Engine 单向指令通道：UI 只 post，tick 内单线程 drain 执行。
         self._inbox = command_inbox if command_inbox is not None else CommandInbox()
         self.command_log: list[str] = []
+        self._log_state: dict[str, str] = {}
         self.last_command_error = ""
         self._enable_combat = bool(enable_combat)
         self._enable_safety = bool(enable_safety)
@@ -918,8 +932,111 @@ class BotRuntime:
                 _LOG.error("command", self.last_command_error)
             else:
                 self.command_log.append(command.kind)
-                _LOG.info("command", command.kind)
+                if str(command.kind).startswith("reload_"):
+                    _LOG.log_event(
+                        INFO,
+                        "config",
+                        "配置热重载成功",
+                        command=command.kind,
+                        payload=_payload_text(command.payload),
+                    )
+                else:
+                    _LOG.info("command", command.kind)
         self.command_log = self.command_log[-20:]
+
+    def _log_once(
+        self,
+        state_key: str,
+        value: str,
+        level: int,
+        source: str,
+        event: str,
+        **fields,
+    ) -> None:
+        """关键状态转换日志：只有值变化时才写，避免高频循环刷屏。"""
+        if self._log_state.get(state_key) == value:
+            return
+        self._log_state[state_key] = value
+        logger = getattr(_LOG, "log_event", None)
+        if callable(logger):
+            logger(level, source, event, **fields)
+        else:  # pragma: no cover - 兼容旧日志总线桩
+            _LOG.info(source, event)
+
+    def _log_feature_states(
+        self,
+        now: float,
+        combat,
+        decision=None,
+        nav_reason: str = "",
+    ) -> None:
+        """聚怪定位 / 法师瞬移状态转换日志（仅状态变化时写，低频可排查）。"""
+        state_fn = getattr(combat, "runtime_state", None)
+        if not callable(state_fn):
+            return
+        try:
+            info = state_fn(now)
+        except Exception:
+            return
+        combat_decision = getattr(decision, "combat", None)
+        reason = str(getattr(combat, "last_reason", "") or "")
+        stand_x = getattr(combat_decision, "aoe_stand_x", None)
+        cooldown_sec = float(info.get("clustering_cooldown_sec") or 0.0)
+        settle_sec = float(info.get("clustering_settle_sec") or 0.0)
+        if not info.get("clustering_enabled"):
+            cluster_state = "off"
+        elif reason == "cluster_settle" or settle_sec > 0.0:
+            cluster_state = "settle"
+        elif cooldown_sec > 0.0:
+            cluster_state = "cooldown"
+        elif reason == "cluster_lure":
+            cluster_state = "lure"
+        else:
+            cluster_state = "idle"
+        self._log_once(
+            "cluster_state",
+            cluster_state,
+            INFO,
+            "cluster",
+            "聚怪状态切换",
+            state=cluster_state,
+            reason=reason or "-",
+            stand_x=None if stand_x is None else round(float(stand_x), 1),
+            cooldown_sec=round(cooldown_sec, 2),
+            target_names=info.get("clustering_names", 0),
+        )
+        teleport_reason = (
+            reason if reason.startswith("combat:teleport") else str(nav_reason or "")
+        )
+        tp_cooldown = float(info.get("teleport_cooldown_sec") or 0.0)
+        if not info.get("teleport_enabled"):
+            tp_state = "off"
+        elif not info.get("teleport_available"):
+            tp_state = "unavailable"
+        elif teleport_reason in ("combat:teleport_confirm_wait", "teleport_confirm_wait"):
+            tp_state = "confirm"
+        elif info.get("teleport_active") or teleport_reason in (
+            "combat:teleport_hold",
+            "teleport",
+            "teleport_hold",
+        ):
+            tp_state = "active"
+        elif tp_cooldown > 0.0:
+            tp_state = "cooldown"
+        else:
+            tp_state = "ready"
+        self._log_once(
+            "teleport_state",
+            tp_state,
+            INFO,
+            "teleport",
+            "瞬移状态切换",
+            state=tp_state,
+            reason=teleport_reason or "-",
+            key=info.get("teleport_key") or "-",
+            available=bool(info.get("teleport_available")),
+            cooldown_sec=round(tp_cooldown, 2),
+        )
 
     def _handle_command(self, command: UICommand) -> None:
         payload = command.payload or {}
@@ -1482,6 +1599,24 @@ class BotRuntime:
         self._apply_teleport_to_combat()
         # teleport_enabled 进入编译签名：清空 planner，下一次规划按新开关加载/重编译地图。
         self._planner = None
+        fields = {
+            "enabled": bool(self._teleport_params.get("enabled")),
+            "key": self._teleport_params.get("key"),
+            "available": available,
+            "error": self.teleport_error or "-",
+        }
+        log_once = getattr(self, "_log_once", None)
+        if callable(log_once):
+            log_once(
+                "teleport_reload",
+                f"{available}:{self._teleport_params.get('key')}:{self.teleport_error}",
+                INFO,
+                "teleport",
+                "热重载瞬移配置",
+                **fields,
+            )
+        else:  # 单测/桩对象没有 _log_once 时直接写总线
+            _LOG.log_event(INFO, "teleport", "热重载瞬移配置", **fields)
         self.command_log.append("reload_teleport")
 
     def _reload_cv(self) -> None:
@@ -1721,6 +1856,16 @@ class BotRuntime:
                 if self._buff_active:
                     self._cancel_buff(now, "knockback")
                 self._knockback_hold = True
+                self._log_once(
+                    "knockback",
+                    "hold",
+                    WARN,
+                    "knockback",
+                    "击退守卫触发",
+                    action=step_action,
+                    nav_state=self._navigator.state,
+                    wx=round(float(world.wx), 1),
+                )
                 self._navigator.reset_transient_state_on_resume(now)
                 self._last_patrol_index = -1
                 self._route_failures = 0
@@ -1790,6 +1935,29 @@ class BotRuntime:
             if self._brain is not None
             else None
         )
+        if decision is not None and self._brain is not None:
+            live_reason = str(
+                getattr(getattr(self._brain, "combat", None), "last_reason", "") or ""
+            )
+            if live_reason:
+                combat_decision = getattr(decision, "combat", None)
+                skill = str(getattr(combat_decision, "skill", "") or "")
+                stand_x = getattr(combat_decision, "aoe_stand_x", None)
+                self._log_once(
+                    "combat_action",
+                    live_reason,
+                    INFO,
+                    "combat",
+                    "战斗动作切换",
+                    reason=live_reason,
+                    owner=decision.owner,
+                    skill=skill or "-",
+                    aoe_stand_x=None if stand_x is None else round(float(stand_x), 1),
+                    handover_from=decision.handover_from or "-",
+                )
+            self._log_feature_states(
+                now, getattr(self._brain, "combat", None), decision, nav_reason
+            )
         if decision is not None and decision.handover_from and self._brain.handover_resets_nav:
             # 任何非 Patrol 层交还控制权：清瞬态并强制重新规划，
             # 绝不续走旧 RouteStep（放完位移技/被击退后继续走会掉台）。
@@ -1830,6 +1998,13 @@ class BotRuntime:
             self._last_patrol_index = -1
             self._route_failures = 0
             self._knockback_hold = False
+            self._log_once(
+                "knockback",
+                "release",
+                INFO,
+                "knockback",
+                "击退守卫结束，重置导航瞬态并重新规划",
+            )
 
         # T6.3 Buff：非掌权动作，仅在 Patrol 掌权且安全窗口内执行。
         if self._buff_active:
@@ -1845,7 +2020,31 @@ class BotRuntime:
                 return  # 关键：切换/跳过航点后立刻返回，禁止继续用空路线覆盖
         step = self._navigator.current_step()
         result = self._navigator.update(self._predict_world_for_nav(snapshot, world, now), dt)
+        action_text = "" if step is None else step.action
+        self._log_once(
+            "nav_reason",
+            f"{result.state}:{result.reason}:{action_text}",
+            INFO,
+            "nav",
+            "导航状态切换",
+            state=result.state,
+            reason=result.reason,
+            action=action_text,
+            step=f"{result.step_index + 1}/{result.step_total}"
+            if result.step_total
+            else "-",
+        )
         if result.replan:
+            self._log_once(
+                "nav_replan",
+                f"{result.reason}:{action_text}",
+                WARN,
+                "nav",
+                "导航重规划",
+                reason=result.reason,
+                action=action_text,
+                attempt=self._route_failures + 1,
+            )
             # 失败边回写给规划器：同一条边连续失败会被加权绕行，否则永远重规划同一条路。
             # 站错平台的重新规划不算这条边失败（是被击退/掉落，不该给边加权）。
             if step is not None and self._planner is not None and result.reason != "off_src_platform":
@@ -2170,7 +2369,18 @@ class BotRuntime:
         self._knockback_hold = False
         if self._knockback is not None:
             self._knockback.reset()
+        old_map = self._engine_map_id
         self._engine_map_id = map_id
+        self._log_state.pop("map", None)
+        self._log_once(
+            "map",
+            str(map_id),
+            INFO,
+            "map",
+            "地图切换",
+            old_map=old_map,
+            new_map=map_id,
+        )
         self._navigator.reset()
         if self._brain is not None:
             # 换图清空战斗状态（冷却 / 前摇锁 / 目标锁定），避免跨图误判。
@@ -2192,7 +2402,17 @@ class BotRuntime:
             planner = factory(map_id)
         except (OSError, ValueError, KeyError) as exc:
             self.last_error = f"planner:{type(exc).__name__}: {exc}"
+            self._log_once(
+                "planner_error",
+                str(map_id),
+                WARN,
+                "map",
+                "拓扑/规划器加载失败",
+                map_id=map_id,
+                error=f"{type(exc).__name__}: {exc}",
+            )
             return None
+        self._log_state.pop("planner_error", None)
         # T6.1 禁用边：每张图的黑名单在 planner 建好后立刻注入。
         setter = getattr(planner, "set_disabled_edges", None)
         if callable(setter):
@@ -2279,6 +2499,14 @@ class BotRuntime:
             )
         planner = self._planner_for(self._engine_map_id or 0)
         if planner is None:
+            self._log_once(
+                "planner_wait",
+                str(self._engine_map_id),
+                WARN,
+                "map",
+                "规划器不可用，等待拓扑重试",
+                map_id=self._engine_map_id,
+            )
             return False
         plan = self._plan_to(planner, world, waypoint)
         self.plans += 1
@@ -2299,6 +2527,18 @@ class BotRuntime:
             self._patrol.skip_unreachable("unreachable")
             return False
         self._navigator.set_plan(plan)
+        first_action = "" if not plan.steps else plan.steps[0].action
+        self._log_once(
+            "route_plan",
+            f"{self._engine_map_id}:{self._patrol.index}:{len(plan.steps)}:{first_action}",
+            INFO,
+            "route",
+            "路线规划成功",
+            map_id=self._engine_map_id,
+            waypoint_index=self._patrol.index,
+            steps=len(plan.steps),
+            first_action=first_action,
+        )
         grace = float(getattr(self._patrol, "travel_grace_sec", 0.0) or 0.0)
         if grace > 0.0:
             self._nav_travel_until = max(self._nav_travel_until, self._clock() + grace)

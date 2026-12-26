@@ -1769,6 +1769,83 @@ def log_bus_and_panel() -> str:
     return "tee 级别/增量/环形裁剪/落盘 + 日志页历史/追加/过滤/清空全部正确"
 
 
+def log_dedup_and_filters() -> str:
+    """日志去重折叠/节流 + 面板模块/关键词过滤/回到底部/清空确认。"""
+    import io
+
+    from logbus import INFO, LogBus, _TeeStream
+
+    with tempfile.TemporaryDirectory() as name:
+        app = _app()
+        root = Path(name)
+        bus = LogBus(capacity=100, log_dir=root / "logs")
+        tee = _TeeStream(io.StringIO(), bus, "stdout")
+        tee.write("重复行\n重复行\n重复行\n")
+        entries = bus.entries()
+        if len(entries) != 1 or "(x3)" not in entries[0].message:
+            raise AssertionError(f"重复日志应折叠为一条 (x3): {entries}")
+        if bus.throttled(INFO, "nal", "same-key", "节流消息", min_interval_sec=10.0) is None:
+            raise AssertionError("首次节流日志应输出")
+        if bus.throttled(INFO, "nal", "same-key", "节流消息", min_interval_sec=10.0) is not None:
+            raise AssertionError("节流窗口内应抑制重复输出")
+        bus.log_event(INFO, "nav", "导航重规划", reason="stuck", action="WALK")
+        if not any("reason=stuck" in e.message and "action=WALK" in e.message for e in bus.entries()):
+            raise AssertionError("结构化日志缺少 key=value 字段")
+        # 面板过滤
+        snapshot = _snapshot()
+        panel = ControlPanel(
+            snapshot_provider=lambda: snapshot,
+            command_sink=lambda kind, payload: None,
+            penalty_provider=lambda: {},
+            config_dir=root,
+            log_bus=bus,
+        )
+        try:
+            try:
+                panel.refresh(snapshot)
+                if "导航重规划" not in panel._log_view.toPlainText():
+                    raise AssertionError("日志页未展示结构化日志")
+                # 增量到达的重复日志：UI 原地替换为 (x2)，不重复追加两行
+                bus.info("ui", "连续折叠测试")
+                panel.refresh(snapshot)
+                bus.info("ui", "连续折叠测试")
+                panel.refresh(snapshot)
+                fold_text = panel._log_view.toPlainText()
+                if fold_text.count("连续折叠测试") != 1 or "(x2)" not in fold_text:
+                    raise AssertionError(f"重复日志未在日志页原地折叠: {fold_text!r}")
+                panel._log_keyword.setText("节流消息")
+                filtered = panel._log_view.toPlainText()
+                if "节流消息" not in filtered or "导航重规划" in filtered:
+                    raise AssertionError(f"关键词过滤错误: {filtered!r}")
+                panel._log_keyword.clear()
+                panel._reload_log_view()
+                # 模块筛选
+                panel._sync_log_sources()
+                index = panel._log_source_filter.findData("nav")
+                if index < 0:
+                    raise AssertionError("模块筛选缺少动态来源 nav")
+                panel._log_source_filter.setCurrentIndex(index)
+                nav_only = panel._log_view.toPlainText()
+                if "导航重规划" not in nav_only or "重复行" in nav_only or "节流消息" in nav_only:
+                    raise AssertionError(f"模块过滤错误: {nav_only!r}")
+                panel._log_source_filter.setCurrentIndex(0)
+                # 清空需二次确认：第一次只改按钮文字，不立即清空
+                panel._on_clear_logs_clicked()
+                if not panel._log_view.toPlainText().strip():
+                    raise AssertionError("首次点击清空不应直接清空视图")
+                if panel._log_clear_button.text() != "确认清空？":
+                    raise AssertionError("首次点击清空应进入确认态")
+                panel._on_clear_logs_clicked()
+                if panel._log_view.toPlainText().strip():
+                    raise AssertionError("二次确认后仍应清空视图")
+            finally:
+                panel.close()
+                app.processEvents()
+        finally:
+            bus.close()
+    return "重复日志折叠 (xN)、节流、结构化字段、面板关键词/模块筛选与清空二次确认均正确"
+
+
 def job_skill_loading() -> str:
     app = _app()
     with tempfile.TemporaryDirectory() as name:
@@ -2339,6 +2416,7 @@ _TESTS = (
     ("buff_runtime", runtime_buff_complete_and_preempt),
     ("knockback_runtime", runtime_knockback_exit_reset),
     ("log_panel", log_bus_and_panel),
+    ("log_filters", log_dedup_and_filters),
     ("control_panel", control_panel_offscreen),
     ("job_skill_loading", job_skill_loading),
     ("hud_panel", hud_panel_and_render_toggle),

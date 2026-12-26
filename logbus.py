@@ -54,6 +54,7 @@ class LogEntry:
     level: int
     source: str
     message: str
+    repeat_count: int = 1  # >1 表示与上一条同源同内容，UI 应原地替换折叠行而不是追加
 
     @property
     def stamp(self) -> str:
@@ -78,6 +79,7 @@ class LogBus:
         max_bytes: int = _DEFAULT_MAX_BYTES,
         backups: int = _DEFAULT_BACKUPS,
         max_files: int = _DEFAULT_MAX_FILES,
+        dedup_window_sec: float = 2.0,
     ) -> None:
         self._lock = threading.RLock()
         self._entries: deque[LogEntry] = deque(maxlen=max(100, int(capacity)))
@@ -86,6 +88,13 @@ class LogBus:
         self._max_bytes = max(64 * 1024, int(max_bytes))
         self._backups = max(1, int(backups))
         self._max_files = max(1, int(max_files))
+        self._dedup_window_sec = max(0.0, float(dedup_window_sec))
+        self._last_key: tuple[int, str, str] | None = None
+        self._last_base = ""
+        self._last_ts = 0.0
+        self._repeat = 1
+        self._pending_repeat: tuple[LogEntry, int] | None = None
+        self._throttle_last: dict[str, float] = {}
         self._path: Path | None = None
         self._handle = None
         self._file_error = ""
@@ -146,18 +155,100 @@ class LogBus:
         if not text or self._closed:
             return None
         level = ERROR if level >= ERROR else (WARN if level >= WARN else INFO)
+        source = str(source or "-")[:32]
+        now = time.time()
         with self._lock:
+            key = (level, source, text)
+            if (
+                self._dedup_window_sec > 0.0
+                and self._last_key == key
+                and now - self._last_ts <= self._dedup_window_sec
+            ):
+                self._repeat += 1
+                self._last_ts = now
+                self._seq += 1
+                entry = LogEntry(
+                    seq=self._seq,
+                    ts=now,
+                    level=level,
+                    source=source,
+                    message=f"{self._last_base} (x{self._repeat})",
+                    repeat_count=self._repeat,
+                )
+                # 合并到同一条逻辑日志：替换缓冲末条而不是不断追加重复行。
+                if self._entries and self._entries[-1].source == source:
+                    self._entries[-1] = entry
+                else:
+                    self._entries.append(entry)
+                self._pending_repeat = (
+                    LogEntry(
+                        seq=0,
+                        ts=now,
+                        level=level,
+                        source=source,
+                        message=self._last_base,
+                    ),
+                    self._repeat,
+                )
+                return entry
+            if self._last_key is not None and self._repeat > 1:
+                self._pending_repeat = (
+                    LogEntry(
+                        seq=0,
+                        ts=self._last_ts,
+                        level=self._last_key[0],
+                        source=self._last_key[1],
+                        message=self._last_base,
+                    ),
+                    self._repeat,
+                )
             self._seq += 1
             entry = LogEntry(
                 seq=self._seq,
-                ts=time.time(),
+                ts=now,
                 level=level,
-                source=str(source or "-")[:32],
+                source=source,
                 message=text,
             )
+            self._last_key = key
+            self._last_base = text
+            self._last_ts = now
+            self._repeat = 1
             self._entries.append(entry)
+            self._flush_repeat_summary_locked()
             self._write_locked(entry)
         return entry
+
+    def log_event(self, level: int, source: str, event: str, **fields) -> LogEntry | None:
+        """结构化事件日志：``事件摘要 | key=value ...``（None 值自动省略）。"""
+        parts = [str(event or "").strip()]
+        detail: list[str] = []
+        for key, value in fields.items():
+            if value is None:
+                continue
+            detail.append(f"{key}={value}")
+        if detail:
+            parts.append(" | ".join(detail))
+        return self.log(level, source, " ".join(part for part in parts if part))
+
+    def throttled(
+        self,
+        level: int,
+        source: str,
+        key: str,
+        message: str,
+        *,
+        min_interval_sec: float = 5.0,
+    ) -> LogEntry | None:
+        """按 key 节流采样输出：同一 key 在 min_interval_sec 内只记一次。"""
+        now = time.time()
+        throttle_key = f"{source}:{key}"
+        with self._lock:
+            last = self._throttle_last.get(throttle_key)
+            if last is not None and now - last < max(0.0, float(min_interval_sec)):
+                return None
+            self._throttle_last[throttle_key] = now
+        return self.log(level, source, message)
 
     def info(self, source: str, message: str) -> LogEntry | None:
         return self.log(INFO, source, message)
@@ -172,13 +263,37 @@ class LogBus:
         """清空内存环形缓冲（不动文件，游标继续单调递增）。"""
         with self._lock:
             self._entries.clear()
+            self._last_key = None
+            self._last_base = ""
+            self._repeat = 1
+            self._pending_repeat = None
+            self._throttle_last.clear()
 
     def close(self) -> None:
         with self._lock:
+            self._flush_repeat_summary_locked()
             self._closed = True
             self._close_handle_locked()
 
     # ---- 落盘 -----------------------------------------------------------
+
+    def _flush_repeat_summary_locked(self) -> None:
+        """重复日志合并后，在写入下一条不同日志前补写一条 ``(xN)`` 汇总。"""
+        pending = self._pending_repeat
+        self._pending_repeat = None
+        if pending is None:
+            return
+        base_entry, repeat = pending
+        if repeat <= 1 or self._log_dir is None:
+            return
+        summary = LogEntry(
+            seq=0,
+            ts=base_entry.ts,
+            level=base_entry.level,
+            source=base_entry.source,
+            message=f"{base_entry.message} (x{repeat})",
+        )
+        self._write_locked(summary)
 
     def _write_locked(self, entry: LogEntry) -> None:
         if self._log_dir is None:

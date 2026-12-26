@@ -175,6 +175,7 @@ class ControlPanel(QtWidgets.QWidget):
         # 日志页：只读统一日志总线的增量，不碰引擎；测试可注入独立总线。
         self._log_bus = log_bus if log_bus is not None else get_bus()
         self._log_seq = 0
+        self._log_last_key: tuple[int, str, str] | None = None
         self._config_dir = Path(config_dir) if config_dir is not None else CONFIG_DIR
         self._vision_path = self._config_dir / "vision_profile.json"
         self._capture_path = self._config_dir / "capture_profile.json"
@@ -2459,41 +2460,86 @@ class ControlPanel(QtWidgets.QWidget):
             self._log_filter.addItem(label, level)
         self._log_filter.currentIndexChanged.connect(self._reload_log_view)
         toolbar.addWidget(self._log_filter)
+        toolbar.addWidget(QtWidgets.QLabel("模块"))
+        self._log_source_filter = QtWidgets.QComboBox()
+        self._log_source_filter.setMinimumWidth(96)
+        self._log_source_filter.addItem("全部模块", "")
+        self._log_source_filter.setToolTip("按模块/标签筛选日志（随缓冲区来源动态更新）")
+        self._log_source_filter.currentIndexChanged.connect(self._reload_log_view)
+        toolbar.addWidget(self._log_source_filter)
+        self._log_keyword = QtWidgets.QLineEdit()
+        self._log_keyword.setPlaceholderText("关键词过滤…")
+        self._log_keyword.setClearButtonEnabled(True)
+        self._log_keyword.setMinimumWidth(80)
+        self._log_keyword.setToolTip("实时按关键词筛选当前日志（匹配模块与内容，忽略大小写）")
+        self._log_keyword.textChanged.connect(self._reload_log_view)
+        toolbar.addWidget(self._log_keyword, 1)
+        page.layout().addLayout(toolbar)
+
+        toolbar2 = QtWidgets.QHBoxLayout()
+        toolbar2.setSpacing(SPACE_XS)
         self._log_auto = QtWidgets.QCheckBox("自动滚动")
         self._log_auto.setChecked(True)
-        self._log_auto.setToolTip("取消勾选后保留当前滚动位置，便于回看旧日志")
-        toolbar.addWidget(self._log_auto)
-        toolbar.addStretch(1)
-        self._log_copy_button = QtWidgets.QPushButton("复制")
+        self._log_auto.setToolTip("上滚查看历史时会自动暂停贴底；点「回到底部」恢复自动滚动")
+        self._log_auto.toggled.connect(self._on_log_auto_toggled)
+        toolbar2.addWidget(self._log_auto)
+        toolbar2.addStretch(1)
+        self._log_bottom_button = QtWidgets.QPushButton("回到底部")
+        self._log_bottom_button.setObjectName("ghost")
+        self._log_bottom_button.setVisible(False)
+        self._log_bottom_button.setToolTip("恢复自动滚动并跳到最新日志")
+        self._log_bottom_button.clicked.connect(self._log_scroll_to_bottom)
+        toolbar2.addWidget(self._log_bottom_button)
+        self._log_copy_button = QtWidgets.QPushButton("复制结果")
         self._log_copy_button.setObjectName("ghost")
+        self._log_copy_button.setToolTip(
+            "复制当前选中的日志；未选中时复制当前筛选结果到剪贴板"
+        )
+        self._log_export_button = QtWidgets.QPushButton("导出片段")
+        self._log_export_button.setObjectName("ghost")
+        self._log_export_button.setToolTip("把当前筛选出的日志另存为 UTF-8 文本文件")
         self._log_clear_button = QtWidgets.QPushButton("清空")
-        self._log_clear_button.setObjectName("ghost")
-        self._log_open_button = QtWidgets.QPushButton("打开目录")
+        self._log_clear_button.setObjectName("ghostDanger")
+        self._log_clear_button.setToolTip("清空日志视图与内存缓冲（不删除磁盘日志文件，需再次点击确认）")
+        self._log_open_button = QtWidgets.QPushButton("日志目录")
         self._log_open_button.setObjectName("ghost")
+        self._log_open_button.setToolTip("打开日志落盘目录（不存在时自动创建）")
         self._log_copy_button.clicked.connect(self._copy_logs)
-        self._log_clear_button.clicked.connect(self._clear_logs)
+        self._log_export_button.clicked.connect(self._export_logs)
+        self._log_clear_button.clicked.connect(self._on_clear_logs_clicked)
         self._log_open_button.clicked.connect(self._open_log_dir)
-        toolbar.addWidget(self._log_copy_button)
-        toolbar.addWidget(self._log_clear_button)
-        toolbar.addWidget(self._log_open_button)
-        page.layout().addLayout(toolbar)
+        for button in (
+            self._log_copy_button,
+            self._log_export_button,
+            self._log_clear_button,
+            self._log_open_button,
+        ):
+            button.setMinimumHeight(26)
+        toolbar2.addWidget(self._log_copy_button)
+        toolbar2.addWidget(self._log_export_button)
+        toolbar2.addWidget(self._log_clear_button)
+        toolbar2.addWidget(self._log_open_button)
+        page.layout().addLayout(toolbar2)
 
         self._log_view = QtWidgets.QTextEdit()
         self._log_view.setObjectName("logView")
         self._log_view.setReadOnly(True)
         self._log_view.setLineWrapMode(QtWidgets.QTextEdit.NoWrap)
         self._log_view.document().setMaximumBlockCount(3000)
-        self._log_view.setFont(QtGui.QFont("Consolas", 9))
         self._log_view.setPlaceholderText(
             "运行后会显示启动信息、UI 指令、告警与异常；同样的内容同步写入 logs/。"
         )
+        self._log_scroll_guard = False
+        self._log_clear_confirm_until = 0.0
+        self._log_view.verticalScrollBar().sliderMoved.connect(self._on_log_slider_moved)
+        self._log_view.verticalScrollBar().valueChanged.connect(self._on_log_scroll_value)
         page.layout().addWidget(self._log_view, 1)
         log_dir = None if self._log_bus is None else self._log_bus.log_dir
         page.layout().addWidget(
             self._hint(
-                f"落盘目录：{log_dir}（单文件 5MB 滚动，保留最近 5 份；最多保留 10 个日志文件，超出删最旧）"
+                f"落盘目录：{log_dir}（单文件 5MB 滚动，保留最近 5 份；最多保留 10 个日志文件，超出删最旧；相同日志 2 秒内自动折叠为 (xN)）"
                 if log_dir is not None
-                else "未配置落盘目录：需以 runtime --hud 启动，日志仍会显示在内存中"
+                else "未配置落盘目录：需以 runtime --hud 启动，日志仍会显示在内存中（相同日志 2 秒内自动折叠）"
             )
         )
         return page
@@ -2504,26 +2550,143 @@ class ControlPanel(QtWidgets.QWidget):
         except (TypeError, ValueError):
             return 0
 
+    def _log_source(self) -> str:
+        combo = getattr(self, "_log_source_filter", None)
+        if combo is None:
+            return ""
+        return str(combo.currentData() or "")
+
+    def _log_keyword_text(self) -> str:
+        line = getattr(self, "_log_keyword", None)
+        return "" if line is None else str(line.text() or "").strip().lower()
+
+    def _log_accepts(self, entry) -> bool:
+        if int(entry.level) < self._log_min_level():
+            return False
+        source = self._log_source()
+        if source and entry.source != source:
+            return False
+        keyword = self._log_keyword_text()
+        if keyword and keyword not in entry.message.lower() and keyword not in entry.source.lower():
+            return False
+        return True
+
+    def _sync_log_sources(self) -> None:
+        """把缓冲区出现过的模块补进筛选下拉框（保持当前选中项）。"""
+        combo = getattr(self, "_log_source_filter", None)
+        bus = self._log_bus
+        if combo is None or bus is None:
+            return
+        existing = {str(combo.itemData(index) or "") for index in range(combo.count())}
+        current = self._log_source()
+        added = False
+        for entry in bus.entries():
+            if entry.source not in existing:
+                existing.add(entry.source)
+                combo.blockSignals(True)
+                combo.addItem(entry.source, entry.source)
+                added = True
+                combo.blockSignals(False)
+        if added:
+            combo.blockSignals(True)
+            index = combo.findData(current)
+            combo.setCurrentIndex(max(0, index))
+            combo.blockSignals(False)
+
     def _append_log_entry(self, entry, *, force: bool = False) -> None:
         view = getattr(self, "_log_view", None)
         if view is None:
             return
-        if not force and int(entry.level) < self._log_min_level():
+        if not force and not self._log_accepts(entry):
             return
         color = _ERROR if entry.level >= ERROR else (_WARN if entry.level >= WARN else _TEXT)
         head = f"{entry.stamp} [{entry.level_name:<5}] [{entry.source}] "
         body = "<br/>".join(
             html.escape(line) for line in str(entry.message).replace("\r", "").split("\n")
         )
+        html_text = f'<span style="color:{color}">{html.escape(head)}{body}</span>'
+        repeat = int(getattr(entry, "repeat_count", 1) or 1)
+        base = str(entry.message)
+        if repeat > 1 and " (x" in base:
+            base = base.rsplit(" (x", 1)[0]
+        fold_key = (int(entry.level), str(entry.source), base)
         scrollbar = view.verticalScrollBar()
         anchor = scrollbar.value()
-        cursor = view.textCursor()
-        cursor.movePosition(QtGui.QTextCursor.End)
-        cursor.insertHtml(f'<span style="color:{color}">{html.escape(head)}{body}</span><br/>')
-        if self._log_auto.isChecked():
-            scrollbar.setValue(scrollbar.maximum())
+        self._log_scroll_guard = True
+        try:
+            doc = view.document()
+            cursor = view.textCursor()
+            replace_last = (
+                repeat > 1
+                and getattr(self, "_log_last_key", None) == fold_key
+                and doc.blockCount() > 0
+            )
+            if replace_last:
+                # 相同日志连续折叠：原地替换最后一行（xN），不额外追加重复行。
+                block = doc.lastBlock()
+                cursor = QtGui.QTextCursor(block)
+                cursor.movePosition(QtGui.QTextCursor.EndOfBlock, QtGui.QTextCursor.KeepAnchor)
+                cursor.insertHtml(html_text)
+            else:
+                cursor.movePosition(QtGui.QTextCursor.End)
+                if not doc.isEmpty():
+                    cursor.insertBlock()
+                cursor.insertHtml(html_text)
+            self._log_last_key = fold_key
+            if self._log_auto.isChecked():
+                scrollbar.setValue(scrollbar.maximum())
+            else:
+                scrollbar.setValue(min(anchor, scrollbar.maximum()))
+        finally:
+            self._log_scroll_guard = False
+        self._update_log_bottom_button()
+
+    def _update_log_bottom_button(self) -> None:
+        button = getattr(self, "_log_bottom_button", None)
+        view = getattr(self, "_log_view", None)
+        if button is None or view is None:
+            return
+        scrollbar = view.verticalScrollBar()
+        show = scrollbar.maximum() > 0 and scrollbar.value() < scrollbar.maximum()
+        button.setVisible(bool(show and not self._log_auto.isChecked()))
+
+    def _on_log_slider_moved(self, value: int) -> None:
+        view = getattr(self, "_log_view", None)
+        if view is None:
+            return
+        scrollbar = view.verticalScrollBar()
+        if value < scrollbar.maximum() and self._log_auto.isChecked():
+            # 用户主动上滚查看历史：自动暂停贴底，显示「回到底部」。
+            self._log_auto.blockSignals(True)
+            self._log_auto.setChecked(False)
+            self._log_auto.blockSignals(False)
+        self._update_log_bottom_button()
+
+    def _on_log_scroll_value(self, value: int) -> None:
+        if getattr(self, "_log_scroll_guard", False):
+            return
+        self._update_log_bottom_button()
+
+    def _on_log_auto_toggled(self, checked: bool) -> None:
+        if checked:
+            self._log_scroll_to_bottom()
         else:
-            scrollbar.setValue(anchor)
+            self._update_log_bottom_button()
+
+    def _log_scroll_to_bottom(self) -> None:
+        view = getattr(self, "_log_view", None)
+        if view is None:
+            return
+        scrollbar = view.verticalScrollBar()
+        self._log_scroll_guard = True
+        try:
+            scrollbar.setValue(scrollbar.maximum())
+        finally:
+            self._log_scroll_guard = False
+        self._log_auto.blockSignals(True)
+        self._log_auto.setChecked(True)
+        self._log_auto.blockSignals(False)
+        self._log_bottom_button.setVisible(False)
 
     def _refresh_logs(self) -> None:
         """按 seq 增量拉取；每帧没有新日志时只是一次整数比较。"""
@@ -2533,31 +2696,107 @@ class ControlPanel(QtWidgets.QWidget):
         latest = bus.latest_seq
         if latest <= self._log_seq:
             return
+        self._sync_log_sources()
         for entry in bus.tail(self._log_seq, limit=0):
             self._append_log_entry(entry)
         self._log_seq = latest
 
     def _reload_log_view(self) -> None:
-        """切换级别过滤时用缓冲区重建，历史日志也能按级别筛。"""
+        """切换级别/模块/关键词过滤时用缓冲区重建，历史日志也能筛。"""
         view = getattr(self, "_log_view", None)
         if view is None or self._log_bus is None:
             return
-        view.clear()
-        for entry in self._log_bus.entries():
-            self._append_log_entry(entry)
+        self._sync_log_sources()
+        self._log_scroll_guard = True
+        try:
+            view.clear()
+            self._log_last_key = None
+            for entry in self._log_bus.entries():
+                self._append_log_entry(entry)
+        finally:
+            self._log_scroll_guard = False
         self._log_seq = self._log_bus.latest_seq
+        self._update_log_bottom_button()
 
     def _copy_logs(self) -> None:
-        text = self._log_view.toPlainText()
+        cursor = self._log_view.textCursor()
+        if cursor.hasSelection():
+            text = cursor.selectedText().replace("\u2029", "\n")
+            scope = "选中日志"
+        else:
+            text = self._log_view.toPlainText()
+            scope = "当前筛选结果"
         QtWidgets.QApplication.clipboard().setText(text)
-        self._status(f"已复制 {len(text.splitlines())} 行日志", _OK)
+        self._status(f"已复制{scope} {len(text.splitlines())} 行日志", _OK)
+
+    def _export_logs(self) -> None:
+        """把当前筛选结果导出为 UTF-8 文本，不改动日志缓冲与磁盘原日志。"""
+        view = getattr(self, "_log_view", None)
+        if view is None:
+            return
+        text = view.toPlainText()
+        if not text.strip():
+            self._status("当前没有可导出的日志", _WARN)
+            return
+        base_dir = None if self._log_bus is None else self._log_bus.log_dir
+        target_dir = base_dir if base_dir is not None else self._config_dir / "logs"
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        default_path = target_dir / time.strftime("maplebot_export_%Y%m%d_%H%M%S.txt")
+        path, _selected = QtWidgets.QFileDialog.getSaveFileName(
+            self,
+            "导出当前筛选日志",
+            str(default_path),
+            "文本文件 (*.txt);;所有文件 (*)",
+        )
+        if not path:
+            return
+        try:
+            content = text if text.endswith("\n") else text + "\n"
+            Path(path).write_text(content, encoding="utf-8")
+        except OSError as exc:
+            self._status(f"导出日志失败：{type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._status(f"已导出 {len(text.splitlines())} 行日志到 {path}", _OK)
+
+    def _on_clear_logs_clicked(self) -> None:
+        """清空为不可撤销操作：首次点击进入 3 秒确认态。"""
+        now = time.perf_counter()
+        if now < getattr(self, "_log_clear_confirm_until", 0.0):
+            self._log_clear_confirm_until = 0.0
+            self._log_clear_button.setText("清空")
+            self._clear_logs()
+            return
+        self._log_clear_confirm_until = now + 3.0
+        self._log_clear_button.setText("确认清空？")
+        self._status("再次点击「确认清空？」清空日志视图与内存缓冲（日志文件保留）", _WARN)
+        QtCore.QTimer.singleShot(3200, self._restore_log_clear_button)
+
+    def _restore_log_clear_button(self) -> None:
+        now = time.perf_counter()
+        if now >= getattr(self, "_log_clear_confirm_until", 0.0):
+            self._log_clear_confirm_until = 0.0
+            button = getattr(self, "_log_clear_button", None)
+            if button is not None:
+                try:
+                    button.setText("清空")
+                except RuntimeError:
+                    pass
 
     def _clear_logs(self) -> None:
         self._log_view.clear()
+        self._log_last_key = None
         if self._log_bus is not None:
-            # 同时清空内存缓冲，避免切换级别过滤时旧日志又“复活”；文件保留。
+            # 同时清空内存缓冲，避免切换过滤条件时旧日志又“复活”；文件保留。
             self._log_bus.clear()
             self._log_seq = self._log_bus.latest_seq
+        self._log_clear_confirm_until = 0.0
+        button = getattr(self, "_log_clear_button", None)
+        if button is not None:
+            button.setText("清空")
+        self._update_log_bottom_button()
         self._status("日志视图已清空（日志文件保留）", _MUTED)
 
     def _open_log_dir(self) -> None:
