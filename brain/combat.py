@@ -179,6 +179,7 @@ class Combat:
         self._aoe_until = 0.0
         self._aoe_abort_until = 0.0
         self._turn_started_at = 0.0
+        self._aoe_turn_started_at = 0.0
         self._turn_block_until = 0.0
         self._last_skill = ""
         self.last_reason = ""
@@ -304,6 +305,7 @@ class Combat:
         self._aoe_until = 0.0
         self._aoe_abort_until = 0.0
         self._turn_started_at = 0.0
+        self._aoe_turn_started_at = 0.0
         self._turn_block_until = 0.0
         self._last_skill = ""
         self._cooldowns.clear()
@@ -329,6 +331,7 @@ class Combat:
         self._chase_hold_until = 0.0
         self._aoe_until = 0.0
         self._turn_started_at = 0.0
+        self._aoe_turn_started_at = 0.0
         # 瞬移确认窗属瞬态清掉；瞬移冷却按物理冷却保留（与技能冷却一致）。
         self._clear_teleport_active()
 
@@ -577,6 +580,7 @@ class Combat:
         self._locked_track_id = None
         self._lock_until = 0.0
         self._aoe_until = 0.0
+        self._aoe_turn_started_at = 0.0
 
     def _lock_facing(self, target: MonsterTarget | None, now: float) -> None:
         """技能前摇锁朝向：交给 CV 适配层，缺失时静默跳过（不影响出招）。"""
@@ -696,20 +700,21 @@ class Combat:
         """
         desired = stand.facing
         if desired not in (KEY_LEFT, KEY_RIGHT):
-            self._turn_started_at = 0.0
+            self._aoe_turn_started_at = 0.0
             return None
         current = self._current_facing(targets)
         if current not in (KEY_LEFT, KEY_RIGHT):
+            self._aoe_turn_started_at = 0.0
             return None
         if current == desired:
-            self._turn_started_at = 0.0
+            self._aoe_turn_started_at = 0.0
             return None
         if now < self._turn_block_until:
             return None
-        if self._turn_started_at <= 0.0:
-            self._turn_started_at = now
-        elif now - self._turn_started_at > self._p["turn_max_sec"]:
-            self._turn_started_at = 0.0
+        if self._aoe_turn_started_at <= 0.0:
+            self._aoe_turn_started_at = now
+        elif now - self._aoe_turn_started_at > self._p["turn_max_sec"]:
+            self._aoe_turn_started_at = 0.0
             self._turn_block_until = now + self._p["turn_block_sec"]
             return None
         request = KeyRequest(keys=(desired,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
@@ -777,17 +782,20 @@ class Combat:
         required = max(1, choice.skill.aoe_min_targets)
         if stand.count <= len(choice.targets) or stand.count < required:
             self._aoe_until = 0.0
+            self._aoe_turn_started_at = 0.0
             return None, stand  # 当前站位已是最优 / 挪位也达不到门槛，走常规决策
         delta = stand.x - player_cx
         arrived = abs(delta) < self._p["aoe_scan_step_px"]
-        # 到站（或正在转身）：朝向与最优站位朝向不一致时，先发转身键再出招。
+        # 到站（或 AoE 正在转身）：朝向与最优站位朝向不一致时，先发转身键再出招。
+        # AoE 转身计时独立于单目标转身计时，避免单目标转身未结束就误进 AoE 转身。
         # 转身过程中按方向键可能带来少量位移，期间不回头重新走位，避免走-转震荡。
-        if arrived or self._turn_started_at > 0.0:
+        if arrived or self._aoe_turn_started_at > 0.0:
             turn = self._aoe_turn_request(targets, choice, stand, now)
             if turn is not None:
                 return turn, stand
             if arrived:
                 self._aoe_until = 0.0
+                self._aoe_turn_started_at = 0.0
                 return None, stand
         if self._aoe_until <= 0.0:
             self._aoe_until = now + self._p["aoe_reposition_budget_sec"]

@@ -1018,9 +1018,59 @@ def combat_teleport_guard() -> str:
     return "确认窗内/完成后余震宽限保持护盾，到期自动失效，release 自然过期，reset 清零"
 
 
+def aoe_turn_timer_isolated() -> str:
+    """单目标转身计时不得串扰 AoE 走位：未到站不误触发 aoe_turn_*，AoE 计时独立清理。"""
+    combat = _combat()
+    turned = combat.update(_world([_monster(-15.0, track_id=1)]), 1.0)
+    if turned.reason != "turn_left":
+        raise AssertionError(f"应先进入单目标转身: {turned}")
+    if combat._turn_started_at <= 0.0:  # noqa: SLF001
+        raise AssertionError("单目标转身计时应已启动")
+    targets = [
+        _monster(-250.0, track_id=2),
+        _monster(-300.0, track_id=3),
+        _monster(-350.0, track_id=4),
+    ]
+    move = combat.update(_world(targets), 1.05)
+    if move.reason.startswith("aoe_turn"):
+        raise AssertionError(f"未到站不得因单目标转身计时误触发 AoE 转身: {move}")
+    if move.reason != "aoe_reposition" or move.request is None or tuple(move.request.keys) != ("left",):
+        raise AssertionError(f"未到站应继续 AoE 走位: {move}")
+    if combat._aoe_turn_started_at != 0.0:  # noqa: SLF001
+        raise AssertionError("AoE 转身计时不应被单目标转身启动")
+
+    # 到站后 AoE 转身启动，并在 arrived 完成 / release_control / reset / _clear_target 清零。
+    left_targets = [
+        _monster(-200.0, track_id=1),
+        _monster(-180.0, track_id=2),
+        _monster(-160.0, track_id=3),
+    ]
+    arrived = _combat()
+    res = arrived.update(_world(left_targets), 1.0)
+    if not res.reason.startswith("aoe_turn_"):
+        raise AssertionError(f"到站朝向不对应触发 AoE 转身: {res}")
+    if arrived._aoe_turn_started_at <= 0.0:  # noqa: SLF001
+        raise AssertionError("AoE 转身计时应已启动")
+    arrived.release_control()
+    if arrived._aoe_turn_started_at != 0.0:  # noqa: SLF001
+        raise AssertionError("release_control 应清 AoE 转身计时")
+
+    cleared = _combat()
+    cleared.update(_world(left_targets), 1.0)
+    cleared._clear_target()  # noqa: SLF001
+    if cleared._aoe_turn_started_at != 0.0:  # noqa: SLF001
+        raise AssertionError("_clear_target 应清 AoE 转身计时")
+
+    reset_combat = _combat()
+    reset_combat.update(_world(left_targets), 1.0)
+    reset_combat.reset()
+    if reset_combat._aoe_turn_started_at != 0.0:  # noqa: SLF001
+        raise AssertionError("reset 应清 AoE 转身计时")
+    return "单目标转身计时与 AoE 独立；未到站不误触发；release/reset/_clear_target 清零"
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
     ("combat_teleport_guard", combat_teleport_guard),
+    ("aoe_turn_timer", aoe_turn_timer_isolated),
     ("safety", safety_overrides_all),
     ("event", event_overrides_combat),
     ("combat", combat_overrides_patrol),
