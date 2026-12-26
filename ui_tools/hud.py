@@ -1898,6 +1898,35 @@ class VisionCanvas(QtWidgets.QWidget):
                     _OWNER_COLORS.get("Combat", _TEXT),
                 )
             )
+            features = combat.get("features")
+            if isinstance(features, dict) and features:
+                if features.get("clustering_enabled"):
+                    settle = float(features.get("clustering_settle_sec") or 0.0)
+                    cool = float(features.get("clustering_cooldown_sec") or 0.0)
+                    if reason == "cluster_settle" or settle > 0.0:
+                        cluster_text, cluster_color = f"聚怪 等待聚拢 {settle:.1f}s", _WARNING
+                    elif cool > 0.0:
+                        cluster_text, cluster_color = f"聚怪 冷却 {cool:.1f}s", _WARNING
+                    elif reason == "cluster_lure" or features.get("clustering_lure_active"):
+                        cluster_text, cluster_color = (
+                            "聚怪 走位中",
+                            _OWNER_COLORS.get("Combat", _TEXT),
+                        )
+                    else:
+                        cluster_text, cluster_color = "聚怪 待命", _MUTED
+                    left_items.append((cluster_text, cluster_color))
+                if features.get("teleport_enabled"):
+                    cool = float(features.get("teleport_cooldown_sec") or 0.0)
+                    tp_key = str(features.get("teleport_key") or "—")
+                    if features.get("teleport_active") or reason == "combat:teleport_confirm_wait":
+                        tp_text, tp_color = "瞬移 确认中", _OWNER_COLORS.get("Combat", _TEXT)
+                    elif cool > 0.0:
+                        tp_text, tp_color = f"瞬移 冷却 {cool:.1f}s", _WARNING
+                    elif not features.get("teleport_available"):
+                        tp_text, tp_color = "瞬移 不可用", _MUTED
+                    else:
+                        tp_text, tp_color = f"瞬移 就绪({tp_key})", _TEXT
+                    left_items.append((tp_text, tp_color))
         if self._status:
             left_items.append((self._status, _MUTED))
         if self._blank_since is not None:

@@ -732,27 +732,38 @@ class ControlPanel(QtWidgets.QWidget):
         # 法师系职业专属：瞬移开关 + 瞬移技能按键（勾选且填有效按键后保存即启用瞬移寻路/打怪）。
         self._teleport_row = QtWidgets.QWidget()
         self._teleport_row.setObjectName("row")
-        teleport_layout = QtWidgets.QHBoxLayout(self._teleport_row)
+        teleport_layout = QtWidgets.QVBoxLayout(self._teleport_row)
         teleport_layout.setContentsMargins(0, 0, 0, 0)
-        teleport_layout.setSpacing(SPACE_SM)
+        teleport_layout.setSpacing(4)
+        teleport_top = QtWidgets.QHBoxLayout()
+        teleport_top.setSpacing(SPACE_SM)
         self._teleport_enabled_check = self._check("启用法师瞬移寻路打怪", False)
         self._teleport_enabled_check.setToolTip(
             "仅法师系职业显示；勾选并填写有效的瞬移技能按键后保存即启用瞬移寻路与打怪"
         )
         self._teleport_enabled_check.toggled.connect(self._on_teleport_toggled)
-        teleport_layout.addWidget(self._teleport_enabled_check)
-        teleport_layout.addWidget(QtWidgets.QLabel("瞬移技能按键"))
+        teleport_top.addWidget(self._teleport_enabled_check)
+        teleport_top.addWidget(QtWidgets.QLabel("瞬移技能按键"))
         self._teleport_key_edit = self._line()
         self._teleport_key_edit.setPlaceholderText("如 e / q / r")
         self._teleport_key_edit.setFixedWidth(96)
-        self._teleport_key_edit.setToolTip("填写游戏内的瞬移技能键（单键，支持 shift→lshift 等别名）")
-        teleport_layout.addWidget(self._teleport_key_edit)
+        self._teleport_key_edit.setToolTip(
+            "填写游戏内的瞬移技能键（单键，支持 shift→lshift 等别名）；"
+            "留空且未勾选时仅关闭瞬移并保留原按键"
+        )
+        teleport_top.addWidget(self._teleport_key_edit)
         self._teleport_hint = QtWidgets.QLabel("勾选并填写按键后保存即生效")
         self._teleport_hint.setObjectName("summary")
         self._teleport_hint.setSizePolicy(
             QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
         )
-        teleport_layout.addWidget(self._teleport_hint, 1)
+        teleport_top.addWidget(self._teleport_hint, 1)
+        teleport_layout.addLayout(teleport_top)
+        self._teleport_status_label = self._hint("瞬移运行态：等待快照…")
+        self._teleport_status_label.setToolTip(
+            "实时显示瞬移是否可用、冷却剩余与当前动作（来自只读运行快照）"
+        )
+        teleport_layout.addWidget(self._teleport_status_label)
         self._teleport_row.setVisible(False)
         job_body.addWidget(self._teleport_row)
         # 常用开关放首屏：安全锁 / 地图事件 / 打怪总开关。
@@ -2703,6 +2714,52 @@ class ControlPanel(QtWidgets.QWidget):
         if info.get("knockback_hold"):
             parts.append("击退守卫中")
         self._buff_status.setText("Buff 状态：" + " | ".join(parts))
+
+    def _refresh_feature_status(self, snapshot) -> None:
+        """聚怪定位 / 法师瞬移运行态标签：只读 snapshot.combat，不反向触达引擎。"""
+        combat = getattr(snapshot, "combat", None)
+        combat = combat if isinstance(combat, dict) else {}
+        features = combat.get("features")
+        features = features if isinstance(features, dict) else {}
+        reason = str(combat.get("reason") or "")
+        cluster_label = getattr(self, "_cluster_status_label", None)
+        if cluster_label is not None:
+            if not features:
+                cluster_text = "聚怪运行态：等待快照…"
+            elif not features.get("clustering_enabled"):
+                cluster_text = "聚怪运行态：未启用"
+            elif reason == "cluster_settle" or float(features.get("clustering_settle_sec") or 0.0) > 0.0:
+                settle = float(features.get("clustering_settle_sec") or 0.0)
+                cluster_text = f"聚怪运行态：到达簇中心等待聚拢（剩余 {settle:.1f}s）"
+            elif float(features.get("clustering_cooldown_sec") or 0.0) > 0.0:
+                cooldown = float(features.get("clustering_cooldown_sec") or 0.0)
+                cluster_text = f"聚怪运行态：失败冷却中（剩余 {cooldown:.1f}s）"
+            elif reason == "cluster_lure" or features.get("clustering_lure_active"):
+                cluster_text = f"聚怪运行态：走位聚怪中（原因 {reason or '—'}）"
+            else:
+                names = int(features.get("clustering_names") or 0)
+                scope = "所有怪物" if names == 0 else f"{names} 个指定怪物"
+                cluster_text = f"聚怪运行态：待命（未触发，适配 {scope}）"
+            if cluster_label.text() != cluster_text:
+                cluster_label.setText(cluster_text)
+        tp_label = getattr(self, "_teleport_status_label", None)
+        if tp_label is not None:
+            if not features:
+                tp_text = "瞬移运行态：等待快照…"
+            elif not features.get("teleport_enabled"):
+                tp_text = "瞬移运行态：未启用（勾选并填写按键后保存即生效）"
+            elif not features.get("teleport_available"):
+                tp_text = "瞬移运行态：已启用但当前不可用（蓝量不足/配置异常/地图不支持）"
+            elif reason == "combat:teleport_confirm_wait" or features.get("teleport_active"):
+                tp_text = "瞬移运行态：确认位移中…"
+            elif float(features.get("teleport_cooldown_sec") or 0.0) > 0.0:
+                cooldown = float(features.get("teleport_cooldown_sec") or 0.0)
+                tp_text = f"瞬移运行态：冷却中（剩余 {cooldown:.1f}s）"
+            else:
+                key = str(features.get("teleport_key") or "—")
+                tp_text = f"瞬移运行态：就绪（按键 {key}）"
+            if tp_label.text() != tp_text:
+                tp_label.setText(tp_text)
 
     def _refresh_calibration(self, snapshot) -> None:
         info = (getattr(snapshot, "runtime", None) or {}).get("calibration") or {}
