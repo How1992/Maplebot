@@ -123,9 +123,7 @@
         "cooldown_ms": 0.0,
         "priority": 10,
         "aoe_min_targets": 1,
-        "target_names": [
-          "小幽灵"
-        ]
+        "target_names": []
       },
       {
         "skill_id": 2001005,
