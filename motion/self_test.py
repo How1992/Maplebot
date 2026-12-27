@@ -1096,6 +1096,107 @@ def teleport_reset_clears_transient() -> str:
     return "交还重置/ reset 清理瞬移瞬态与冷却，恢复后可立即再次瞬移"
 
 
+def sync_external_clock_single_decrement() -> str:
+    """_sync_external_clock(now) 只前移 _now：冷却/保护窗剩余恰好减少 gap（禁止双倍扣减）。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    world = _world(200.0, 300.0, plat_id=0)
+    first = nav.update(world, _DT)
+    if first.reason != "teleport":
+        raise AssertionError(f"首帧应发向上瞬移: {first}")
+    cd0 = nav.teleport_cooldown_remaining()
+    gd0 = nav.teleport_guard_remaining()
+    if cd0 <= 0.3 or gd0 <= 0.05:
+        raise AssertionError(f"发射后冷却/保护窗应足够做 0.3s 断言: cd={cd0} gd={gd0}")
+    ctx = nav._ctx  # noqa: SLF001
+    if ctx is None:
+        raise AssertionError("发射后应保留步骤上下文")
+    progress0 = ctx.progress_ts
+    stuck0 = ctx.stuck_ts
+    gap = 0.3
+    nav._sync_external_clock(nav._now + gap)  # noqa: SLF001
+    cd1 = nav.teleport_cooldown_remaining()
+    gd1 = nav.teleport_guard_remaining()
+    if abs((cd0 - cd1) - gap) > 1e-6:
+        raise AssertionError(
+            f"冷却应恰好减少 {gap:.2f}s（双倍扣减会变成 {2 * gap:.2f}s）: {cd0:.3f}->{cd1:.3f}"
+        )
+    if abs((gd0 - gd1) - gap) > 1e-6:
+        raise AssertionError(
+            f"位移识别窗应恰好减少 {gap:.2f}s: {gd0:.3f}->{gd1:.3f}"
+        )
+    if abs((ctx.progress_ts - progress0) - gap) > 1e-6 or abs((ctx.stuck_ts - stuck0) - gap) > 1e-6:
+        raise AssertionError(
+            f"相对锚点应同步前移 {gap:.2f}s: progress {progress0:.3f}->{ctx.progress_ts:.3f} "
+            f"stuck {stuck0:.3f}->{ctx.stuck_ts:.3f}"
+        )
+    return "外部时钟补 gap 后冷却/保护窗剩余恰好减少 gap，相对锚点同步前移（无双重扣减）"
+
+
+def teleport_stand_gate() -> str:
+    """TELEPORT 发射前站稳门禁：空中/挂绳/|vy| 过大时等待 teleport_stand_wait，不发射。"""
+    world = _world(200.0, 300.0, plat_id=0)
+    cases = (
+        ("in_air", _world(200.0, 290.0, plat_id=None)),
+        ("on_rope", _world(200.0, 300.0, plat_id=0, rope_id=2)),
+        ("vy_fall", _world(200.0, 300.0, vy=180.0, plat_id=0)),
+        ("vy_rise", _world(200.0, 300.0, vy=-120.0, plat_id=0)),
+    )
+    for name, bad_world in cases:
+        nav = Navigator(params=_params(), teleport=_teleport_cfg())
+        nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+        waited = nav.update(bad_world, _DT)
+        if waited.reason != "teleport_stand_wait" or waited.state != EXEC:
+            raise AssertionError(f"{name} 未站稳时应等待 teleport_stand_wait: {waited}")
+        if "e" in waited.keys or waited.keys:
+            raise AssertionError(f"{name} 等待期间必须松键不发射瞬移: {waited.keys}")
+        launched = None
+        for _ in range(5):
+            frame = nav.update(world, _DT)
+            if frame.reason == "teleport" and frame.keys == ("up", "e"):
+                launched = frame
+                break
+        if launched is None:
+            raise AssertionError(f"{name} 落回平台站稳后应正常发射向上瞬移")
+    return "空中/挂绳/垂直速度过大等待 teleport_stand_wait 不发射，站稳后正常发射"
+
+
+def teleport_reset_keeps_active_windows() -> str:
+    """交还重置保留未过期的瞬移冷却/位移识别窗，仅清已过期的。"""
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    world = _world(200.0, 300.0, plat_id=0)
+    first = nav.update(world, _DT)
+    if first.reason != "teleport":
+        raise AssertionError(f"首帧应发瞬移: {first}")
+    cd0 = nav.teleport_cooldown_remaining()
+    gd0 = nav.teleport_guard_remaining()
+    if cd0 <= 0.2 or gd0 <= 0.05:
+        raise AssertionError(f"发射后应有未过期冷却/保护窗: cd={cd0} gd={gd0}")
+    shift = 0.1
+    nav.reset_transient_state_on_resume(nav._now + shift)  # noqa: SLF001
+    if nav.plan is not None or nav.state != IDLE:
+        raise AssertionError("交还重置应丢弃旧路线并回 IDLE")
+    cd1 = nav.teleport_cooldown_remaining()
+    gd1 = nav.teleport_guard_remaining()
+    if abs(cd1 - (cd0 - shift)) > 1e-6:
+        raise AssertionError(f"未过期冷却应保留剩余 {cd0 - shift:.3f}s，实际 {cd1:.3f}s")
+    if abs(gd1 - (gd0 - shift)) > 1e-6:
+        raise AssertionError(f"未过期位移识别窗应保留剩余 {gd0 - shift:.3f}s，实际 {gd1:.3f}s")
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    blocked = nav.update(world, _DT)
+    if blocked.reason != "teleport_cooldown_wait" or "e" in blocked.keys:
+        raise AssertionError(f"保留冷却期内重置后不得立刻白按瞬移: {blocked}")
+    nav.reset_transient_state_on_resume(nav._now + 5.0)  # noqa: SLF001
+    if nav.teleport_cooldown_remaining() != 0.0 or nav.teleport_guard_remaining() != 0.0:
+        raise AssertionError("已过期的冷却/位移识别窗应被清零")
+    nav.set_plan(RoutePlan(steps=[_teleport_step()]))
+    ready = nav.update(world, _DT)
+    if ready.reason != "teleport":
+        raise AssertionError(f"过期重置后应可立即再次瞬移: {ready}")
+    return "交还重置保留未过期冷却/位移识别窗（不白按），过期后清零可立即瞬移"
+
+
 def walk_teleport_accel() -> str:
     """WALK 长距离瞬移加速：全部条件满足才触发；贴边/距离不足/速度大/无边界/MP 不足均不触发。"""
     params = _params()
@@ -1431,6 +1532,9 @@ _TESTS = (
     ("teleport_failed", teleport_confirm_timeout),
     ("teleport_unavailable", teleport_unavailable_replans),
     ("teleport_reset", teleport_reset_clears_transient),
+    ("teleport_reset_active", teleport_reset_keeps_active_windows),
+    ("teleport_stand_gate", teleport_stand_gate),
+    ("clock_sync_single", sync_external_clock_single_decrement),
     ("teleport_phase", teleport_phase_timing),
     ("walk_teleport", walk_teleport_accel),
     ("static_align", static_edge_alignment),

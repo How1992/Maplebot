@@ -1932,6 +1932,96 @@ def spawn_waypoints_generation() -> str:
     return f"3 个猎区/航点，1 个悬空点被忽略，平台={sorted({w['plat_id'] for w in waypoints})}"
 
 
+def cross_map_types_generic() -> str:
+    """跨图泛化：多层梯绳图 + 低落差平地图 × 有/无瞬移 两套能力，编译/寻路/自动航点零报错零死锁。"""
+    import json
+    import tempfile
+    from pathlib import Path as _Path
+
+    from planner.path_planner import PathPlanner, load_planner_params
+    from planner.spawn_waypoints import auto_waypoints_for_map
+
+    base = _params()
+    tp_on = replace(
+        base,
+        teleport_enabled=True,
+        teleport_vertical_enabled=True,
+        teleport_vertical_up_dist_px=130.0,
+        teleport_vertical_land_snap_px=18.0,
+        teleport_edge_penalty_px=60.0,
+        teleport_cost_scale=0.55,
+        teleport_min_rise_px=75.0,
+    )
+    tp_off = replace(tp_on, teleport_enabled=False)
+
+    # 地图1：多层梯绳图（三段平台 + 两段两端锚定绳梯，层间距 180 跳不上去）。
+    rope_payload = _payload(
+        [
+            _fh(0, 300, 500, 300),
+            _fh(0, 120, 500, 120),
+            _fh(0, -60, 500, -60),
+        ],
+        ladders=[
+            {"x": 200, "y1": 120, "y2": 300, "l": 1},
+            {"x": 350, "y1": -60, "y2": 120, "l": 1},
+        ],
+    )
+    # 地图2：低落差平地图（长平台 + 低一档平台，无绳梯，只能走/跳/下落）。
+    flat_payload = _payload(
+        [
+            _fh(0, 300, 1000, 300),
+            _fh(600, 360, 1000, 360),
+        ]
+    )
+
+    for name, payload in (("多层梯绳图", rope_payload), ("低落差平地图", flat_payload)):
+        for label, params in (("有瞬移", tp_on), ("无瞬移", tp_off)):
+            compiled = compile_map(payload, params)
+            planner = PathPlanner(compiled, params=load_planner_params())
+            planner.set_mobility_available("teleport", bool(params.teleport_enabled))
+            mains = sorted(compiled.main_platforms(), key=lambda p: p.y_max)
+            lower = mains[-1]
+            if name == "多层梯绳图":
+                start = _state(100.0, 300.0, lower.plat_id)
+                target = (100.0, -60.0)
+                plan = planner.plan(start, target, _pid(compiled, 100, -60))
+            else:
+                start = _state(200.0, 300.0, lower.plat_id)
+                target = (800.0, 360.0)
+                plan = planner.plan(start, target, _pid(compiled, 800, 360))
+            if not plan.steps:
+                raise AssertionError(f"{name}/{label}: 应给出可行路线（零孤立死锁）")
+            if not params.teleport_enabled and any(
+                step.action == ACTION_TELEPORT for step in plan.steps
+            ):
+                raise AssertionError(f"{name}/{label}: 无瞬移能力时不得规划 TELEPORT 步骤")
+            if not planner.reachable_platforms(lower.plat_id):
+                raise AssertionError(f"{name}/{label}: reachable_platforms 不应为空")
+
+    # 自动航点：平地图按 spawn_profile 从刷怪点生成猎区航点；缺刷怪数据时优雅返回空。
+    flat_compiled = compile_map(flat_payload, tp_on)
+    with tempfile.TemporaryDirectory() as tmp:
+        spawns = {
+            "spawns": [
+                {"mob_id": 100100, "x": 300, "cy": 300},
+                {"mob_id": 100100, "x": 360, "cy": 300},
+                {"mob_id": 120100, "x": 800, "cy": 360},
+            ]
+        }
+        (_Path(tmp) / "1.json").write_text(json.dumps(spawns), encoding="utf-8")
+        waypoints, stats = auto_waypoints_for_map(flat_compiled, 1, spawns_root=tmp)
+        if not waypoints:
+            raise AssertionError(f"有刷怪数据时应自动生成航点: {stats}")
+        for wp in waypoints:
+            platform = flat_compiled.platform(int(wp["plat_id"]))
+            if platform is None or not platform.is_main:
+                raise AssertionError(f"自动航点应落在主平台上: {wp}")
+        missing, miss_stats = auto_waypoints_for_map(flat_compiled, 999999, spawns_root=tmp)
+        if missing or miss_stats.get("reason") != "no_spawns":
+            raise AssertionError(f"无刷怪数据时应优雅返回空: {missing} {miss_stats}")
+    return "多层梯绳图/低落差平地图 × 有/无瞬移：编译与寻路均正常；自动航点生成与缺失降级正常"
+
+
 _TESTS = (
     ("merge", merge_semantics),
     ("decor", decor_removal),
@@ -1976,6 +2066,7 @@ _TESTS = (
     ("plan_component", planner_component_gate),
     ("planner_reachability", planner_reachability),
     ("spawn_waypoints", spawn_waypoints_generation),
+    ("cross_map", cross_map_types_generic),
 )
 
 

@@ -316,6 +316,36 @@ def _load_spawns(path: Path) -> list[dict]:
     return [item for item in spawns if isinstance(item, dict)]
 
 
+def auto_waypoints_for_map(
+    compiled_map,
+    map_id: int,
+    *,
+    spawns_root: Path | str | None = None,
+    spawn_profile_path: Path | str | None = None,
+) -> tuple[list[dict], dict]:
+    """已编译拓扑 + ``data/spawns/<map_id>.json`` → 按 ``spawn_profile`` 自动生成航点。
+
+    供运行时在「该图没有手写航点」时按刷怪数据自动兜底巡逻；任何缺失/损坏
+    （无刷怪文件、刷怪点无法投影到主平台、spawn_profile 缺失）都优雅返回
+    空列表与原因，不抛异常、不阻塞主循环。
+    """
+    root = Path(spawns_root) if spawns_root is not None else DEFAULT_SPAWN_ROOT
+    spawn_file = root / f"{int(map_id)}.json"
+    if not spawn_file.is_file():
+        return [], {"reason": "no_spawns"}
+    try:
+        spawns = _load_spawns(spawn_file)
+        if not spawns:
+            return [], {"reason": "no_spawns"}
+        params = load_spawn_params(spawn_profile_path)
+        waypoints, stats = generate_waypoints(compiled_map, spawns, params)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [], {"reason": f"error:{type(exc).__name__}"}
+    if not waypoints:
+        return [], {"reason": "no_zone", **stats}
+    return waypoints, stats
+
+
 def _build_entry(task: tuple) -> dict:
     """单张地图：刷怪点 → 猎区 → 巡逻航点。"""
     map_id, spawn_file, map_file, spawn_params, compiler_params = task

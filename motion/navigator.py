@@ -154,7 +154,12 @@ def disabled_teleport_params() -> dict:
 def load_teleport_params(
     path: Path | str | None = None, *, section: dict | None = None
 ) -> dict:
-    """读取可选 ``teleport`` 段；缺失返回 disabled（老配置/夹具行为不变）。"""
+    """读取可选 ``teleport`` 段（旧 physics_profile 只读兼容回退）；缺失返回 disabled。
+
+    生产链路以 ``character_profile.json`` 的 ``mobility`` 段为唯一真源：
+    runtime 用 ``mobility_profile.load_mobility_config`` 加载后经 ``Navigator(teleport=...)``
+    注入；本函数仅供离线单测/旧配置夹具回退使用，避免双份配置漂移。
+    """
     if section is None:
         target = Path(path) if path is not None else DEFAULT_PROFILE_PATH
         profile = json.loads(target.read_text(encoding="utf-8"))
@@ -442,7 +447,9 @@ class Navigator:
           —— 放完位移技能或被怪击退后，角色已经不在原计划的位置上，
           继续按旧边执行会直接掉台；
         - 时间基准用外部 ``now`` 续接，不复位 ``_now``，
-          避免看门狗/保护窗因时间归零而瞬间误触发。
+          避免看门狗/保护窗因时间归零而瞬间误触发；
+        - 未过期的瞬移冷却与位移识别窗必须保留（仅清已过期的），
+          避免刚发出瞬移就被交还/重置后按冷却归零又白按一次。
 
         清空 ``plan`` 后，主循环下一帧会重新选航点并 REPLAN，即「强制重新对齐」。
         """
@@ -451,9 +458,10 @@ class Navigator:
         self._ctx = None
         self._last = NavResult(IDLE, (), 0, 0)
         self._now = max(self._now, float(now))
-        # 清瞬移确认窗/起始坐标（随 ctx 丢弃）、瞬移冷却与位移识别窗，交还后重新对齐。
-        self._teleport_cooldown_until = 0.0
-        self._teleport_guard_until = 0.0
+        if self._teleport_cooldown_until <= self._now:
+            self._teleport_cooldown_until = 0.0
+        if self._teleport_guard_until <= self._now:
+            self._teleport_guard_until = 0.0
         self._last_teleport_at = 0.0
         self._last_teleport_direction = ""
 
@@ -466,13 +474,15 @@ class Navigator:
     # ---- 每帧推进 -------------------------------------------------------
 
     def _sync_external_clock(self, now: float) -> None:
-        """把外部绝对时钟的间隔补进冷却/保护窗，但不计入步骤超时与看门狗。
+        """把外部绝对时钟的间隔补进 ``_now``，但不计入步骤超时与看门狗。
 
         Runtime 在 Combat 掌权期间不会调用 ``update``；若只靠累计 dt，出招期间的真实
         时间不会流逝，瞬移冷却与攻击后摇阻塞会顺延到交还之后（每轮出招后白等 0.3s+，
-        实测显著压低瞬移频率）。这里把外部时钟多出来的间隔补到 ``_now`` 与真实时间窗
-        （冷却/阻塞/保护窗）上，同时把 ``progress_ts``/``stuck_ts`` 同步前移，
-        保持无进展看门狗只统计 Patrol 掌权时间。
+        实测显著压低瞬移频率）。这里把外部时钟多出来的间隔补到 ``_now`` 上：
+        - 所有绝对截止时刻（冷却/后摇阻塞/保护窗/各阶段 until）与 ``_now`` 同一时间轴，
+          ``_now`` 前移 gap 后它们自然流逝，**禁止再 -= gap**（否则双倍扣减）；
+        - 仅 ``progress_ts``/``stuck_ts``/``settle_entered``/``src_mismatch_at`` 这类
+          「相对起点」锚点同步前移，保持无进展看门狗只统计 Patrol 掌权时间。
         """
         try:
             gap = float(now) - self._now
@@ -481,9 +491,6 @@ class Navigator:
         if gap <= 1e-6:
             return
         self._now += gap
-        self._jump_block_until -= gap
-        self._teleport_cooldown_until -= gap
-        self._teleport_guard_until -= gap
         ctx = self._ctx
         if ctx is not None:
             ctx.progress_ts += gap
@@ -491,19 +498,6 @@ class Navigator:
             ctx.settle_entered += gap
             if ctx.src_mismatch_at > 0.0:
                 ctx.src_mismatch_at += gap
-            ctx.guard_until -= gap
-            ctx.reverse_until -= gap
-            ctx.landing_hold_until -= gap
-            ctx.tap_until -= gap
-            ctx.disembark_until -= gap
-            ctx.tp_pre_until -= gap
-            ctx.tp_until -= gap
-            ctx.tp_post_until -= gap
-            ctx.tp_confirm_until -= gap
-            ctx.jump_until -= gap
-            ctx.takeoff_confirm_until -= gap
-            ctx.grab_probe_deadline -= gap
-            ctx.climb_jump_at -= gap
 
     def update(self, world: WorldState, dt: float, now: float | None = None) -> NavResult:
         dt = max(0.0, float(dt))
@@ -1212,6 +1206,15 @@ class Navigator:
             if self._now < self._teleport_cooldown_until:
                 self._hold_progress_timers(ctx)
                 return self._emit(ctx, EXEC, self._actions.release(), "teleport_cooldown_wait")
+            # 站稳门禁：空中/挂绳中/垂直速度过大（刚起跳/下落/被击飞）时不发射向上瞬移，
+            # 等角色真正落回平台站稳再按，避免瞬移键被吞后白跑确认窗与冷却。
+            if not (
+                world.plat_id is not None
+                and world.rope_id is None
+                and abs(float(world.vy)) <= float(self._teleport.get("stand_max_vy_px", 40.0))
+            ):
+                self._hold_progress_timers(ctx)
+                return self._emit(ctx, EXEC, self._actions.release(), "teleport_stand_wait")
             ctx.jumped = True
             ctx.tp_x0 = float(world.wx)
             ctx.tp_y0 = float(world.wy)
@@ -1377,7 +1380,8 @@ class Navigator:
         if direction == 0:
             return None
         if self._teleport_landing_safe is not None:
-            land_x = float(world.wx) + direction * float(tp["horizontal_dist_px"])
+            # 与 horizontal_teleport_direction() 同一坐标基准：用已校验有限值的 eff_x（cur_x）。
+            land_x = cur_x + direction * float(tp["horizontal_dist_px"])
             try:
                 if not bool(self._teleport_landing_safe(int(world.plat_id), land_x)):
                     return None

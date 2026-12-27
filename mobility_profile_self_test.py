@@ -360,6 +360,222 @@ def teleport_policy_thresholds() -> str:
     return "普通 walk_min/prefer 138+安全边界/速度缩放/无边界保护正确，冷却与按压随机落在配置区间"
 
 
+def job_a_teleport_runtime_matrix() -> str:
+    """职业A(牧师230，character_profile.mobility 唯一真源)：跨平台/同平台瞬移正常触发，
+    且受 min_mp_pct 门禁、站稳门禁、平台边距约束。"""
+    from types import SimpleNamespace
+
+    from contracts import RoutePlan, RouteStep, StatusBar, WorldState
+    from mobility_profile import (
+        load_mobility_config,
+        mobility_available,
+        teleport_compiled_capable,
+    )
+    from motion.navigator import Navigator, load_navigator_params
+    from planner.map_compiler import compute_signature, load_compiler_params
+    from runtime import BotRuntime
+
+    cfg = load_mobility_config()
+    if not (mobility_available(cfg) and teleport_compiled_capable(cfg)):
+        raise AssertionError("职业A(230) 默认 mobility 应可用且可生成 TELEPORT 边")
+    key = str(cfg.get("key") or "")
+    if not key or float(cfg.get("min_mp_pct", 0.0)) <= 0.0:
+        raise AssertionError("职业A 默认配置应带有效按键与 min_mp_pct 阈值")
+
+    params = load_navigator_params()
+    world = WorldState(
+        wx=100.0, wy=300.0, vx=0.0, vy=0.0, eff_x=100.0, plat_id=0, rope_id=None
+    )
+    walk_step = RouteStep(
+        action="WALK",
+        src_plat_id=0,
+        dst_plat_id=0,
+        src_x=100.0,
+        src_y=300.0,
+        dst_x=700.0,
+        dst_y=300.0,
+        takeoff_range=None,
+        land_x_range=None,
+        launch_span=600.0,
+        rope_id=None,
+        is_static=True,
+        cost=600.0,
+    )
+
+    def make_nav(available: bool = True, bounds=(0.0, 1000.0)) -> Navigator:
+        nav = Navigator(params=params, teleport=cfg)
+        nav.set_platform_bounds(lambda plat_id: bounds if plat_id == 0 else None)
+        nav.set_teleport_available(available)
+        nav.set_plan(RoutePlan(steps=[walk_step]))
+        return nav
+
+    # 1) 同平台机会瞬移：长距离 WALK 触发瞬移键（按键来自 character_profile.mobility）
+    def press_via_tp(nav: Navigator) -> bool:
+        """连续推进若干帧，观察是否真实按下瞬移键（按键序列：方向前置 → 方向+瞬移键）。"""
+        for _ in range(12):
+            frame = nav.update(world, 0.02)
+            if frame.reason == "teleport" and key in frame.keys:
+                return True
+        return False
+
+    if not press_via_tp(make_nav()):
+        raise AssertionError("职业A 同平台长距离应触发机会瞬移并按下瞬移键")
+
+    # 2) min_mp_pct 门禁：状态栏 MP 低于阈值时 runtime 关闭瞬移可用性
+    nav = make_nav()
+    stub = SimpleNamespace(
+        _teleport_params=cfg,
+        teleport_error="",
+        _teleport_available=True,
+        _navigator=nav,
+        _planner=None,
+    )
+    low_bar = StatusBar(
+        ts=1.0, hp_pct=90.0, mp_pct=max(0.0, float(cfg["min_mp_pct"]) - 5.0), available=True
+    )
+    BotRuntime._update_teleport_availability(stub, replace(world, status_bar=low_bar))
+    if stub._teleport_available or nav.teleport_available:
+        raise AssertionError("MP 低于 min_mp_pct 时应关闭瞬移可用性（零耗蓝超支）")
+    blocked = make_nav(available=False).update(world, 0.02)
+    if key in blocked.keys or blocked.reason.startswith("teleport"):
+        raise AssertionError(f"瞬移不可用时不得按瞬移键: {blocked}")
+
+    # 3) 平台边距约束：预测落点进入平台安全边距（walk_edge_margin_px）内不触发
+    margin = float(cfg.get("walk_edge_margin_px", 0.0))
+    dist = float(cfg["horizontal_dist_px"])
+    narrow_edge = 100.0 + dist + margin - 10.0
+    narrow_nav = make_nav(bounds=(0.0, narrow_edge))
+    narrow = narrow_nav.update(world, 0.02)
+    if key in narrow.keys or narrow.reason.startswith("teleport"):
+        raise AssertionError(f"落点进入平台安全边距内不得瞬移: {narrow}")
+
+    # 4) 站稳门禁：竖直速度超 stand_max_vy_px 时等待不发射，站稳后才发
+    tp_step = RouteStep(
+        action="TELEPORT",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=200.0,
+        src_y=300.0,
+        dst_x=200.0,
+        dst_y=150.0,
+        takeoff_range=(190.0, 210.0),
+        land_x_range=(190.0, 210.0),
+        launch_span=0.0,
+        rope_id=None,
+        is_static=True,
+        cost=0.0,
+    )
+    vnav = Navigator(params=params, teleport=cfg)
+    vnav.set_teleport_available(True)
+    vnav.set_plan(RoutePlan(steps=[tp_step]))
+    moving = WorldState(
+        wx=200.0,
+        wy=300.0,
+        vx=0.0,
+        vy=float(cfg.get("stand_max_vy_px", 40.0)) + 60.0,
+        eff_x=200.0,
+        plat_id=0,
+        rope_id=None,
+    )
+    wait = vnav.update(moving, 0.02)
+    if wait.reason != "teleport_stand_wait" or key in wait.keys:
+        raise AssertionError(f"未站稳（|vy| 超限）应等待不发射瞬移: {wait}")
+    standing = WorldState(
+        wx=200.0, wy=300.0, vx=0.0, vy=0.0, eff_x=200.0, plat_id=0, rope_id=None
+    )
+    fired = False
+    for _ in range(12):
+        frame = vnav.update(standing, 0.02)
+        if frame.reason == "teleport" and key in frame.keys:
+            fired = True
+            break
+    if not fired:
+        raise AssertionError("站稳后应正常发射向上瞬移（方向前置后按 方向+瞬移键）")
+
+    # 5) 切按键不改构图签名（零脏缓存）：按键只在运行期使用，不参与编译参数
+    compile_params = load_compiler_params()
+    if compile_params.teleport_enabled is not True:
+        raise AssertionError("职业A 默认配置应使编译门禁 teleport_enabled=True")
+    map_path = ROOT / "data" / "maps" / "103000200.json"
+    if not map_path.is_file():
+        map_path = ROOT / "data" / "maps" / "100000000.json"
+    sig = compute_signature(map_path, compile_params)
+    if compute_signature(map_path, replace(compile_params)) != sig:
+        raise AssertionError("相同编译参数签名应稳定")
+    return "职业A：同平台瞬移触发/MP 阈值禁按/平台边距拒绝/未站稳等待/站稳发射/签名稳定"
+
+
+def job_b_no_teleport_chain() -> str:
+    """职业B(战士100/一转法师200 无瞬移)：mobility 不可用、TELEPORT 边被完全过滤、
+    基础走跳爬寻路零异常且不产生 TELEPORT 步骤。"""
+    from dataclasses import replace as _replace
+
+    from contracts import WorldState
+    from mobility_profile import (
+        job_supports_teleport,
+        mobility_available,
+        normalize_mobility_section,
+        teleport_compiled_capable,
+    )
+    from planner.map_compiler import compile_map, load_compiler_params
+    from planner.path_planner import PathPlanner, load_planner_params
+
+    real_char = json.loads(
+        (ROOT / "config" / "character_profile.json").read_text(encoding="utf-8")
+    )
+    mobility = normalize_mobility_section(real_char["mobility"])
+    for job_id in (100, 200):
+        if job_supports_teleport(job_id):
+            raise AssertionError(f"职业 {job_id} 不应拥有瞬移技能")
+        tagged = dict(mobility, job_supports_teleport=job_supports_teleport(job_id))
+        if mobility_available(tagged) or teleport_compiled_capable(tagged):
+            raise AssertionError(f"职业 {job_id} 即使 mobility 启用+设键也不得判定瞬移可用/生成瞬移边")
+
+    # 运行期门禁：即便产物含 TELEPORT 边（如由法师角色编译），无瞬移职业也必须全部过滤。
+    params = _replace(
+        load_compiler_params(),
+        walk_speed=134.4,
+        gravity=2020.0,
+        jump_vy0=-564.0,
+        teleport_enabled=True,
+        teleport_horizontal_dist_px=0.0,
+        teleport_vertical_enabled=True,
+        teleport_vertical_up_dist_px=250.0,
+        teleport_vertical_down_dist_px=0.0,
+        teleport_vertical_land_snap_px=10.0,
+        teleport_edge_penalty_px=60.0,
+    )
+    payload = {
+        "map_id": 1,
+        "name": "no-teleport-fixture",
+        "footholds": [
+            {"x1": 0, "y1": 200, "x2": 200, "y2": 200},
+            {"x1": 0, "y1": -50, "x2": 200, "y2": -50},
+        ],
+        "ladders": [],
+    }
+    compiled = compile_map(payload, params)
+    if not any(edge.action == "TELEPORT" for edge in compiled.edges):
+        raise AssertionError("夹具应包含可被运行期过滤的 TELEPORT 边")
+    planner = PathPlanner(compiled, params=load_planner_params())
+    top = min(compiled.main_platforms(), key=lambda p: p.y_max).plat_id
+    bottom = max(compiled.main_platforms(), key=lambda p: p.y_max).plat_id
+    world = WorldState(
+        wx=100.0, wy=200.0, vx=0.0, vy=0.0, eff_x=100.0, plat_id=bottom, rope_id=None
+    )
+    for kind in ("teleport", "none"):
+        planner.set_mobility_available(kind, False)
+        plan = planner.plan(world, (100.0, -50.0), top)
+        if top in planner.reachable_platforms(bottom) or plan.steps:
+            raise AssertionError(f"瞬移关闭({kind}) 时不得经 TELEPORT 边到达上层")
+    same = planner.plan(world, (180.0, 200.0), bottom)
+    if not same.steps or any(step.action == "TELEPORT" for step in same.steps):
+        raise AssertionError(
+            f"无瞬移职业同层寻路应正常走基础动作: {[s.action for s in same.steps]}"
+        )
+    return "职业B(100/200)：瞬移不可用、TELEPORT 边全过滤、同层基础寻路零异常"
+
+
 def main() -> int:
     tests = (
         config_priority_and_fallback,
@@ -368,6 +584,8 @@ def main() -> int:
         planner_runtime_filter_sync,
         navigator_reload_preserves_cooldown,
         teleport_policy_thresholds,
+        job_a_teleport_runtime_matrix,
+        job_b_no_teleport_chain,
     )
     for fn in tests:
         print(f"[PASS] {fn.__name__}: {fn()}")

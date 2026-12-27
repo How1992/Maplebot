@@ -39,6 +39,7 @@ from world.targeting import (
 )
 from brain.skills import (
     MODE_AOE,
+    MODE_COEXIST,
     MODE_SINGLE,
     AoeStand,
     SkillBook,
@@ -359,7 +360,9 @@ class Combat:
             if key in cfg:
                 cfg[key] = max(0.0, float(cfg[key]))
         self._teleport_cfg = cfg
-        self._teleport_enabled = bool(cfg["enabled"] and cfg["key"])
+        self._teleport_enabled = bool(
+            cfg["enabled"] and cfg["key"] and params.get("job_supports_teleport", True)
+        )
         self._teleport_available = self._teleport_enabled
         # 热重载只更新配置：禁用时清当前瞬移动作，否则保留冷却/保护窗语义。
         if not self._teleport_enabled:
@@ -481,7 +484,8 @@ class Combat:
         low_targets = [
             f"{skill.name}={skill.aoe_min_targets}"
             for skill in skills
-            if skill.mode == MODE_AOE and skill.aoe_min_targets < params.min_cluster_size
+            if skill.mode in (MODE_AOE, MODE_COEXIST)
+            and skill.aoe_min_targets < params.min_cluster_size
         ]
         if low_targets:
             warnings.append(
@@ -654,16 +658,16 @@ class Combat:
         #    误导而对不可命中的上层怪反复空放。
         choice = self._skills.select(targets, now, self._cooldowns)
         aoe_stand: AoeStand | None = None
-        if choice is not None and choice.skill.mode == MODE_SINGLE:
+        if choice is not None and not choice.acts_as_aoe:
             # 闪白漏检辅助：框内其实有 ≥aoe_min_targets 只（其中部分刚受击闪白不可攻击）时
             # 直接改选群攻，避免被漏检误导切单体/漏怪。
             if self._flash_assist_enabled:
                 assisted = self._flash_assisted_aoe_choice(targets, now)
                 if assisted is not None:
                     choice = assisted
-        if choice is not None and choice.skill.mode == MODE_SINGLE:
+        if choice is not None and not choice.acts_as_aoe:
             # 单体/群攻配合：只有 1 只进框时不要立刻单体，先检查是否能通过
-            # 走位或聚怪让群攻覆盖 >= aoe_min_targets 只（典型：旁边还有小幽灵）。
+            # 走位或聚怪让群攻覆盖 >= aoe_min_targets 只（典型：旁边还有可被群攻覆盖的怪）。
             preferred = self._prefer_aoe_position(world, targets, now)
             if preferred is not None:
                 pref_decision, pref_choice, pref_stand = preferred
@@ -672,7 +676,7 @@ class Combat:
                 if pref_choice is not None:
                     choice = pref_choice
                     aoe_stand = pref_stand
-            if self._traveling and choice is not None and choice.skill.mode == MODE_SINGLE:
+            if self._traveling and choice is not None and not choice.acts_as_aoe:
                 # 移动途中不为单个零散目标停步：交还 Patrol 继续沿路线推进。
                 return self._decision(False, None, "out_of_range")
         if choice is None:
@@ -715,19 +719,20 @@ class Combat:
             self._clear_target()
             return self._decision(False, None, "out_of_range")
 
-        # 5) AoE 技能：对称框（reach_x == behind_x，如群体治愈）原地已满足
-        # aoe_min_targets 就立刻出招，不再为了多 1~2 只目标持续走位（实机 30% 时间
-        # 耗在 aoe_reposition）；非对称框仍保留原站位/朝向对齐逻辑。
+        # 5) 群攻技能（aoe_only 或已达门槛的 coexist）：对称框（reach_x == behind_x）
+        # 原地已满足 aoe_min_targets 就立刻出招，不再为了多 1~2 只目标持续走位（实机 30%
+        # 时间耗在 aoe_reposition）；非对称框仍保留原站位/朝向对齐逻辑。
         skill = choice.skill
+        is_aoe = bool(choice.acts_as_aoe)
         symmetric_aoe = (
-            skill.mode == MODE_AOE
+            is_aoe
             and abs(float(skill.box.reach_x) - float(skill.box.behind_x)) < 1e-6
         )
-        if skill.mode == MODE_AOE and not symmetric_aoe:
+        if is_aoe and not symmetric_aoe:
             reposition, aoe_stand = self._reposition_for_aoe(world, targets, choice, now)
             if reposition is not None:
                 return reposition
-        elif skill.mode == MODE_AOE and symmetric_aoe:
+        elif is_aoe and symmetric_aoe:
             # 对称 AoE 原地已达标（2+只）通常立刻出招；仅当附近有 3+ 只可群攻目标、
             # 且存在更优站位时，允许在预算/冷却内先短距离聚拢再群攻，提高单次 AoE 击杀数。
             eligible_count = sum(
@@ -741,7 +746,7 @@ class Combat:
                     return reposition
             else:
                 self._aoe_until = 0.0
-        elif skill.mode != MODE_AOE:
+        elif not is_aoe:
             self._aoe_until = 0.0
 
         target = self._pick_target(choice, targets, now)
@@ -785,9 +790,9 @@ class Combat:
     def _flash_assisted_aoe_choice(
         self, targets: list[MonsterTarget], now: float
     ) -> SkillChoice | None:
-        """单体可选但群攻框内有近期闪白漏检目标时，改选群攻技能。"""
+        """单体可选但群攻框内有近期闪白漏检目标时，改选群攻/共存技能。"""
         for skill in self._skills.skills:
-            if skill.mode != MODE_AOE:
+            if skill.mode not in (MODE_AOE, MODE_COEXIST):
                 continue
             if now < self._cooldowns.get(skill.name, 0.0):
                 continue
@@ -1079,9 +1084,9 @@ class Combat:
         """
         if self._nav_rooted:
             return None
-        # 没有可用单体技能时（纯群攻流派）不追击零散单怪：追过去也只能原地站桩/空耗时间，
-        # 交给 Patrol 继续移动到下一个 ≥aoe_min_targets 的怪簇更高效。
-        if not any(skill.mode == MODE_SINGLE for skill in self._skills.skills):
+        # 没有可用单体/共存回退技能时（纯群攻流派）不追击零散单怪：追过去也只能原地站桩/
+        # 空耗时间，交给 Patrol 继续移动到下一个 ≥aoe_min_targets 的怪簇更高效。
+        if not any(skill.mode in (MODE_SINGLE, MODE_COEXIST) for skill in self._skills.skills):
             return None
         if now < self._chase_abort_until:
             return None
@@ -1147,14 +1152,14 @@ class Combat:
     def _aoe_pending_choices(
         self, targets: list[MonsterTarget], now: float
     ) -> list[SkillChoice]:
-        """原地选不出技能时，列出可尝试聚怪走位的 ``aoe_only`` 技能候选。
+        """原地选不出群攻时，列出可尝试聚怪走位的群攻/共存技能候选。
 
         只收因 ``aoe_min_targets`` 门槛被过滤、且冷却已就绪的技能；当前框内
         已达标的不收（那是 ``select()`` 的正常路径）。
         """
         pending: list[SkillChoice] = []
         for skill in self._skills.skills:
-            if skill.mode != MODE_AOE:
+            if skill.mode not in (MODE_AOE, MODE_COEXIST):
                 continue
             if now < self._cooldowns.get(skill.name, 0.0):
                 continue
@@ -1390,7 +1395,8 @@ class Combat:
         if direction == 0:
             return None
         if self._teleport_landing_safe is not None:
-            land_x = wx + direction * float(cfg["horizontal_dist_px"])
+            # 与 horizontal_teleport_direction() 同一坐标基准：用已校验有限值的 eff_x（cur_x）。
+            land_x = cur_x + direction * float(cfg["horizontal_dist_px"])
             try:
                 if not bool(self._teleport_landing_safe(int(world.plat_id), land_x)):
                     return None
@@ -1478,9 +1484,9 @@ class Combat:
     # ---- 同平台一维聚怪定位（Clustering / Cluster Lure） ----------------
 
     def _has_ready_aoe(self, now: float) -> bool:
-        """当前是否至少有一个冷却就绪的 AoE 技能（聚怪的前置条件）。"""
+        """当前是否至少有一个冷却就绪的群攻/共存技能（聚怪的前置条件）。"""
         for skill in self._skills.skills:
-            if skill.mode != MODE_AOE:
+            if skill.mode not in (MODE_AOE, MODE_COEXIST):
                 continue
             if now >= self._cooldowns.get(skill.name, 0.0):
                 return True

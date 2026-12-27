@@ -1487,6 +1487,201 @@ def module_purity() -> str:
     return f"modules={checked}，无硬件/截图/跨层依赖"
 
 
+def runtime_cross_map_patrol_degradation() -> str:
+    """跨图巡逻泛化：手写航点图 / spawn_profile 自动航点图 / 无数据地图（no_waypoint 软停手）均零异常。"""
+    import json
+
+    import planner.spawn_waypoints as spawn_mod
+
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    compiled_flat = _simple_compiled(1)
+    compiled_two_tier = _two_tier_compiled(2)
+    compiled_auto = _simple_compiled(3)
+    compiled_missing = _simple_compiled(424242)
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        path = root / "waypoints.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "maps": {
+                        "1": {"waypoints": [{"x": 200, "plat_id": 0}, {"x": 800, "plat_id": 0}]},
+                        "2": {"waypoints": [{"x": 100, "plat_id": 0}]},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        spawns_root = root / "spawns"
+        spawns_root.mkdir()
+        (spawns_root / "3.json").write_text(
+            json.dumps(
+                {
+                    "spawns": [
+                        {"mob_id": 100100, "x": 200, "cy": 300},
+                        {"mob_id": 100100, "x": 320, "cy": 300},
+                        {"mob_id": 120100, "x": 800, "cy": 300},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        old_root = spawn_mod.DEFAULT_SPAWN_ROOT
+        spawn_mod.DEFAULT_SPAWN_ROOT = spawns_root
+        try:
+            by_map = {
+                1: compiled_flat,
+                2: compiled_two_tier,
+                3: compiled_auto,
+                424242: compiled_missing,
+            }
+            runtime = BotRuntime(
+                engine,
+                service,
+                planner_factory=lambda mid: PathPlanner(by_map[int(mid)]),
+                waypoint_path=path,
+                enable_hotkey=False,
+            )
+            runtime.start()
+            # 地图1：使用手写航点
+            engine.snapshot = _snapshot(_world(150.0), map_id=1)
+            engine.pulse()
+            if len(runtime.patrol.waypoints) != 2:
+                raise AssertionError(
+                    f"地图1 应加载 2 个手写航点，实际 {len(runtime.patrol.waypoints)}"
+                )
+            # 地图2：多层落差图，换图自动切换航点
+            engine.snapshot = _snapshot(_world(50.0, y=400.0, plat_id=0), map_id=2)
+            engine.pulse()
+            if len(runtime.patrol.waypoints) != 1:
+                raise AssertionError(
+                    f"地图2 应加载 1 个航点，实际 {len(runtime.patrol.waypoints)}"
+                )
+            # 地图3：无手写航点 → 按 spawn_profile + 刷怪点自动生成 2 个猎区航点（换图零配置）
+            # 角色位于 x=750（靠近第 2 个猎区 x≈800）：首帧应就近选起点航点，而不是从远端第 1 个开始。
+            engine.snapshot = _snapshot(_world(750.0), map_id=3)
+            engine.pulse()
+            if len(runtime.patrol.waypoints) != 2:
+                raise AssertionError(
+                    f"地图3 应按 spawn_profile 自动生成 2 个航点，实际 {len(runtime.patrol.waypoints)}"
+                )
+            if runtime.patrol.index != 1:
+                raise AssertionError(
+                    f"换图后应就近选起点航点 index=1，实际 {runtime.patrol.index}"
+                )
+            if runtime.paused:
+                raise AssertionError(f"自动生成航点后不应停手: {runtime.last_pause_reason}")
+            # 地图4：无手写航点且无刷怪数据 → 按 no_waypoint 优雅软停手，不抛异常
+            engine.snapshot = _snapshot(_world(150.0), map_id=424242)
+            engine.pulse()
+            if len(runtime.patrol.waypoints) != 0:
+                raise AssertionError("无数据地图不应残留上一张图的航点")
+            if not runtime.paused or runtime.last_pause_reason != "patrol_exhausted":
+                raise AssertionError(
+                    f"无航点地图应软停手(patrol_exhausted): paused={runtime.paused} "
+                    f"reason={runtime.last_pause_reason}"
+                )
+            if runtime.last_error:
+                raise AssertionError(f"无航点地图不得报异常: {runtime.last_error}")
+            runtime.stop()
+        finally:
+            spawn_mod.DEFAULT_SPAWN_ROOT = old_root
+    return "手写航点图/多层图/spawn_profile 自动航点图/无数据地图(no_waypoint 软停手) 换图零改代码均通过"
+
+
+def patrol_platform_clear() -> str:
+    """平台清怪保护：与 hotspot 开关解耦；闪白/近期漏检目标仍算存活，过期漏检视为已清空。"""
+    params = _params()
+    params["hotspot"] = {"enabled": False}
+    world = _world(300.0, y=100.0, plat_id=5)
+    hold = params["arrive_hold_sec"]
+
+    def make_patrol() -> Patrol:
+        patrol = Patrol(
+            [Waypoint(x=300.0, plat_id=5), Waypoint(x=100.0, plat_id=6)], params=params
+        )
+        patrol.set_platform_bounds(lambda pid: (0.0, 600.0) if pid == 5 else None)
+        return patrol
+
+    live = {
+        "dx": 10.0,
+        "dy": 30.0,
+        "attackable": True,
+        "obs_age": 0.02,
+        "misses": 0,
+    }
+    p1 = make_patrol()
+    p1.update(replace(world, monsters=[live]), 0.0)
+    d1 = p1.update(replace(world, monsters=[live]), hold + 0.1)
+    if d1.arrived or d1.reason != "dwell":
+        raise AssertionError(f"平台仍有可攻击怪时不得推进航点: {d1}")
+
+    flash = {
+        "dx": 10.0,
+        "dy": 30.0,
+        "attackable": False,
+        "obs_age": 0.2,
+        "misses": 2,
+    }
+    p2 = make_patrol()
+    p2.update(replace(world, monsters=[flash]), 0.0)
+    d2 = p2.update(replace(world, monsters=[flash]), hold + 0.1)
+    if d2.arrived:
+        raise AssertionError(f"受击闪白/近期漏检中的怪不得判清空提前离开平台: {d2}")
+
+    stale = {
+        "dx": 10.0,
+        "dy": 30.0,
+        "attackable": False,
+        "obs_age": 1.5,
+        "misses": 12,
+    }
+    p3 = make_patrol()
+    p3.update(replace(world, monsters=[stale]), 0.0)
+    d3 = p3.update(replace(world, monsters=[stale]), hold + 0.1)
+    if not d3.arrived:
+        raise AssertionError(f"超出观测窗口/漏检上限的目标不应继续阻塞推进: {d3}")
+
+    # 长平台远端存活怪（超出平台清怪半径）：不阻塞离台推进，避免在长平台被钉死。
+    radius = float(params["platform_clear_radius_px"])
+    far_x = radius + 120.0
+    far = {"dx": far_x, "dy": 30.0, "attackable": True, "obs_age": 0.02, "misses": 0}
+    p4 = Patrol(
+        [Waypoint(x=300.0, plat_id=5), Waypoint(x=100.0, plat_id=6)], params=params
+    )
+    p4.set_platform_bounds(lambda pid: (0.0, 3000.0) if pid == 5 else None)
+    p4.update(replace(world, monsters=[far]), 0.0)
+    d4 = p4.update(replace(world, monsters=[far]), hold + 0.1)
+    if not d4.arrived:
+        raise AssertionError(f"超出清怪半径的远端怪不应阻塞离台推进: {d4}")
+    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端超半径目标不阻塞"
+
+
+def patrol_start_index_generic() -> str:
+    """自动/手写航点起点选择：同平台优先、横向最近；无同平台航点时全图横向最近。"""
+    params = _params()
+    patrol = Patrol(
+        [Waypoint(x=100.0, plat_id=0), Waypoint(x=500.0, plat_id=5), Waypoint(x=900.0, plat_id=5)],
+        params=params,
+    )
+    changed = patrol.select_start_index(_world(600.0, y=100.0, plat_id=5))
+    if not changed or patrol.index != 1:
+        raise AssertionError(f"同平台应选最近航点 index=1，实际 {patrol.index}")
+    changed = patrol.select_start_index(_world(880.0, y=100.0, plat_id=5))
+    if not changed or patrol.index != 2:
+        raise AssertionError(f"同平台更近航点应切到 index=2，实际 {patrol.index}")
+    patrol2 = Patrol([Waypoint(x=100.0, plat_id=0), Waypoint(x=500.0, plat_id=5)], params=params)
+    patrol2.select_start_index(_world(450.0, y=300.0, plat_id=9))
+    if patrol2.index != 1:
+        raise AssertionError(f"无同平台航点应选全图横向最近 index=1，实际 {patrol2.index}")
+    patrol2._index = 0  # noqa: SLF001
+    if patrol2.select_start_index(_world(450.0, plat_id=None)):
+        raise AssertionError("无平台归属时不应切换起点航点")
+    return "起点选择：同平台优先/横向最近/无同平台退化为全图最近/无归属不切换"
+
+
 _TESTS = (
     ("patrol_debounce", patrol_arrive_debounce),
     ("patrol_sticky", patrol_platform_sticky),
@@ -1519,6 +1714,9 @@ _TESTS = (
     ("patrol_config", patrol_config_driven),
     ("waypoints_by_map", waypoints_by_map),
     ("runtime_map_switch", runtime_map_switch_waypoints),
+    ("runtime_cross_map", runtime_cross_map_patrol_degradation),
+    ("patrol_start", patrol_start_index_generic),
+    ("patrol_clear", patrol_platform_clear),
     ("hotkey", hotkey_dry_run),
     ("purity", module_purity),
 )

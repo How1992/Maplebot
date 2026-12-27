@@ -64,7 +64,7 @@
     "press_max_sec": 0.075,
     "confirm_sec": 0.25,
     "min_confirm_dist_px": 40.0,
-    "edge_penalty_px": 0.0,
+    "edge_penalty_px": 50.0,
     "edge_cost_scale": 0.55,
     "vertical_prefer_min_rise_px": 75.0,
     "walk_accel_enabled": true,
@@ -148,7 +148,11 @@
       "switch_margin": 0.6,
       "skip_cooldown_sec": 8.0,
       "target_names": []
-    }
+    },
+    "platform_clear_obs_age_sec": 0.7,
+    "platform_clear_max_misses": 8,
+    "platform_clear_center_offset_px": 30.0,
+    "platform_clear_radius_px": 420.0
   },
   "vendor_internal": [
     "dt_clamp_sec",

@@ -111,6 +111,35 @@ class SkillChoice:
             return None
         return max(self.targets, key=lambda t: (t.score, -t.distance))
 
+    @property
+    def aoe_ready(self) -> bool:
+        """框内可攻击目标数是否达到该技能的群攻门槛 ``aoe_min_targets``。"""
+        return len(self.targets) >= max(1, int(self.skill.aoe_min_targets))
+
+    @property
+    def acts_as_aoe(self) -> bool:
+        """本次出招是否按群攻逻辑处理（决定站位/朝向/走位/聚怪分支）。
+
+        - ``aoe_only``：恒为 True；
+        - ``coexist``：框内目标数达到 ``aoe_min_targets`` 时按群攻，否则按单体回退
+          （单怪时仍能出手，不会因群攻门槛卡死）；
+        - ``single_only``：恒为 False。
+        """
+        if self.skill.mode == MODE_AOE:
+            return True
+        if self.skill.mode == MODE_COEXIST:
+            return self.aoe_ready
+        return False
+
+    @property
+    def mode_rank(self) -> int:
+        """同优先级内的选技排序权重：达标群攻 > 单体 > 未达标共存回退。"""
+        if self.acts_as_aoe:
+            return 2
+        if self.skill.mode == MODE_SINGLE:
+            return 1
+        return 0
+
 
 class SkillBook:
     """技能表 + 选技 + AoE 站位求解。冷却表由调用方持有（本类无状态）。"""
@@ -162,7 +191,12 @@ class SkillBook:
         now: float,
         cooldowns: dict[str, float],
     ) -> list[SkillChoice]:
-        """列出当前可用（冷却好、框内目标数达标）的技能，按优先级降序。"""
+        """列出当前可用（冷却好、框内目标数达标）的技能。
+
+        排序：优先级降序 → 同优先级内「已达群攻门槛的群攻/共存技能 > 单体技能 >
+        未达群攻门槛的共存技能回退」→ 配置顺序。这样命中数 ≥ ``aoe_min_targets`` 时
+        同优先级默认优先群攻，单怪或群攻未达标时自动回退到可用单攻/共存技能。
+        """
         result: list[SkillChoice] = []
         for skill in self._skills:
             if now < cooldowns.get(skill.name, 0.0):
@@ -181,6 +215,7 @@ class SkillBook:
             if skill.mode == MODE_SINGLE and len(inside) < 1:
                 continue
             result.append(SkillChoice(skill=skill, targets=inside))
+        result.sort(key=lambda item: (-int(item.skill.priority), -item.mode_rank))
         return result
 
     def select(

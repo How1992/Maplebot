@@ -505,6 +505,10 @@ class BotRuntime:
         self.hotkey_warning = ""
         self.plans = 0
         self._route_failures = 0
+        # 航点级连续重规划计数（不因中途单步成功而清零，只有航点推进才清零）：
+        # 防止跨层多步路线反复「走两步→失败→重规划」在同一航点无限死循环。
+        self._waypoint_replans = 0
+        self._waypoint_start_pending = False
         self._last_patrol_index = -1
         self._nav_travel_until = 0.0
         # 航点推进计时日志：用于量化每段耗时（leg 耗时写 logs/maplebot_*.log）。
@@ -2375,10 +2379,14 @@ class BotRuntime:
                 self._safety.note_replan(now)
             self._navigator.set_plan(None)
             self._route_failures += 1
-            if self._route_failures > self._patrol.max_route_attempts:
+            self._waypoint_replans += 1
+            if self._waypoint_replans > self._patrol.max_route_attempts:
                 # 同一个航点反复失败：跳过它，避免「规划→撞墙→再规划」死循环。
+                # 用航点级计数而非单边计数：多步路线可能每步都有 next_step 把
+                # 单边失败计数清零，却在同一航点上永远走不到（跨图自动航点实测）。
                 self._patrol.skip_unreachable("too_many_replans")
                 self._route_failures = 0
+                self._waypoint_replans = 0
                 self.last_error = "route_failed"
             self._last_patrol_index = self._patrol.index
         elif step is not None and (result.reason == "next_step" or result.finished):
@@ -2709,14 +2717,23 @@ class BotRuntime:
         if self._brain is not None:
             # 换图清空战斗状态（冷却 / 前摇锁 / 目标锁定），避免跨图误判。
             self._brain.reset()
+        # 先建规划器：无手写航点的地图需要从已编译拓扑 + 刷怪点数据自动生成航点。
+        self._planner = None if map_id is None else self._make_planner(map_id)
         # 航点按 map_id 独立配置：换图自动换一组，不会拿上一张图的航点乱跑。
         # 构造时显式传入的航点（测试/程序化用法）在该图没有配置时保留，不被清空。
         configured = load_waypoints(map_id, self._waypoint_path) if map_id else []
+        if not configured and map_id and not self._explicit_waypoints:
+            # 无手写航点：优先按 spawn_profile 刷怪点猎区自动生成（换图零配置）。
+            configured = self._spawn_auto_waypoints(map_id)
         if configured or not self._explicit_waypoints:
             self._patrol.set_waypoints(configured)
             self._map_waypoints = list(configured)
         self._patrol.reset()
-        self._planner = None if map_id is None else self._make_planner(map_id)
+        self._waypoint_replans = 0
+        # 文件配置的航点（含 spawn 自动生成）是环形循环，换图首次进入路线前按角色当前位置
+        # 就近选起点航点（循环旋转，不改变航点间衔接），避免从最远/跨层航点起步反复失败；
+        # 构造时显式传入的航点（测试/程序化用法）保持调用方给定顺序。
+        self._waypoint_start_pending = bool(configured and map_id and not self._explicit_waypoints)
 
     def _make_planner(self, map_id: int) -> PathPlanner | None:
         factory = self._planner_factory or (
@@ -2751,6 +2768,52 @@ class BotRuntime:
         if callable(teleport_setter):
             teleport_setter(self._teleport_available)
         return planner
+
+    def _spawn_auto_waypoints(self, map_id: int) -> list[Waypoint]:
+        """无手写航点时按 spawn_profile + data/spawns/<map_id>.json 自动生成巡逻航点。
+
+        换图零配置：任何有已编译拓扑与刷怪点数据的地图都能自动得到猎区航点；
+        缺失/损坏时返回空列表并留日志，由主循环按 ``no_waypoint`` 优雅停手。
+        """
+        if self._explicit_waypoints:
+            return []
+        planner = self._planner
+        compiled = getattr(planner, "compiled", None) if planner is not None else None
+        if compiled is None:
+            return []
+        try:
+            from planner.spawn_waypoints import auto_waypoints_for_map
+        except Exception:
+            return []
+        items: list = []
+        stats: dict = {}
+        try:
+            items, stats = auto_waypoints_for_map(compiled, int(map_id))
+        except Exception as exc:  # 自动生成仅作兜底，任何异常都不得阻塞主循环
+            stats = {"reason": f"error:{type(exc).__name__}"}
+        waypoints: list[Waypoint] = []
+        for item in items:
+            try:
+                waypoints.append(Waypoint.from_dict(item))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if waypoints:
+            _LOG.info(
+                "patrol",
+                f"地图 {map_id} 无手写航点，按 spawn_profile 自动生成 {len(waypoints)} 个刷怪点航点 "
+                f"stats={stats}",
+            )
+        else:
+            self._log_once(
+                "spawn_auto_wp",
+                str(map_id),
+                INFO,
+                "patrol",
+                "地图无手写航点且无可用刷怪点数据（按 no_waypoint 停手）",
+                map_id=map_id,
+                detail=str(stats.get("reason", "-")),
+            )
+        return waypoints
 
     def _planner_for(self, map_id: int) -> PathPlanner | None:
         # 同一张图复用同一个 planner，失败边惩罚表才不会每次规划都被清空。
@@ -2808,10 +2871,35 @@ class BotRuntime:
                 priority=NAV,
             )
             return False
+        if self._waypoint_start_pending and world.plat_id is not None:
+            picker = getattr(self._patrol, "select_start_index", None)
+            if callable(picker):
+                try:
+                    picker(world)
+                except Exception:
+                    pass
+            self._waypoint_start_pending = False
         self._scope_patrol_to_reachable(world)
         decision = self._patrol.update(world, self._clock())
         if decision.exhausted:
-            _LOG.warn("runtime", "巡逻航点全部不可达：软停手（允许外部/人工接管）")
+            if str(getattr(decision, "reason", "") or "") == "no_waypoint":
+                self._log_once(
+                    "no_waypoint",
+                    str(self._engine_map_id),
+                    WARN,
+                    "patrol",
+                    "当前地图未配置航点（no_waypoint）：停手等待配置/刷怪数据（允许外部接管）",
+                    map_id=self._engine_map_id,
+                )
+            else:
+                self._log_once(
+                    "patrol_exhausted",
+                    str(self._engine_map_id),
+                    WARN,
+                    "patrol",
+                    "巡逻航点全部不可达（unreachable）：软停手（允许外部/人工接管）",
+                    map_id=self._engine_map_id,
+                )
             self._soft_stop("patrol_exhausted")
             return False
         waypoint = decision.waypoint
@@ -2831,6 +2919,8 @@ class BotRuntime:
             span = now - self._wp_log_at if self._wp_log_at > 0.0 else 0.0
             self._wp_log_index = self._patrol.index
             self._wp_log_at = now
+            # 航点已推进/跳过：航点级重规划计数归零，重新给新航点尝试预算。
+            self._waypoint_replans = 0
             _LOG.info(
                 "patrol",
                 f"航点#{self._patrol.index} plat={waypoint.plat_id} x={float(waypoint.x):.0f} "
@@ -3582,7 +3672,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"（生效 profile: {effective_profile_path.name}）"
             )
         if not configured:
-            print("[warn] 当前地图没有配置航点（config/waypoints.json），主循环会直接停手")
+            print(
+                "[warn] 当前地图没有配置航点（config/waypoints.json）；识别到地图后将优先按 "
+                "spawn_profile 从 data/spawns 自动生成，仍无数据则按 no_waypoint 停手"
+            )
 
         if args.hud:
             from PySide6 import QtCore, QtWidgets

@@ -251,9 +251,12 @@ def load_compiler_params(
     values.update({key: float(platform[key]) for key in _PLATFORM_IDENTITY_KEYS})
     values.update({key: float(compiler[key]) for key in _COMPILER_KEYS})
     values["air_accel"] = float(compiler.get("air_accel", values["push_accel"]))
-    # 机动能力几何参数：优先角色/独立 mobility 配置，缺省回退 physics.teleport。
+    # 机动能力几何参数：以 character_profile.mobility 为唯一真源（独立 mobility_profile/
+    # physics.teleport 仅作只读兼容回退）。
     # TELEPORT 边生成门禁：当前职业必须有瞬移技能，且 mobility 已启用并设置有效按键。
     # 任一条件不满足时编译产物完全不生成 TELEPORT 边，HUD/寻路都不会显示/使用瞬移边。
+    # 签名策略：门禁（职业/开关）与向上瞬移几何进入编译签名 → 变化时缓存自动失效重编译，
+    # 无脏缓存；按键名/冷却等运行期参数不进入签名 → 改键不触发重编译、运行期即时生效。
     try:
         mobility = load_mobility_config(profile_path=physics_path)
     except Exception:

@@ -1006,6 +1006,150 @@ def combat_teleport() -> str:
     return "追怪/AoE 远距离瞬移；后摇内回退走路；按压/确认/冷却/贴边/不可用/超时回退全部正确"
 
 
+def combat_teleport_job_gate() -> str:
+    """非瞬移职业（job_supports_teleport=False）不得在运行态显示 teleport_enabled=True。"""
+    tp_cfg = {
+        "enabled": True,
+        "key": "e",
+        "horizontal_dist_px": 130.0,
+        "min_confirm_dist_px": 40.0,
+        "press_sec": 0.05,
+        "press_min_sec": 0.05,
+        "press_max_sec": 0.05,
+        "confirm_sec": 0.25,
+        "cooldown_sec": 0.6,
+        "cooldown_min_sec": 0.6,
+        "cooldown_max_sec": 0.6,
+        "walk_edge_margin_px": 30.0,
+        "walk_min_dist_px": 260.0,
+        "walk_speed_scale_min": 0.8,
+        "walk_prefer_margin_px": 8.0,
+        "guard_sec": 0.35,
+        "direction_pre_hold_sec": 0.0,
+        "up_pre_hold_sec": 0.0,
+        "up_post_hold_sec": 0.0,
+    }
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_teleport_config(dict(tp_cfg, job_supports_teleport=False))
+    combat.set_teleport_available(True)
+    state = combat.runtime_state(1.0)
+    if state["teleport_enabled"] or state["teleport_available"]:
+        raise AssertionError(f"非瞬移职业不应显示 teleport_enabled=True: {state}")
+    far = _monster(300.0, track_id=7)
+    walk = combat.update(_world([far]), 1.0)
+    if walk.reason != "chase" or walk.request is None or tuple(walk.request.keys) != ("right",):
+        raise AssertionError(f"非瞬移职业应回退普通追怪: {walk}")
+    # 支持瞬移的职业（显式 True）与缺省（旧调用方兼容）必须保持启用。
+    for name, extra in (("job_true", {"job_supports_teleport": True}), ("legacy_default", {})):
+        ok = _combat()
+        ok.set_teleport_config(dict(tp_cfg, **extra))
+        ok.set_teleport_available(True)
+        ok_state = ok.runtime_state(1.0)
+        if not ok_state["teleport_enabled"] or not ok_state["teleport_available"]:
+            raise AssertionError(f"{name} 应保持启用瞬移: {ok_state}")
+    return "job_supports_teleport=False 时 teleport_enabled/available 均为 False，True 与缺省保持启用"
+
+
+def skill_modes_generic() -> str:
+    """技能模式泛化：single_only/aoe_only/coexist 在 1 怪、多怪、无匹配怪下的出招与回退。"""
+    from brain.skills import SkillChoice
+    from world.monster_fusion import MonsterTarget
+
+    def skill(
+        name: str,
+        key: str,
+        mode: str,
+        *,
+        reach: float = 200.0,
+        behind: float = 200.0,
+        up: float = 120.0,
+        down: float = 90.0,
+        lock: float = 300.0,
+        prio: int = 10,
+        min_t: int = 2,
+    ) -> dict:
+        return {
+            "name": name,
+            "key": key,
+            "mode": mode,
+            "reach_x_px": reach,
+            "behind_x_px": behind,
+            "reach_y_up_px": up,
+            "reach_y_down_px": down,
+            "cast_lock_ms": lock,
+            "cooldown_ms": 0.0,
+            "priority": prio,
+            "aoe_min_targets": min_t,
+        }
+
+    def profile(skills: list[dict]) -> dict:
+        data = _profile()
+        data["combat"]["skills"] = skills
+        return data
+
+    single = skill("s", "ctrl", "single_only", reach=130.0, behind=20.0, up=80.0, down=60.0, min_t=1)
+    aoe = skill("a", "a", "aoe_only", min_t=2)
+    one = [_monster(60.0, track_id=1)]
+    two = [_monster(-60.0, track_id=1), _monster(60.0, track_id=2)]
+
+    # 1) single_only + aoe_only（同优先级且单攻排在前面）：1 怪回退单攻，2 怪优先群攻。
+    mixed = profile([single, aoe])
+    r1 = _combat(profile=mixed).update(_world(one), 1.0)
+    if r1.skill != "s" or not r1.reason.startswith("cast:"):
+        raise AssertionError(f"1 怪未达 aoe_min_targets 应回退单攻: {r1}")
+    r2 = _combat(profile=mixed).update(_world(two), 1.0)
+    if r2.skill != "a" or not r2.reason.startswith("cast:"):
+        raise AssertionError(f"2 怪达 aoe_min_targets 同优先级应优先群攻: {r2}")
+
+    # 2) 显式更高优先级的单攻仍按配置优先（priority 为第一排序键）。
+    single_hi = skill(
+        "s_hi", "ctrl", "single_only", reach=130.0, behind=20.0, up=80.0, down=60.0, prio=20, min_t=1
+    )
+    aoe_lo = skill("a_lo", "a", "aoe_only", prio=10, min_t=2)
+    rhi = _combat(profile=profile([single_hi, aoe_lo])).update(_world(two), 1.0)
+    if rhi.skill != "s_hi" or not rhi.reason.startswith("cast:"):
+        raise AssertionError(f"显式高优先级单攻应优先: {rhi}")
+
+    # 3) coexist 单技能：1 怪按单体回退出招，2 怪按群攻角色出招。
+    coexist = skill("h", "a", "coexist", min_t=2)
+    coexist_profile = profile([coexist])
+    rc1 = _combat(profile=coexist_profile).update(_world(one), 1.0)
+    if rc1.skill != "h" or not rc1.reason.startswith("cast:"):
+        raise AssertionError(f"coexist 技能 1 怪应按单体回退出招: {rc1}")
+    rc2 = _combat(profile=coexist_profile).update(_world(two), 1.0)
+    if rc2.skill != "h" or not rc2.reason.startswith("cast:"):
+        raise AssertionError(f"coexist 技能 2 怪应正常群攻出招: {rc2}")
+    book = SkillBook.from_profile(coexist_profile)
+    sel_one = book.select([MonsterTarget.from_dict(one[0])], 1.0, {})
+    sel_two = book.select([MonsterTarget.from_dict(m) for m in two], 1.0, {})
+    if sel_one is None or sel_one.acts_as_aoe:
+        raise AssertionError(f"coexist 1 怪应按单体角色（acts_as_aoe=False）: {sel_one}")
+    if sel_two is None or not sel_two.acts_as_aoe or not isinstance(sel_two, SkillChoice):
+        raise AssertionError(f"coexist 2 怪应按群攻角色（acts_as_aoe=True）: {sel_two}")
+
+    # 4) 纯 aoe_only：1 怪不出招（不空转/不死锁），2 怪正常群攻。
+    aoe_only_profile = profile([aoe])
+    ra1 = _combat(profile=aoe_only_profile).update(_world(one), 1.0)
+    if ra1.reason.startswith("cast:"):
+        raise AssertionError(f"纯 aoe_only 未达门槛不得出招: {ra1}")
+    ra2 = _combat(profile=aoe_only_profile).update(_world(two), 1.0)
+    if ra2.skill != "a" or not ra2.reason.startswith("cast:"):
+        raise AssertionError(f"纯 aoe_only 达门槛应群攻: {ra2}")
+
+    # 5) 纯 single_only：多怪时仍能出单攻（不回退死锁）。
+    rs2 = _combat(profile=profile([single])).update(_world(two), 1.0)
+    if rs2.skill != "s" or not rs2.reason.startswith("cast:"):
+        raise AssertionError(f"纯 single_only 多怪应正常出单攻: {rs2}")
+
+    # 6) 无匹配怪（target_names 白名单不含当前怪名）：不得对未匹配目标出招。
+    gated = dict(skill("gated", "a", "coexist", min_t=2), target_names=["only_other_mob"])
+    rg = _combat(profile=profile([gated])).update(_world(two), 1.0)
+    if rg.reason.startswith("cast:"):
+        raise AssertionError(f"目标名不匹配时不得出招: {rg}")
+    return "single_only/aoe_only/coexist 在 1 怪/多怪/无匹配怪下选技与回退正确"
+
+
 def combat_teleport_guard() -> str:
     """瞬移发键后 guard_sec 窗口内 in_teleport_guard=True，过期自动 False，reset 清零。"""
     cfg = {
@@ -1508,6 +1652,8 @@ def blind_recast_bridges_flash() -> str:
 
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
+    ("combat_teleport_job_gate", combat_teleport_job_gate),
+    ("skill_modes", skill_modes_generic),
     ("combat_teleport_guard", combat_teleport_guard),
     ("aoe_turn_timer", aoe_turn_timer_isolated),
     ("clustering_filters", clustering_filters),

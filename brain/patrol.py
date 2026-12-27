@@ -116,6 +116,26 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     params["travel_grace_sec"] = max(0.0, float(section.get("travel_grace_sec", 0.0)))
     # 可选：全图刷怪点可达 + 按当前可见怪物簇动态择点（缺段/关闭回退原顺序巡逻）。
     params["hotspot"] = _parse_hotspot(section.get("hotspot"))
+    # 可选：平台清怪判定（离开平台前必须清完）时，刚受击闪白/短暂漏检的目标仍算存活：
+    # 观测年龄与漏检次数在阈值内的非可攻击目标继续阻止推进，避免怪没死就离开平台。
+    params["platform_clear_obs_age_sec"] = max(
+        0.0, float(section.get("platform_clear_obs_age_sec", 0.7))
+    )
+    params["platform_clear_max_misses"] = max(
+        0, int(section.get("platform_clear_max_misses", 8))
+    )
+    # 平台清怪判定的垂直基准偏移：缺省沿用 hotspot.center_offset_px（关闭热点时也保留校准值）。
+    raw_hotspot = section.get("hotspot") if isinstance(section.get("hotspot"), dict) else {}
+    params["platform_clear_center_offset_px"] = float(
+        section.get(
+            "platform_clear_center_offset_px", raw_hotspot.get("center_offset_px", 0.0)
+        )
+    )
+    # 平台清怪判定的横向范围：以角色当前位置为圆心该半径内的存活怪才算「需要先清掉」；
+    # 长平台（宽度数千像素）远端怪在攻击范围外，不能阻塞本次离台推进，否则会在长平台被钉死。
+    params["platform_clear_radius_px"] = max(
+        1.0, float(section.get("platform_clear_radius_px", 420.0))
+    )
     return params
 
 
@@ -187,6 +207,14 @@ class Patrol:
         self._max_skip = int(self._params["max_consecutive_skip"])
         self._max_attempts = max(1, int(self._params["max_route_attempts"]))
         self._travel_grace = max(0.0, float(self._params.get("travel_grace_sec", 0.0)))
+        self._clear_obs_age = max(0.0, float(self._params.get("platform_clear_obs_age_sec", 0.7)))
+        self._clear_max_misses = max(
+            0, int(self._params.get("platform_clear_max_misses", 8))
+        )
+        self._clear_center_offset = float(
+            self._params.get("platform_clear_center_offset_px", 0.0)
+        )
+        self._clear_radius = max(1.0, float(self._params.get("platform_clear_radius_px", 420.0)))
         self._hotspot = _parse_hotspot(self._params.get("hotspot"))
         self._surface_lookup = None
         self._bounds_lookup = None
@@ -263,6 +291,37 @@ class Patrol:
     def set_waypoints(self, waypoints: list[Waypoint]) -> None:
         self._waypoints = list(waypoints)
         self.reset()
+
+    def select_start_index(self, world: WorldState) -> bool:
+        """按当前位置就近选起点航点：同平台优先，其次横向距离最近。
+
+        用于换图/自动生成航点后的首个目标选择，避免从远端首个航点开始反复跨层
+        失败；找不到同平台航点时退化为全图横向最近。返回是否真的切换了 index。
+        """
+        if not self._waypoints or world.plat_id is None:
+            return False
+        plat = int(world.plat_id)
+        wx = float(world.wx)
+        best: int | None = None
+        best_key: tuple[float, int] | None = None
+        for idx, wp in enumerate(self._waypoints):
+            if wp.plat_id is not None and int(wp.plat_id) != plat:
+                continue
+            key = (abs(float(wp.x) - wx), idx)
+            if best_key is None or key < best_key:
+                best_key, best = key, idx
+        if best is None:
+            for idx, wp in enumerate(self._waypoints):
+                key = (abs(float(wp.x) - wx), idx)
+                if best_key is None or key < best_key:
+                    best_key, best = key, idx
+        if best is None or int(best) == self._index:
+            if best is not None:
+                self._index = int(best)
+            return False
+        self._index = int(best)
+        self._dwell_since = None
+        return True
 
     def reset(self) -> None:
         self._index = 0
@@ -364,9 +423,23 @@ class Patrol:
                 return idx
         return None
 
+    def _monster_alive_hint(self, item: dict) -> bool:
+        """目标是否仍算存活：可攻击，或刚受击闪白/短暂漏检（近期观测且漏检未超限）。"""
+        if bool(item.get("attackable", False)):
+            return True
+        try:
+            obs_age = float(item.get("obs_age", 1e9))
+            misses = int(item.get("misses", 0))
+        except (TypeError, ValueError):
+            return False
+        return obs_age <= self._clear_obs_age + 1e-9 and misses <= self._clear_max_misses
+
     def _platform_monster_alive(self, world: WorldState, waypoint: Waypoint) -> bool:
-        """当前所在热点平台上是否仍有可攻击怪；防止怪未清完就推进到下一平台。"""
-        if not self._hotspot.get("enabled") or waypoint.plat_id is None:
+        """当前所在热点平台上是否仍有存活怪（含闪白漏检中）；防止怪未清完就推进到下一平台。
+
+        与 ``hotspot.enabled`` 无关：即使关闭动态热点巡逻，离开平台前的清怪保护也生效。
+        """
+        if waypoint.plat_id is None:
             return False
         if world.plat_id is None or int(world.plat_id) != int(waypoint.plat_id):
             return False
@@ -375,7 +448,7 @@ class Patrol:
         surface = self._waypoint_surface_y(waypoint, world)
         if surface is None:
             surface = float(world.wy)
-        center_offset = float(self._hotspot.get("center_offset_px", 0.0))
+        center_offset = float(self._clear_center_offset)
         # 兼容 dy 基准差异：同一层怪 dy≈center_offset；最多容忍垂直容差/中心偏移中的较大者。
         y_tol = max(float(self._ytol), abs(center_offset))
         bounds = None
@@ -384,14 +457,36 @@ class Patrol:
                 bounds = self._bounds_lookup(int(waypoint.plat_id))
             except Exception:
                 bounds = None
-        cluster_radius = max(0.0, float(self._hotspot.get("cluster_radius_px", 0.0)))
-        fallback_lo = float(waypoint.x) - cluster_radius
-        fallback_hi = float(waypoint.x) + cluster_radius
+        # 清怪判定横向窗口：
+        # - 热点模式保持原语义（整平台边界，无边界查询时退化为热点簇半径）；
+        # - 普通巡逻用「角色当前位置 ± platform_clear_radius_px」与平台边界取交集：
+        #   长平台远端怪不在攻击/追击范围，不能阻塞离台推进否则会被钉死。
+        if self._hotspot.get("enabled"):
+            cluster_radius = max(0.0, float(self._hotspot.get("cluster_radius_px", 0.0)))
+            lo = float(waypoint.x) - cluster_radius
+            hi = float(waypoint.x) + cluster_radius
+            if bounds is not None:
+                try:
+                    lo, hi = float(bounds[0]), float(bounds[1])
+                except (TypeError, ValueError, IndexError):
+                    pass
+        else:
+            clear_radius = max(1.0, float(self._clear_radius))
+            near_lo = float(world.wx) - clear_radius
+            near_hi = float(world.wx) + clear_radius
+            if bounds is not None:
+                try:
+                    lo = max(float(bounds[0]), near_lo)
+                    hi = min(float(bounds[1]), near_hi)
+                except (TypeError, ValueError, IndexError):
+                    lo, hi = near_lo, near_hi
+            else:
+                lo, hi = near_lo, near_hi
         names = self._hotspot.get("target_names") or ()
         for item in world.monsters or ():
             if not isinstance(item, dict):
                 continue
-            if not bool(item.get("attackable", False)):
+            if not self._monster_alive_hint(item):
                 continue
             if names and str(item.get("name", "")) not in names:
                 continue
@@ -404,14 +499,7 @@ class Patrol:
             if abs(foot_y - surface) > y_tol + 1e-6:
                 continue
             monster_x = float(world.wx) + dx
-            if bounds is not None:
-                try:
-                    lo, hi = float(bounds[0]), float(bounds[1])
-                except (TypeError, ValueError, IndexError):
-                    lo, hi = fallback_lo, fallback_hi
-                if monster_x < lo - 1e-6 or monster_x > hi + 1e-6:
-                    continue
-            elif monster_x < fallback_lo - 1e-6 or monster_x > fallback_hi + 1e-6:
+            if monster_x < lo - 1e-6 or monster_x > hi + 1e-6:
                 continue
             return True
         return False
