@@ -24,6 +24,8 @@ F12 急停：
 
 from __future__ import annotations
 
+import math
+import inspect
 import sys
 import time
 import traceback
@@ -60,6 +62,14 @@ from motion.navigator import (
     disabled_teleport_params,
     load_teleport_params,
 )
+from mobility_profile import (
+    disabled_mobility_params,
+    infer_config_dir,
+    load_mobility_config,
+    mobility_available,
+    mobility_kind,
+    teleport_compiled_capable,
+)
 from perception.shm_output import ShmFramePublisher
 from planner.path_planner import PathPlanner
 from ui_tools.commands import CommandInbox, UICommand
@@ -94,7 +104,24 @@ _SOFT_PAUSE_REASONS = (
 # 寻路空中/爬绳步骤：EXEC/CRESTING 期间禁止 Combat 抢控制权（蓝图 T4.5：
 # 仅当站稳、非起跳瞬间、非挂绳中才抢；绝不在寻路跳跃空中插队放技能）。
 # DROP 的地面走边阶段由 _nav_busy_for 单独放行。
-_NAV_BUSY_ACTIONS = frozenset({"JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN", "TELEPORT"})
+# 机动能力动作集合：以后新增闪现/冲刺只需加入这里，所有优先级/保护判断自动生效。
+_MOBILITY_ACTIONS = frozenset({"TELEPORT"})
+_MOBILITY_ACTION_REASONS = frozenset(
+    {
+        "teleport",
+        "teleport_hold",
+        "teleport_pre_hold",
+        "teleport_post_hold",
+        "teleport_confirm_wait",
+    }
+)
+_BASE_NAV_BUSY_ACTIONS = frozenset(
+    {"JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN"}
+)
+_NAV_BUSY_ACTIONS = _BASE_NAV_BUSY_ACTIONS | _MOBILITY_ACTIONS
+_PRESERVABLE_ROUTE_ACTIONS = frozenset(
+    {"WALK", "JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "ROPE_CHAIN"}
+) | _MOBILITY_ACTIONS
 
 
 def _payload_text(payload) -> str:
@@ -116,17 +143,23 @@ def _knockback_step_action(
     nav_reason: str,
     combat_reason: str,
     combat_teleport_guard: bool,
+    mobility_teleport_guard: bool = False,
     step,
 ) -> str:
     """击退守卫用的动作归类：瞬移判定优先于 ALIGN→WALK 覆盖。
 
     Combat 抢权执行瞬移时 Navigator 可能仍停在 ALIGN；若先按 ALIGN 改写成 WALK，
     150px 瞬移位移会被 KnockbackGuard 误判为被击退，因此瞬移优先返回 TELEPORT。
+    瞬移按键序列结束后，渠道两侧各自的 guard 时间窗继续把位移归类为 TELEPORT。
     """
+    if nav_reason in _MOBILITY_ACTION_REASONS:
+        if step is not None and step.action in _MOBILITY_ACTIONS:
+            return step.action
+        return "TELEPORT"
     if (
-        nav_reason in ("teleport", "teleport_hold", "teleport_confirm_wait")
-        or str(combat_reason or "").startswith("combat:teleport")
+        str(combat_reason or "").startswith("combat:teleport")
         or combat_teleport_guard
+        or mobility_teleport_guard
     ):
         return "TELEPORT"
     if navigator_state == "ALIGN":
@@ -137,7 +170,7 @@ def _knockback_step_action(
 # 惯性助跑的前段仍允许 Combat 先手清怪，但贴近起跳窗的最后一段由
 # ``_combat_may_preempt_runup`` 单独保护，不能在起跳瞬间抢权。
 # 其它地面阶段（对齐/步行/落点等待/落地）仍允许 Combat 优先出招。
-_AIRBORNE_ACTION_REASONS = frozenset(
+_BASE_AIRBORNE_ACTION_REASONS = frozenset(
     {
         "jump",
         "jump_hold",
@@ -160,11 +193,9 @@ _AIRBORNE_ACTION_REASONS = frozenset(
         "climb_disembark",
         "crest_air",
         "crest_climb",
-        "teleport",
-        "teleport_hold",
-        "teleport_confirm_wait",
     }
 )
+_AIRBORNE_ACTION_REASONS = _BASE_AIRBORNE_ACTION_REASONS | _MOBILITY_ACTION_REASONS
 
 
 def _nav_busy_for(step_action: str, nav_phase: str) -> bool:
@@ -175,6 +206,10 @@ def _nav_busy_for(step_action: str, nav_phase: str) -> bool:
     """
     if step_action == "DROP":
         return nav_phase == CRESTING
+    # 抓绳/攀爬/下跳的整段动作（含 ALIGN/助跑）都必须连续执行：Combat 出招会抢占
+    # 移动键并让抓绳助跑超时失败（实测一次抓绳被战斗打断后重试耗时 5~7s）。
+    if step_action in ("ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP", "ROPE_CHAIN"):
+        return nav_phase in ("ALIGN", "EXEC", "CRESTING")
     return step_action in _NAV_BUSY_ACTIONS and nav_phase in (EXEC, CRESTING)
 
 
@@ -1029,10 +1064,7 @@ class BotRuntime:
         if src is not None and int(src) != int(world.plat_id):
             return False
         action = str(getattr(step, "action", "") or "")
-        if action not in (
-            "WALK", "JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB",
-            "CLIMB", "CLIMB_DOWN", "ROPE_CHAIN", "TELEPORT",
-        ):
+        if action not in _PRESERVABLE_ROUTE_ACTIONS:
             return False
         launch = getattr(nav, "launch_in_progress", None)
         if callable(launch):
@@ -1582,21 +1614,31 @@ class BotRuntime:
         self._finish_calibration()
 
     def _load_teleport_config(self, path: Path) -> dict:
-        """读取可选 teleport 配置并用 input.keymap 唯一事实源校验键名；失败优雅降级关闭。"""
+        """读取角色机动能力配置（character_profile.mobility > mobility_profile > teleport 回退）。
+
+        未配置/kind=none/不支持的位移能力：静默降级为无位移能力，不阻塞基础走跳爬。
+        """
         self.teleport_error = ""
         try:
-            params = load_teleport_params(path)
+            config_dir = Path(self._config_dir) if self._config_dir is not None else infer_config_dir(path)
+            params = load_mobility_config(
+                profile_path=path,
+                character_profile_path=config_dir / "character_profile.json",
+                mobility_profile_path=config_dir / "mobility_profile.json",
+            )
         except Exception as exc:
             self.teleport_error = f"{type(exc).__name__}: {exc}"
-            _LOG.warn("teleport", f"teleport 配置无效，已关闭瞬移：{self.teleport_error}")
-            return disabled_teleport_params()
+            _LOG.warn("teleport", f"mobility 配置无效，已关闭位移能力：{self.teleport_error}")
+            return disabled_mobility_params()
+        if mobility_kind(params) != "teleport":
+            return params
         key = str(params.get("key") or "").strip().lower()
         if key:
             try:
                 canonical = next(iter(normalize_keys([key])))
             except ValueError as exc:
                 self.teleport_error = str(exc)
-                _LOG.warn("teleport", f"teleport.key 非法，已关闭瞬移：{exc}")
+                _LOG.warn("teleport", f"mobility.key 非法，已关闭位移能力：{exc}")
                 params = dict(params)
                 params["enabled"] = False
                 params["key"] = ""
@@ -1611,7 +1653,8 @@ class BotRuntime:
         状态栏不可用/被遮挡时按配置降级（不因拿不到 MP 就永久禁用）；蓝量达标恢复启用。
         """
         params = self._teleport_params
-        available = bool(params.get("enabled")) and not self.teleport_error
+        kind = mobility_kind(params)
+        available = mobility_available(params) and not self.teleport_error
         if available:
             bar = getattr(world, "status_bar", None)
             usable_bar = (
@@ -1627,9 +1670,13 @@ class BotRuntime:
         if callable(setter):
             setter(available)
         if self._planner is not None:
-            planner_setter = getattr(self._planner, "set_teleport_available", None)
+            planner_setter = getattr(self._planner, "set_mobility_available", None)
             if callable(planner_setter):
-                planner_setter(available)
+                planner_setter(kind, available)
+            else:
+                legacy = getattr(self._planner, "set_teleport_available", None)
+                if callable(legacy):
+                    legacy(available)
         brain = getattr(self, "_brain", None)
         combat = getattr(brain, "combat", None) if brain is not None else None
         combat_setter = getattr(combat, "set_teleport_available", None)
@@ -1691,7 +1738,13 @@ class BotRuntime:
         self.command_log.append("reload_physics")
 
     def _reload_teleport(self) -> None:
-        """仅热重载法师瞬移开关/按键：不暂停，不重建感知与状态估计。"""
+        """仅热重载法师瞬移开关/按键/职业门禁：不暂停，不重建感知与状态估计。
+
+        当「职业有瞬移技能 + 已启用 + 已设按键」的构图门禁发生变化时，
+        TELEPORT 拓扑边的生成结果也会变化，因此必须丢弃旧 planner 并让当前路线重规划；
+        仅改按键名称/冷却参数等不改变构图时，仍保留当前路线与冷却。
+        """
+        previous_graph = teleport_compiled_capable(self._teleport_params)
         if self._mode == "single" and self._base_physics_path is not None:
             from mode_profile import materialize_effective_profile
 
@@ -1701,24 +1754,57 @@ class BotRuntime:
                 config_dir=self._config_dir,
             )
         self._teleport_params = self._load_teleport_config(self._profile_path)
+        graph_changed = teleport_compiled_capable(self._teleport_params) != previous_graph
         nav_config_setter = getattr(self._navigator, "set_teleport_config", None)
         if callable(nav_config_setter):
             try:
                 nav_config_setter(self._teleport_params)
             except ValueError as exc:
                 self.teleport_error = str(exc)
-        available = bool(self._teleport_params.get("enabled")) and not self.teleport_error
+        kind = mobility_kind(self._teleport_params)
+        available = mobility_available(self._teleport_params) and not self.teleport_error
         self._teleport_available = available
         nav_setter = getattr(self._navigator, "set_teleport_available", None)
         if callable(nav_setter):
             nav_setter(available)
         self._apply_teleport_to_combat()
-        # teleport_enabled 进入编译签名：清空 planner，下一次规划按新开关加载/重编译地图。
-        self._planner = None
+        if graph_changed:
+            # 构图门禁改变：旧 planner 的边集与当前配置不一致，置空后下次规划重建；
+            # 当前路线同步丢弃（保留瞬移冷却），下一帧按新拓扑重新选路。
+            self._planner = None
+            set_plan = getattr(self._navigator, "set_plan", None)
+            if callable(set_plan):
+                set_plan(None)
+            release = getattr(self._navigator, "release_keys", None)
+            if callable(release):
+                release()
+            self._last_patrol_index = -1
+            self._route_failures = 0
+            log_once = getattr(self, "_log_once", None)
+            if callable(log_once):
+                log_once(
+                    "teleport_graph_gate",
+                    f"{previous_graph}->{teleport_compiled_capable(self._teleport_params)}",
+                    INFO,
+                    "teleport",
+                    "瞬移拓扑门禁变化，丢弃旧规划器与路线",
+                    previous=previous_graph,
+                    current=teleport_compiled_capable(self._teleport_params),
+                    job_supported=bool(self._teleport_params.get("job_supports_teleport", False)),
+                )
+        elif self._planner is not None:
+            planner_setter = getattr(self._planner, "set_mobility_available", None)
+            if callable(planner_setter):
+                planner_setter(kind, available)
+            else:
+                legacy = getattr(self._planner, "set_teleport_available", None)
+                if callable(legacy):
+                    legacy(available)
         fields = {
             "enabled": bool(self._teleport_params.get("enabled")),
             "key": self._teleport_params.get("key"),
             "available": available,
+            "job_supported": bool(self._teleport_params.get("job_supports_teleport", False)),
             "error": self.teleport_error or "-",
         }
         log_once = getattr(self, "_log_once", None)
@@ -1837,14 +1923,16 @@ class BotRuntime:
         进入最后 ``runup_px`` 距离后禁止抢占，避免起跳键被战斗取消或借惯性滑出台沿。"""
         if step is None:
             return True
-        if step.action == "ROPE_CHAIN":
+        if step.action in ("ROPE_CHAIN", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
             return False
         # 已发出起跳/抓绳/攀爬动作（ctx.jumped / ctx.grabbed）后，即使感知还没反映
         # 离台/挂绳，也绝不允许 Combat 插队覆盖按键（比枚举 reason 字符串更彻底）。
         navigator = self._navigator
         if (
-            step.action
-            in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "DOWN_JUMP", "TELEPORT")
+            (
+                step.action in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "DOWN_JUMP")
+                or step.action in _MOBILITY_ACTIONS
+            )
             and getattr(navigator, "state", "") == EXEC
             and getattr(navigator, "launch_in_progress", lambda: False)()
         ):
@@ -1964,11 +2052,14 @@ class BotRuntime:
         combat_reason = str(getattr(combat, "last_reason", "") or "")
         guard_fn = getattr(combat, "in_teleport_guard", None)
         combat_teleport_guard = bool(callable(guard_fn) and guard_fn(now))
+        nav_guard_fn = getattr(self._navigator, "teleport_guard_remaining", None)
+        nav_teleport_guard = bool(callable(nav_guard_fn) and float(nav_guard_fn()) > 0.0)
         step_action = _knockback_step_action(
             navigator_state=self._navigator.state,
             nav_reason=nav_reason,
             combat_reason=combat_reason,
             combat_teleport_guard=combat_teleport_guard,
+            mobility_teleport_guard=nav_teleport_guard,
             step=step,
         )
         if not self._knockback_hold and self._knockback is not None:
@@ -2034,6 +2125,23 @@ class BotRuntime:
         nav_busy = _nav_busy_for(
             "" if step is None else step.action, self._navigator.state
         )
+        # 爬绳/跳跃/瞬移/下跳/走边等关键寻路动作进行中：允许 Combat 原地出招清怪，
+        # 但禁止其追击/走位/瞬移把角色带离路线（否则抓绳助跑会被战斗瞬移打断重来）。
+        step_action = "" if step is None else str(getattr(step, "action", "") or "")
+        nav_rooted = (
+            step_action
+            in ("ROPE_GRAB", "ROPE_CHAIN", "JUMP", "DOWN_JUMP", "CLIMB", "CLIMB_DOWN", "TELEPORT", "DROP")
+            and str(self._navigator.state) in ("ALIGN", "EXEC", "CRESTING")
+        )
+        rooted_setter = getattr(combat, "set_nav_rooted", None)
+        if callable(rooted_setter):
+            rooted_setter(nav_rooted)
+        # 移动途中（路线步骤 ALIGN/EXEC）：Combat 只停步打可群攻的目标簇（≥2），
+        # 不为单个零散目标停步/追击/聚怪走位，保证路线推进与群攻目标密度。
+        traveling = step is not None and str(self._navigator.state) in ("ALIGN", "EXEC")
+        traveling_setter = getattr(combat, "set_traveling", None)
+        if callable(traveling_setter):
+            traveling_setter(traveling)
         # 路途遇怪优先打怪：只要角色确实站在平台上（不在空中/绳上），且导航没有正在
         # 执行起跳/下跳/抓绳按键（避免出招空键吞掉跳键），就放开 Combat 抢权。
         # 这样 WALK/对齐/助跑/站桩等任何寻路途中遇到怪，都会先打完再继续走。
@@ -2058,6 +2166,27 @@ class BotRuntime:
             and self._combat_may_preempt_runup(step, world)
         ):
             nav_busy = False
+        elif (
+            nav_busy
+            and step_action in ("ROPE_GRAB", "ROPE_CHAIN", "DOWN_JUMP", "CLIMB", "CLIMB_DOWN")
+            and str(self._navigator.state) == "ALIGN"
+            and nav_result_reason in ("align_walk", "down_align_walk", "runup_align")
+            and step is not None
+            and getattr(step, "src_x", None) is not None
+            and world.plat_id is not None
+            and world.rope_id is None
+            and abs(float(world.vy)) <= stand_max_vy
+        ):
+            # 抓绳/下跳/攀爬在 ALIGN 阶段可能要从落点走数百像素到起跳点：
+            # 离起跳点超过配置门限时放行 Combat 原地出招清怪，贴近后重新锁定，
+            # 避免整段长途对齐走位白白不攻击（实测单段最长 3~4s）。
+            align_gap = float(getattr(self._navigator, "align_preempt_gap_px", 0.0) or 0.0)
+            try:
+                takeoff_gap = abs(float(world.wx) - float(step.src_x))
+            except (TypeError, ValueError):
+                takeoff_gap = 0.0
+            if align_gap > 0.0 and takeoff_gap > align_gap:
+                nav_busy = False
         # 显式以 Combat.can_attack(world) 作为最终站姿门禁：空中/挂绳/竖直速度过大时
         # 即使上面的助跑/宽限逻辑一时放行，也不允许 Combat 抢权把角色卡在空中停步。
         can_attack_fn = getattr(combat, "can_attack", None)
@@ -2181,7 +2310,38 @@ class BotRuntime:
             if not self._start_route(world, packet):
                 return  # 关键：切换/跳过航点后立刻返回，禁止继续用空路线覆盖
         step = self._navigator.current_step()
-        result = self._navigator.update(self._predict_world_for_nav(snapshot, world, now), dt)
+        # 已存在底层的跨平台路线时，若刚出招/刚瞬移（目标可能闪白漏检），
+        # 在真正离开当前平台前也先停住等待，等 Combat 重新接管或保护窗结束。
+        leaves_platform = (
+            step is not None
+            and (
+                step.action != "WALK"
+                or (
+                    step.dst_plat_id is not None
+                    and world.plat_id is not None
+                    and int(step.dst_plat_id) != int(world.plat_id)
+                )
+            )
+        )
+        if (
+            leaves_platform
+            and self._navigator.state in ("IDLE", "ALIGN", "SETTLE", "EXEC")
+            and self._combat_platform_hold_active(world, now)
+        ):
+            self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+            self._arbiter.tick()
+            self._record(
+                packet,
+                world,
+                NavResult(self._navigator.state, (), 0, 0, reason="combat_hold_wait"),
+                priority=NAV,
+            )
+            return
+        nav_world = self._predict_world_for_nav(snapshot, world, now)
+        if self._nav_update_accepts_now():
+            result = self._navigator.update(nav_world, dt, now=now)
+        else:
+            result = self._navigator.update(nav_world, dt)
         action_text = "" if step is None else step.action
         self._log_once(
             "nav_reason",
@@ -2584,6 +2744,9 @@ class BotRuntime:
                 setter(load_edge_blacklist(map_id, self._edge_blacklist_path))
             except (OSError, ValueError):
                 pass
+        mobility_setter = getattr(planner, "set_mobility_available", None)
+        if callable(mobility_setter):
+            mobility_setter(mobility_kind(self._teleport_params), self._teleport_available)
         teleport_setter = getattr(planner, "set_teleport_available", None)
         if callable(teleport_setter):
             teleport_setter(self._teleport_available)
@@ -2633,6 +2796,18 @@ class BotRuntime:
 
     def _start_route(self, world: WorldState, packet=None) -> bool:
         """空路线时选下一个航点并规划。返回 True 表示本帧可以继续执行。"""
+        # 刚攻击/刚瞬移后的短暂窗口：怪物可能因受击闪白/感知抖动全丢，
+        # 先原地空键等待 Combat 重新接管，不推进航点，避免提前规划去下一平台。
+        if self._combat_platform_hold_active(world, self._clock()):
+            self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+            self._arbiter.tick()
+            self._record(
+                packet,
+                world,
+                NavResult("IDLE", (), 0, 0, reason="combat_hold_wait"),
+                priority=NAV,
+            )
+            return False
         self._scope_patrol_to_reachable(world)
         decision = self._patrol.update(world, self._clock())
         if decision.exhausted:
@@ -2704,17 +2879,34 @@ class BotRuntime:
             first_action=first_action,
         )
         grace = float(getattr(self._patrol, "travel_grace_sec", 0.0) or 0.0)
-        if grace > 0.0:
+        # 只在航点切换后的首次规划给纯移动宽限；同一航点反复重规划不再续期，
+        # 避免规划抖动时 travel_grace 被无限延长、Combat 永久无法抢权。
+        if grace > 0.0 and self._last_patrol_index != self._patrol.index:
             self._nav_travel_until = max(self._nav_travel_until, self._clock() + grace)
         self._last_patrol_index = self._patrol.index
         return True
 
-    @staticmethod
-    def _plan_to(planner: PathPlanner, world: WorldState, waypoint: Waypoint):
+    def _plan_to(self, planner: PathPlanner, world: WorldState, waypoint: Waypoint):
+        # 到达判据是「进入航点热区半径」而非精确踩到 waypoint.x：把目标点收进
+        # 热区近端（留 8px 余量），避免每次到点前都白走最后 100+px（长平台多航点
+        # 会累积成十几秒纯步行，也减少可用瞬移推进的路段）。
+        target_x = float(waypoint.x)
+        radius = waypoint.radius if waypoint.radius is not None else float(
+            getattr(self._patrol, "arrive_radius_px", 0.0) or 0.0
+        )
+        if radius > 16.0 and waypoint.plat_id is not None:
+            delta = target_x - float(world.wx)
+            if abs(delta) > radius:
+                # 收进热区近端时必须预留「规划器到点容差 + 8px」余量：
+                # 否则规划器在目标 ±tol 内就判走完，角色可能停在热区外，Patrol 不推进
+                # 而 runtime 每帧反复重规划同一航点（实测 P2 落地后空转 3s 且被 travel_grace 挡住战斗）。
+                goal_tol = float(getattr(planner, "goal_x_tolerance_px", 0.0) or 0.0)
+                inset = min(radius - 4.0, max(8.0, goal_tol + 8.0))
+                target_x -= math.copysign(max(0.0, inset), delta)
         if waypoint.plat_id is not None:
-            return planner.plan_to_plat(world, waypoint.plat_id, waypoint.x)
+            return planner.plan_to_plat(world, waypoint.plat_id, target_x)
         target_y = waypoint.y if waypoint.y is not None else world.wy
-        return planner.plan(world, (waypoint.x, target_y))
+        return planner.plan(world, (target_x, target_y))
 
     def _record(self, packet, world: WorldState, result, priority: int = NAV) -> None:
         snapshot = self._engine.latest_snapshot()
@@ -2807,7 +2999,76 @@ class BotRuntime:
         nav_setter = getattr(self._navigator, "set_platform_bounds", None)
         if callable(nav_setter):
             nav_setter(bounds)
+        patrol_setter = getattr(self._patrol, "set_platform_bounds", None)
+        if callable(patrol_setter):
+            patrol_setter(bounds)
+
+        def teleport_landing_safe(plat_id: int, target_x: float) -> bool:
+            """水平瞬移落点安全检查：目标 x 处若上下 land_snap 内有其它平台则拒绝。
+
+            实测 P16 右侧 x3185 向左瞬移 130px 会吸附到上方 P14/P15 小平台，
+            导致角色站在小平台上打不到下方怪并卡在平台边缘；这里保守拒绝。
+            """
+            topology = getattr(engine, "topology", None)
+            map_id = getattr(engine, "map_id", None)
+            if not callable(topology) or map_id is None:
+                return False
+            platform_map = topology(map_id)
+            if platform_map is None:
+                return False
+            platform = platform_map.platform(int(plat_id))
+            if platform is None:
+                return False
+            try:
+                tx = float(target_x)
+                if tx < platform.x_min or tx > platform.x_max:
+                    return False
+                base_y = float(platform.surface_y_at(tx))
+            except (TypeError, ValueError):
+                return False
+            try:
+                snap = max(0.0, float(self._teleport_params.get("land_snap_px", 0.0)))
+            except (TypeError, ValueError):
+                snap = 0.0
+            if snap <= 0.0:
+                return True
+            for other in getattr(platform_map, "platforms", ()):
+                if other.plat_id == platform.plat_id:
+                    continue
+                if tx < other.x_min - 1e-6 or tx > other.x_max + 1e-6:
+                    continue
+                try:
+                    oy = float(other.surface_y_at(tx))
+                except (TypeError, ValueError):
+                    continue
+                # 只拒绝「上方」land_snap 内的其它平台：水平瞬移会吸附到上方小台导致站错层
+                # （实测 P16 右侧 x3185 左移会吸附 P14/P15）；下方小平台不影响落点
+                # （P16 等长平台连续，瞬移后仍落回原平台），不再无故阻断瞬移加速。
+                if oy < base_y - 1e-6 and (base_y - oy) <= snap + 1e-6:
+                    return False
+            return True
+
+        landing_setter = getattr(combat, "set_teleport_landing_check", None)
+        if callable(landing_setter):
+            landing_setter(teleport_landing_safe)
+        nav_landing = getattr(self._navigator, "set_teleport_landing_check", None)
+        if callable(nav_landing):
+            nav_landing(teleport_landing_safe)
         self._apply_teleport_to_combat()
+
+    def _combat_platform_hold_active(self, world: WorldState | None, now: float) -> bool:
+        """刚出招/刚瞬移后的平台停留保护：目标可能闪白漏检，禁止立刻离台/推进航点。"""
+        if world is None or world.plat_id is None or world.rope_id is not None:
+            return False
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        fn = getattr(combat, "recently_engaged", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(now))
+        except Exception:
+            return False
 
     def _apply_teleport_to_combat(self) -> None:
         """把瞬移配置/可用性同步给 Combat（打怪位移加速用）。"""
@@ -2821,6 +3082,22 @@ class BotRuntime:
         available_setter = getattr(combat, "set_teleport_available", None)
         if callable(available_setter):
             available_setter(self._teleport_available)
+
+    def _nav_update_accepts_now(self) -> bool:
+        """Navigator.update 是否接受外部时钟参数（真实 Navigator 支持，测试替身可能不支持）。"""
+        nav = self._navigator
+        cached = getattr(self, "_nav_now_cache", None)
+        if cached is not None and cached[0] is nav:
+            return cached[1]
+        try:
+            params = inspect.signature(nav.update).parameters
+            accepts = "now" in params or any(
+                item.kind == inspect.Parameter.VAR_KEYWORD for item in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts = False
+        self._nav_now_cache = (nav, accepts)
+        return accepts
 
     def _navigator_ttl(self) -> float:
         try:
@@ -3316,15 +3593,41 @@ def main(argv: list[str] | None = None) -> int:
             from planner.topology_cache import TopologyCache
             from ui_tools.hud import HudWindow
 
-            try:
-                compiler_params = load_compiler_params(effective_profile_path)
-            except Exception:
-                compiler_params = None
-            cache = TopologyCache(params=compiler_params, compiled_root=DEFAULT_COMPILED_ROOT)
+            # HUD 拓扑缓存随配置/门派/瞬移开关变化自动重建：保存设置后无需重启，
+            # 拓扑图上的 TELEPORT 边会按新的“职业+启用+按键”门禁立即显示/消失。
+            watch_paths = [
+                Path(effective_profile_path),
+                config_dir / "character_profile.json",
+                config_dir / "platform_profile.json",
+            ]
+            if mode == "single":
+                watch_paths.append(config_dir / "mode_profiles" / "single.json")
+            compiled_state: dict = {"signature": None, "cache": None}
+
+            def _compiled_cache():
+                signature = []
+                for path in watch_paths:
+                    try:
+                        stat = path.stat()
+                        signature.append((str(path), stat.st_mtime_ns, stat.st_size))
+                    except OSError:
+                        signature.append((str(path), 0, 0))
+                sig = tuple(signature)
+                if sig != compiled_state["signature"]:
+                    try:
+                        compiler_params = load_compiler_params(effective_profile_path)
+                    except Exception:
+                        compiler_params = None
+                    compiled_state["cache"] = TopologyCache(
+                        params=compiler_params, compiled_root=DEFAULT_COMPILED_ROOT
+                    )
+                    compiled_state["signature"] = sig
+                return compiled_state["cache"]
 
             def compiled_provider(map_id: int):
                 try:
-                    return cache.load(int(map_id))
+                    cache = _compiled_cache()
+                    return None if cache is None else cache.load(int(map_id))
                 except (OSError, ValueError, KeyError):
                     return None
 

@@ -38,7 +38,7 @@ from planner.skill_catalog import (
     Catalog,
     build_buff_entries,
     build_combat_entries,
-    is_mage_job,
+    job_has_teleport_skill,
     job_name,
 )
 from ui_tools.config_io import (
@@ -237,17 +237,31 @@ class ControlPanel(QtWidgets.QWidget):
         self._owner_label = QtWidgets.QLabel("掌权=—")
         self._owner_label.setStyleSheet(badge_style(_MUTED))
         self._header_layout.addWidget(self._owner_label)
-        # T7.1 连接状态：LKVM 共享内存出帧 + 外部接管端口（只读快照，不碰引擎）。
-        self._link_label = QtWidgets.QLabel("连接：—")
+        # T7.1 连接状态：左边“连接：”标签，右边共享内存/外部接管两行并列显示。
+        # 只读快照，不碰引擎。
+        self._link_caption = QtWidgets.QLabel("连接：")
+        self._link_caption.setObjectName("summary")
+        self._link_caption.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        self._link_block = QtWidgets.QWidget()
+        link_layout = QtWidgets.QHBoxLayout(self._link_block)
+        link_layout.setContentsMargins(0, 0, 0, 0)
+        link_layout.setSpacing(4)
+        link_layout.addWidget(self._link_caption)
+        self._link_label = QtWidgets.QLabel("—")
         self._link_label.setObjectName("summary")
         self._link_label.setTextFormat(QtCore.Qt.RichText)
         self._link_label.setWordWrap(False)
+        self._link_label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
         self._link_label.setToolTip("共享内存出帧状态 / 外部接管端口连接状态")
         self._link_label.setSizePolicy(
-            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+            QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Preferred
         )
-        self._link_label.setMinimumWidth(90)
-        self._header_layout.addWidget(self._link_label, 1)
+        link_layout.addWidget(self._link_label)
+        # 两行连接块固定按内容宽度展示，避免顶栏空间紧张时被运行状态胶囊挤扁。
+        self._link_block.setSizePolicy(
+            QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed
+        )
+        self._header_layout.addWidget(self._link_block, 1)
         self._resume_button = QtWidgets.QPushButton("恢复运行")
         self._resume_button.setObjectName("primary")
         self._standby_button = QtWidgets.QPushButton("待命")
@@ -312,6 +326,7 @@ class ControlPanel(QtWidgets.QWidget):
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setObjectName("panelTabs")
         self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setDrawBase(False)
         self.tabs.setUsesScrollButtons(False)
         self.tabs.setElideMode(QtCore.Qt.ElideNone)
         self.tabs.tabBar().setExpanding(True)
@@ -368,13 +383,13 @@ class ControlPanel(QtWidgets.QWidget):
 
     @staticmethod
     def _link_html(shm: Any, override: Any) -> str:
-        """连接摘要：共享内存出帧 + 外部接管端口，按级别着色。"""
+        """连接摘要：共享内存与外部接管端口各占一行，按级别着色。"""
         colors = LINK_LEVEL_COLORS
-        body = " · ".join(
+        lines = [
             f'<span style="color:{colors.get(level, _MUTED)}">{text}</span>'
             for text, level in link_status_parts(shm, override)
-        )
-        return f'<span style="color:{_MUTED}">连接：</span>{body}'
+        ]
+        return "<br>".join(lines)
 
     @staticmethod
     def _link_tooltip(shm: Any, override: Any) -> str:
@@ -390,6 +405,7 @@ class ControlPanel(QtWidgets.QWidget):
             f"  丢弃={shm_info.get('skipped', 0)}"
             f"  目标帧率={float(shm_info.get('target_fps') or 0.0):g}fps"
             f"  错误={shm_info.get('last_error') or '无'}"
+            "\n  读取端：共享内存为单向写入协议，无法探测外部软件是否已对接"
         )
         override_text = (
             f"外部接管：{'启用' if override_info.get('enabled') else '未启用'}"
@@ -548,6 +564,7 @@ class ControlPanel(QtWidgets.QWidget):
         self._system_tabs = QtWidgets.QTabWidget()
         self._system_tabs.setObjectName("subTabs")
         self._system_tabs.setDocumentMode(True)
+        self._system_tabs.tabBar().setDrawBase(False)
         self._system_tabs.setUsesScrollButtons(False)
         self._system_tabs.setElideMode(QtCore.Qt.ElideNone)
         self._system_tabs.tabBar().setExpanding(True)
@@ -1220,7 +1237,9 @@ class ControlPanel(QtWidgets.QWidget):
                 job_id = None
         if job_id is None:
             return False
-        return is_mage_job(job_id, job_name(job_id))
+        # 仅法师系且技能目录中确实拥有瞬移类移动技能的职业开放瞬移设置
+        # （如牧师/冰雷/火毒等；一转魔法师 200 尚无瞬移技能）。
+        return job_has_teleport_skill(job_id, job_name(job_id))
 
     def _physics_payload_for_mode(self) -> dict:
         """读取当前模式生效的 physics 配置（单机优先覆盖层，否则基础配置）。"""
@@ -1239,9 +1258,14 @@ class ControlPanel(QtWidgets.QWidget):
         return base if isinstance(base, dict) else {}
 
     def _load_teleport_ui(self) -> None:
-        """从生效物理配置载入瞬移开关/按键到角色与职业区。"""
-        payload = self._physics_payload_for_mode()
-        teleport = payload.get("teleport") if isinstance(payload, dict) else None
+        """优先从 character_profile.mobility 载入位移开关/按键，缺省回退旧 teleport 段。"""
+        teleport = None
+        char_payload = load_character_profile(self._character_path)
+        if isinstance(char_payload.get("mobility"), dict):
+            teleport = char_payload.get("mobility")
+        if not isinstance(teleport, dict):
+            payload = self._physics_payload_for_mode()
+            teleport = payload.get("teleport") if isinstance(payload, dict) else None
         enabled = bool(teleport.get("enabled", False)) if isinstance(teleport, dict) else False
         key = str(teleport.get("key") or "") if isinstance(teleport, dict) else ""
         self._teleport_enabled_check.blockSignals(True)
@@ -1330,42 +1354,33 @@ class ControlPanel(QtWidgets.QWidget):
         }
 
     def _save_teleport_settings(self, enabled: bool, key: str) -> None:
-        """把瞬移开关/按键写回当前模式 physics 配置（保留其余字段；单机同步覆盖层）。"""
-        from mode_profile import (
-            calibration_target_path,
-            materialize_effective_profile,
-            normalize_mode,
-        )
-
-        hardware = load_hardware_profile(self._hardware_path)
-        mode = normalize_mode(hardware.get("mode", "dual"))
-        target = calibration_target_path(mode, self._config_dir, base_path=self._physics_path)
-        payload = read_json(target, {}) or {}
+        """把位移开关/按键写入 character_profile.mobility（与物理/模式覆盖解耦）。"""
+        payload = read_json(self._character_path, {}) or {}
         if not isinstance(payload, dict):
             payload = {}
-        teleport = payload.get("teleport")
-        if not isinstance(teleport, dict):
+        mobility = payload.get("mobility")
+        if not isinstance(mobility, dict):
+            mobility = {}
+        if not mobility:
+            # 旧角色配置尚无 mobility：从 physics.teleport 迁移几何参数，只替换开关/按键。
             base = read_json(self._physics_path, {}) or {}
             candidate = base.get("teleport") if isinstance(base, dict) else None
-            teleport = candidate if isinstance(candidate, dict) else None
-        if not isinstance(teleport, dict):
-            default_payload = read_json(DEFAULT_PHYSICS_PROFILE_PATH, {}) or {}
-            candidate = (
-                default_payload.get("teleport") if isinstance(default_payload, dict) else None
-            )
-            teleport = dict(candidate) if isinstance(candidate, dict) else {}
-        teleport = dict(teleport)
-        teleport["enabled"] = bool(enabled)
+            if not isinstance(candidate, dict):
+                default_payload = read_json(DEFAULT_PHYSICS_PROFILE_PATH, {}) or {}
+                candidate = (
+                    default_payload.get("teleport") if isinstance(default_payload, dict) else None
+                )
+            mobility = dict(candidate) if isinstance(candidate, dict) else {}
+            mobility.setdefault("kind", "teleport")
+        mobility = dict(mobility)
+        mobility["enabled"] = bool(enabled)
         if key:
-            teleport["key"] = str(key)
+            mobility["key"] = str(key)
         elif enabled:
             raise ValueError("已启用法师瞬移但未填写瞬移技能按键")
-        payload["teleport"] = teleport
-        write_json_atomic(target, payload)
-        if mode == normalize_mode("single"):
-            materialize_effective_profile(
-                mode, base_path=self._physics_path, config_dir=self._config_dir
-            )
+        payload["mobility"] = mobility
+        write_json_atomic(self._character_path, payload)
+        self._character_profile = load_character_profile(self._character_path)
 
     def _init_job_selector(self) -> None:
         self._character_profile = load_character_profile(self._character_path)

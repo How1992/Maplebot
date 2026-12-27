@@ -1,4 +1,8 @@
-"""经验统计面板（独立 Tab）：指标卡 + 迷你趋势图 + 暂停/重置统计。
+"""经验统计面板（独立 Tab）：当前经验进度 + 累计收益 + 分时效率 + 趋势图。
+
+参考 Maple_xfeat 的极简经验统计思路（当前 EXP / 每小时效率 / 累计收益），
+把原先 9 张指标卡精简为「当前进度 / 累计获得 / 会话时长 / 4 项效率」，
+去掉击杀统计、预计升级等不直观且暂无稳定数据源的复杂指标。
 
 - 刷新节流 1Hz；只在当前 Tab 可见时刷新文字/重绘趋势，切走时仅按 1Hz 喂数据；
 - 数据源为 UIStateSnapshot.status_bar 的 exp_pct / exp_int，缺失时显示等待识别；
@@ -16,12 +20,12 @@ from world.exp_tracker import ExpState, ExpTracker
 
 
 class ExpTrendChart(QtWidgets.QWidget):
-    """迷你累计收益趋势折线图。"""
+    """迷你每小时获取经验趋势折线图（EXP/h）。"""
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._values: list[float] = []
-        self.setMinimumHeight(120)
+        self.setMinimumHeight(110)
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
 
     def set_values(self, values: list[float]) -> None:
@@ -32,14 +36,14 @@ class ExpTrendChart(QtWidgets.QWidget):
         del event
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
-        rect = self.rect().adjusted(10, 10, -10, -10)
+        rect = self.rect().adjusted(2, 2, -2, -2)
         painter.setBrush(QtGui.QColor(T.CARD))
-        painter.setPen(QtGui.QPen(QtGui.QColor(T.BORDER), 1))
+        painter.setPen(QtGui.QPen(QtGui.QColor(T.BORDER_SUBTLE), 1))
         painter.drawRoundedRect(rect, T.RADIUS_MD, T.RADIUS_MD)
-        inner = rect.adjusted(12, 12, -12, -12)
+        inner = rect.adjusted(14, 14, -14, -14)
         if len(self._values) < 2:
             painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
-            painter.drawText(inner, QtCore.Qt.AlignCenter, "暂无趋势数据（至少需要 2 个有效样本）")
+            painter.drawText(inner, QtCore.Qt.AlignCenter, "暂无趋势数据，开始获得经验后自动绘制")
             return
         # 网格
         grid_pen = QtGui.QPen(QtGui.QColor(T.BORDER_SUBTLE), 1)
@@ -47,9 +51,9 @@ class ExpTrendChart(QtWidgets.QWidget):
         for ratio in (0.25, 0.5, 0.75):
             y = inner.top() + int(inner.height() * ratio)
             painter.drawLine(inner.left(), y, inner.right(), y)
-        lo = min(self._values)
-        hi = max(self._values)
-        span = max(1e-6, hi - lo)
+        lo = 0.0
+        hi = max(1.0, max(self._values))
+        span = hi - lo
         points: list[QtCore.QPointF] = []
         count = len(self._values)
         for index, value in enumerate(self._values):
@@ -81,7 +85,7 @@ class ExpTrendChart(QtWidgets.QWidget):
 
 
 class ExpPanel(QtWidgets.QWidget):
-    """经验统计页：当前经验 / 累计收益 / 10m·30m·1h 效率 / 本次平均 / ETA / 击杀与趋势图。"""
+    """经验统计页：当前经验进度 / 累计获得 / 会话时长 / 分时效率 / 趋势图。"""
 
     _MIN_REFRESH_SEC = 1.0
 
@@ -98,18 +102,31 @@ class ExpPanel(QtWidgets.QWidget):
 
     # ---- UI 构建 --------------------------------------------------------
 
-    def _metric(self, grid: QtWidgets.QGridLayout, row: int, col: int, title: str, key: str) -> None:
-        card = QtWidgets.QFrame()
-        card.setObjectName("expMetricCard")
-        layout = QtWidgets.QVBoxLayout(card)
-        layout.setContentsMargins(T.SPACE_MD, T.SPACE_SM, T.SPACE_MD, T.SPACE_SM)
+    def _stat_block(
+        self,
+        title: str,
+        key: str,
+        *,
+        hero: bool = False,
+    ) -> QtWidgets.QWidget:
+        """单个指标块：小标题 + 大数值（供 Hero 卡与效率卡复用）。"""
+        block = QtWidgets.QWidget()
+        block.setObjectName("row")
+        layout = QtWidgets.QVBoxLayout(block)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
         title_label = QtWidgets.QLabel(title)
         title_label.setProperty("muted", True)
         title_label.setFont(QtGui.QFont(T.FONT_FAMILY_UI, 11))
         value_label = QtWidgets.QLabel("—")
-        value_label.setObjectName("expMetricValue")
-        value_label.setFont(QtGui.QFont(T.FONT_FAMILY_MONO, 13, QtGui.QFont.DemiBold))
+        value_label.setObjectName("expHeroValue" if hero else "expMetricValue")
+        value_label.setFont(
+            QtGui.QFont(
+                T.FONT_FAMILY_MONO,
+                18 if hero else 13,
+                QtGui.QFont.DemiBold,
+            )
+        )
         value_label.setWordWrap(True)
         value_label.setSizePolicy(
             QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
@@ -117,8 +134,8 @@ class ExpPanel(QtWidgets.QWidget):
         value_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         layout.addWidget(title_label)
         layout.addWidget(value_label)
-        grid.addWidget(card, row, col)
         self._metric_labels[key] = value_label
+        return block
 
     def _build_ui(self) -> None:
         root = QtWidgets.QVBoxLayout(self)
@@ -131,7 +148,12 @@ class ExpPanel(QtWidgets.QWidget):
         header.addWidget(title)
         self._status_label = QtWidgets.QLabel("等待状态栏经验识别…")
         self._status_label.setProperty("muted", True)
-        self._status_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        self._status_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+        )
+        self._status_label.setToolTip(
+            "数据来自状态栏 EXP 识别（1Hz）；异常跳变自动过滤；暂停/接管/断流时自动冻结。"
+        )
         header.addWidget(self._status_label, 1)
         self._pause_button = QtWidgets.QPushButton("暂停统计")
         self._pause_button.setObjectName("ghost")
@@ -140,36 +162,67 @@ class ExpPanel(QtWidgets.QWidget):
         header.addWidget(self._pause_button)
         self._reset_button = QtWidgets.QPushButton("重置统计")
         self._reset_button.setObjectName("ghost")
-        self._reset_button.setToolTip("清空本次会话累计、滑动窗口与趋势图（需再次点击确认）")
+        self._reset_button.setToolTip("清空本次会话累计、分时效率与每小时经验趋势图（需再次点击确认）")
         self._reset_button.clicked.connect(self._on_reset_clicked)
         header.addWidget(self._reset_button)
         root.addLayout(header)
 
-        grid = QtWidgets.QGridLayout()
-        grid.setSpacing(T.SPACE_SM)
-        self._metric(grid, 0, 0, "会话时长", "session")
-        self._metric(grid, 0, 1, "当前经验", "current")
-        self._metric(grid, 0, 2, "累计获得", "total")
-        self._metric(grid, 1, 0, "10 分钟效率", "rate_10m")
-        self._metric(grid, 1, 1, "30 分钟效率", "rate_30m")
-        self._metric(grid, 1, 2, "1 小时效率", "rate_1h")
-        self._metric(grid, 2, 0, "本次平均", "avg")
-        self._metric(grid, 2, 1, "预计升级", "eta")
-        self._metric(grid, 2, 2, "击杀统计", "kills")
-        root.addLayout(grid)
+        # 主卡片：当前经验进度 + 累计获得 + 会话时长
+        hero = QtWidgets.QFrame()
+        hero.setObjectName("expMetricCard")
+        hero_layout = QtWidgets.QHBoxLayout(hero)
+        hero_layout.setContentsMargins(T.SPACE_LG, T.SPACE_MD, T.SPACE_LG, T.SPACE_MD)
+        hero_layout.setSpacing(T.SPACE_XL)
+        current_block = self._stat_block("当前经验进度", "current", hero=True)
+        hero_layout.addWidget(current_block, 3)
+        hero_layout.addWidget(self._stat_block("累计获得", "total"), 1)
+        hero_layout.addWidget(self._stat_block("预计升级", "eta"), 1)
+        hero_layout.addWidget(self._stat_block("会话时长", "session"), 1)
+        root.addWidget(hero)
 
+        self._progress = QtWidgets.QProgressBar()
+        self._progress.setObjectName("expProgress")
+        self._progress.setRange(0, 1000)
+        self._progress.setTextVisible(False)
+        self._progress.setFixedHeight(8)
+        self._progress.setToolTip("当前等级经验进度（按状态栏百分比显示）")
+        root.addWidget(self._progress)
+
+        # 分时效率卡片：本次平均 + 10 分钟 / 30 分钟 / 1 小时（全部精确 EXP 数字）
+        efficiency = QtWidgets.QFrame()
+        efficiency.setObjectName("expMetricCard")
+        eff_layout = QtWidgets.QVBoxLayout(efficiency)
+        eff_layout.setContentsMargins(T.SPACE_LG, T.SPACE_MD, T.SPACE_LG, T.SPACE_MD)
+        eff_layout.setSpacing(T.SPACE_SM)
+        eff_title = QtWidgets.QLabel("效率（精确 EXP / 小时）")
+        eff_title.setProperty("muted", True)
+        eff_layout.addWidget(eff_title)
+        eff_row = QtWidgets.QHBoxLayout()
+        eff_row.setSpacing(T.SPACE_XL)
+        for label, key in (
+            ("本次平均", "avg"),
+            ("近 10 分钟", "rate_10m"),
+            ("近 30 分钟", "rate_30m"),
+            ("近 1 小时", "rate_1h"),
+        ):
+            eff_row.addWidget(self._stat_block(label, key), 1)
+        eff_layout.addLayout(eff_row)
+        root.addWidget(efficiency)
+
+        trend_header = QtWidgets.QHBoxLayout()
+        trend_title = QtWidgets.QLabel("每小时获取经验趋势")
+        trend_title.setProperty("muted", True)
+        trend_header.addWidget(trend_title)
+        trend_header.addStretch(1)
+        trend_unit = QtWidgets.QLabel("单位：EXP/h")
+        trend_unit.setProperty("muted", True)
+        trend_header.addWidget(trend_unit)
+        root.addLayout(trend_header)
         self._trend = ExpTrendChart()
-        root.addWidget(self._trend, 1)
-
-        hint = QtWidgets.QLabel(
-            "数据来源：状态栏色条百分比（10Hz）+ 状态栏文字 OCR 精确 EXP 数值（1Hz）；"
-            "10 分钟 / 30 分钟 / 1 小时效率、累计获得与本次平均均显示精确 EXP 数字。"
-            " 扫描切图、暂停、接管或采集断流期间自动冻结统计，恢复后重置基线。"
+        self._trend.setToolTip(
+            "按滚动 1 小时窗口统计的每小时经验获取量（EXP/h）；会话不足 1 小时时按会话至今折算"
         )
-        hint.setProperty("muted", True)
-        hint.setWordWrap(True)
-        hint.setFont(QtGui.QFont(T.FONT_FAMILY_UI, 10))
-        root.addWidget(hint)
+        root.addWidget(self._trend, 1)
 
     # ---- 数据接入 -------------------------------------------------------
 
@@ -258,18 +311,8 @@ class ExpPanel(QtWidgets.QWidget):
         return f"{minutes:02d}:{secs:02d}"
 
     @staticmethod
-    def _fmt_rate(value: float | None, unit: str) -> str:
-        if value is None:
-            return "—"
-        if abs(value) >= 10000:
-            return f"{value:,.0f} {unit}"
-        if abs(value) >= 100:
-            return f"{value:,.1f} {unit}"
-        return f"{value:.2f} {unit}"
-
-    @staticmethod
     def _fmt_exp_rate(value: float | None) -> str:
-        """效率统一显示精确 EXP 数字（EXP/h），不再显示百分比。"""
+        """效率统一显示精确 EXP 数字（EXP/h），不显示百分比。"""
         if value is None:
             return "—"
         return f"{value:,.0f} EXP/h"
@@ -288,61 +331,54 @@ class ExpPanel(QtWidgets.QWidget):
             return f"约 {hours:.1f} 小时"
         return f"约 {hours / 24.0:.1f} 天"
 
-    @staticmethod
-    def _fmt_value(value: float | None) -> str:
-        if value is None:
-            return "—"
-        if abs(value) >= 1000:
-            return f"{value:,.0f}"
-        return f"{value:.1f}" if abs(value - round(value)) > 1e-6 else f"{value:.0f}"
-
     def _render(self, state: ExpState, *, paused_override: bool | None = None) -> None:
         if self.tracker.suspended:
-            self._status_label.setText("统计已暂停（用户手动暂停，点击「恢复统计」继续）")
+            status = "已暂停统计"
         elif state.paused or paused_override:
-            self._status_label.setText("统计已冻结（脚本暂停/接管/采集断流中，恢复后重新建立基线）")
+            status = "统计已冻结"
         elif state.waiting and not state.has_data:
-            self._status_label.setText("等待状态栏经验识别…（未接入经验源时保持 —）")
+            status = "等待状态栏经验识别…"
         else:
-            samples = f"{state.samples} 个样本"
-            ocr_hint = "" if state.exp_value is not None else " · 等待经验数值 OCR 识别"
-            self._status_label.setText(f"实时统计中 · {samples} · 1Hz 刷新{ocr_hint}")
-        self._metric_labels["session"].setText(self._fmt_duration(state.session_sec))
-        level_text = "" if state.level is None else f"Lv.{state.level} · "
+            status = "实时统计中"
+        self._status_label.setText(status)
+        detail = f"{state.samples} 个样本 · 1Hz 刷新"
+        if state.exp_value is None:
+            detail += " · 等待经验数值 OCR 识别"
+        self._status_label.setToolTip(detail)
+
+        self._metric_labels["session"].setText(
+            self._fmt_duration(state.session_sec) if state.has_data else "—"
+        )
         if state.exp_value is not None and state.max_exp:
-            current = f"{level_text}{state.exp_value:,.0f}/{state.max_exp:,.0f}"
+            current = f"{state.exp_value:,.0f}/{state.max_exp:,.0f}"
             if state.exp_percent is not None:
                 current += f" ({state.exp_percent:.1f}%)"
         elif state.exp_value is not None:
-            current = f"{level_text}{state.exp_value:,.0f} EXP"
+            current = f"{state.exp_value:,.0f} EXP"
             if state.exp_percent is not None:
                 current += f" ({state.exp_percent:.1f}%)"
         elif state.exp_percent is not None:
-            current = f"{level_text}{state.exp_percent:.1f}%"
+            current = f"{state.exp_percent:.1f}%"
         else:
             current = "—"
         self._metric_labels["current"].setText(current)
-        # 累计获得 / 10m·30m·1h 效率 / 本次平均：只显示精确 EXP 数字，不显示百分比。
+        if state.exp_percent is not None:
+            value = int(round(max(0.0, min(100.0, state.exp_percent)) * 10.0))
+        else:
+            value = 0
+        self._progress.setValue(value)
+        # 累计获得 / 分时效率 / 本次平均：只显示精确 EXP 数字，不显示百分比。
         total = (
             "—"
             if state.total_gain_exp is None
             else f"+{state.total_gain_exp:,.0f} EXP"
         )
         self._metric_labels["total"].setText(total)
+        self._metric_labels["eta"].setText(self._fmt_eta(state.eta_sec))
         self._metric_labels["rate_10m"].setText(self._fmt_exp_rate(state.rate_exp_10m))
         self._metric_labels["rate_30m"].setText(self._fmt_exp_rate(state.rate_exp_30m))
         self._metric_labels["rate_1h"].setText(self._fmt_exp_rate(state.rate_exp_1h))
         self._metric_labels["avg"].setText(self._fmt_exp_rate(state.avg_rate_exp))
-        self._metric_labels["eta"].setText(self._fmt_eta(state.eta_sec))
-        if state.kills:
-            self._metric_labels["kills"].setText(
-                f"{state.kills} 只 · {self._fmt_rate(state.kills_per_hour, '只/h')}"
-            )
-            self._metric_labels["kills"].setStyleSheet("")
-        else:
-            # 暂无可靠击杀事件源时置灰，避免误读为“确实 0 击杀”。
-            self._metric_labels["kills"].setText("0 只 · —")
-            self._metric_labels["kills"].setStyleSheet(f"color:{T.MUTED};")
         for label in self._metric_labels.values():
             label.setToolTip(label.text())
-        self._trend.set_values(self.tracker.trend())
+        self._trend.set_values(self.tracker.hourly_trend())

@@ -93,6 +93,7 @@ MAGE_JOB_IDS: frozenset[int] = frozenset(
     {200, 210, 211, 212, 220, 221, 222, 230, 231, 232, 1200, 1210, 1211, 1212}
 )
 _MAGE_NAME_HINTS = ("法师", "魔法师", "牧师", "祭司", "主教", "巫师", "魔导师", "炎术士")
+TELEPORT_SKILL_NAME_HINTS = ("快速移动", "瞬间移动", "瞬移", "teleport")
 
 
 def is_mage_job(job_id: int | str | None, name: str = "") -> bool:
@@ -105,6 +106,40 @@ def is_mage_job(job_id: int | str | None, name: str = "") -> bool:
         return True
     text = str(name or "").strip() or JOB_NAMES.get(value, "")
     return any(hint in text for hint in _MAGE_NAME_HINTS)
+
+
+def job_has_teleport_skill(
+    job_id: int | str | None,
+    name: str = "",
+    *,
+    catalog_path: Path | str | None = None,
+) -> bool:
+    """判断职业（含前置职业）是否拥有瞬移类移动技能。
+
+    优先从技能目录检查当前职业链的 ``movement`` 技能（牧师/冰雷/火毒等二转以上
+    法师拥有「快速移动」，一转魔法师 200 没有）。技能目录不可用/损坏时回退到
+    法师系职业判断，避免因可选目录缺失阻塞主链路。
+    """
+    try:
+        value = int(job_id)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    try:
+        catalog = Catalog.load(catalog_path)
+    except Exception:
+        return is_mage_job(value, name)
+    try:
+        rows = catalog.skills_for_job(value, include_previous=True, kinds=("movement",))
+    except Exception:
+        return is_mage_job(value, name)
+    for row in rows:
+        skill_name = str(row.get("name") or "").strip().lower()
+        if not skill_name:
+            continue
+        if any(hint in skill_name for hint in TELEPORT_SKILL_NAME_HINTS):
+            return True
+    # 技能目录可用且该职业链没有瞬移类移动技能：明确判定为不支持（如战士/一转魔法师 200）。
+    return False
 
 
 def job_name(job_id: int | str | None) -> str:

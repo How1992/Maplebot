@@ -139,6 +139,19 @@ class CharacterActions:
         """卡绳脱困：跳 + 方向（跳发射后必须进 STUCK_JUMP_WAIT 保护窗）。"""
         return self.jump(direction)
 
+    def direction_only(self, direction: int = 0, vertical: int = 0) -> KeyRequest:
+        """只按住方向键（不含瞬移键）：瞬移方向前置/向上后置时序使用。"""
+        keys: list[str] = []
+        if direction > 0:
+            keys.append(KEY_RIGHT)
+        elif direction < 0:
+            keys.append(KEY_LEFT)
+        if vertical < 0:
+            keys.append(KEY_UP)
+        elif vertical > 0:
+            keys.append(KEY_DOWN)
+        return KeyRequest(keys=tuple(keys), priority=NAV, ttl=self._ttl)
+
     def teleport(self, key: str, direction: int = 0, vertical: int = 0) -> KeyRequest:
         """瞬移：方向键 + 瞬移键的完整键集合（``priority=NAV``）。
 

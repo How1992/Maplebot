@@ -199,6 +199,10 @@ class Brain:
         safety_action: KeyRequest | None = None
         # 1) Safety（T5.1 注入后生效）
         if self._config["safety_enabled"] and self._safety is not None:
+            busy_setter = getattr(self._safety, "set_attack_busy", None)
+            if callable(busy_setter):
+                locked_fn = getattr(self._combat, "is_cast_locked", None)
+                busy_setter(bool(locked_fn(now)) if callable(locked_fn) else False)
             active, request, reason = self._safety.update(world, now, dt)
             if active:
                 return OWNER_SAFETY, request, f"safety:{reason}", None, None, None
@@ -212,6 +216,9 @@ class Brain:
         # 3) Combat：寻路跳跃/爬绳执行中（nav_busy）绝不让 Combat 插队（蓝图 T4.5），
         #    避免起跳瞬间被技能打断；Combat 掌权时绝不补 Buff。
         if self._config["combat_enabled"] and not nav_busy:
+            hold_setter = getattr(self._combat, "set_potion_hold", None)
+            if callable(hold_setter):
+                hold_setter(safety_action is not None)
             decision = self._combat.update(world, now, dt)
             if decision.active:
                 return (

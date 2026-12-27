@@ -223,6 +223,30 @@ def high_freq_point_sampling() -> str:
     return f"3s 内 30 次 update 仅采样 {point_count} 点，1h 容量={tracker._points.maxlen}"
 
 
+def hourly_trend_rates() -> str:
+    """每小时获取经验趋势：前 1 小时按会话至今折算，满 1 小时后滚动 1 小时窗口。"""
+    tracker = ExpTracker(confirm_frames=1)
+    tracker.update(exp_value=0.0, now=0.0)
+    # 前 1 小时稳定 1 EXP/s = 3600 EXP/h
+    for second in range(600, 3601, 600):
+        tracker.update(exp_value=float(second), now=float(second))
+    early = tracker.hourly_trend()
+    if not early or any(abs(value - 3600.0) > 1e-6 for value in early):
+        raise AssertionError(f"不足 1 小时应按会话至今折算为 3600 EXP/h: {early}")
+    # 1 小时后提速到 2 EXP/s，滚动 1 小时窗口应逐步抬升到约 4200+ EXP/h
+    for second, total in ((3900.0, 4200.0), (4200.0, 4800.0)):
+        tracker.update(exp_value=total, now=second)
+    late = tracker.hourly_trend()
+    if abs(late[-1] - 4200.0) > 1e-6:
+        raise AssertionError(f"滚动 1 小时窗口末点应约为 4200 EXP/h: {late[-1]}")
+    if abs(late[-1] - 4800.0) < 1.0:
+        raise AssertionError("趋势点不应再是累计收益总量")
+    limited = tracker.hourly_trend(limit=2)
+    if len(limited) != 2 or abs(limited[-1] - late[-1]) > 1e-6:
+        raise AssertionError(f"趋势 limit 未按最近点截取: {limited}")
+    return "每小时经验趋势：不足1h按会话折算、满1h滚动窗口、limit截取正确"
+
+
 TESTS = (
     ("accumulation_rates", accumulation_and_rates),
     ("levelup_glitch", level_up_and_glitch_filter),
@@ -231,6 +255,7 @@ TESTS = (
     ("cross_level_no_max", cross_level_without_max_exp),
     ("slow_ocr_levelup", slow_ocr_levelup_race),
     ("high_freq_sampling", high_freq_point_sampling),
+    ("hourly_trend", hourly_trend_rates),
 )
 
 

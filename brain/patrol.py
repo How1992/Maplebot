@@ -50,15 +50,21 @@ _HOTSPOT_REQUIRED_KEYS = (
 
 def _parse_hotspot(section: dict | None) -> dict:
     """解析可选 ``patrol.hotspot`` 段；缺段/关闭平滑回退禁用，开启但缺字段报错。"""
-    if not isinstance(section, dict) or not bool(section.get("enabled", False)):
+    if not isinstance(section, dict):
         return {"enabled": False}
+    enabled = bool(section.get("enabled", False))
     missing = [key for key in _HOTSPOT_REQUIRED_KEYS if key not in section]
     if missing:
-        raise ValueError(f"patrol.hotspot 缺少字段: {missing}")
+        if enabled:
+            raise ValueError(f"patrol.hotspot 缺少字段: {missing}")
+        return {"enabled": False}
     return {
-        "enabled": True,
+        "enabled": enabled,
         "cluster_radius_px": max(1.0, float(section["cluster_radius_px"])),
         "cluster_dy_px": max(0.0, float(section["cluster_dy_px"])),
+        "cluster_down_dy_px": max(
+            0.0, float(section.get("cluster_down_dy_px", section["cluster_dy_px"]))
+        ),
         "center_offset_px": float(section["center_offset_px"]),
         "min_targets": max(1, int(section["min_targets"])),
         "count_weight": float(section["count_weight"]),
@@ -122,6 +128,7 @@ class Waypoint:
     y: float | None = None
     radius: float | None = None
     label: str = ""
+    hold_sec: float | None = None
 
     @classmethod
     def from_dict(cls, data: dict) -> "Waypoint":
@@ -131,16 +138,20 @@ class Waypoint:
             y=None if data.get("y") is None else float(data["y"]),
             radius=None if data.get("radius") is None else float(data["radius"]),
             label=str(data.get("label", "")),
+            hold_sec=None if data.get("hold_sec") is None else max(0.0, float(data["hold_sec"])),
         )
 
     def to_dict(self) -> dict:
-        return {
+        result = {
             "x": self.x,
             "plat_id": self.plat_id,
             "y": self.y,
             "radius": self.radius,
             "label": self.label,
         }
+        if self.hold_sec is not None:
+            result["hold_sec"] = self.hold_sec
+        return result
 
 
 @dataclass(frozen=True)
@@ -178,6 +189,7 @@ class Patrol:
         self._travel_grace = max(0.0, float(self._params.get("travel_grace_sec", 0.0)))
         self._hotspot = _parse_hotspot(self._params.get("hotspot"))
         self._surface_lookup = None
+        self._bounds_lookup = None
         self._last_now = 0.0
         self._last_world: WorldState | None = None
         self._blocked_until: dict[int, float] = {}
@@ -220,6 +232,11 @@ class Patrol:
         return self._max_attempts
 
     @property
+    def arrive_radius_px(self) -> float:
+        """默认到达热区半径（航点未显式配置 radius 时使用）。"""
+        return self._radius
+
+    @property
     def travel_grace_sec(self) -> float:
         return self._travel_grace
 
@@ -238,6 +255,10 @@ class Patrol:
         保持 Patrol 纯逻辑、不直接读地图文件。
         """
         self._surface_lookup = lookup if callable(lookup) else None
+
+    def set_platform_bounds(self, lookup) -> None:
+        """注入平台横向边界查询 ``lookup(plat_id) -> (x_min, x_max) | None``。"""
+        self._bounds_lookup = lookup if callable(lookup) else None
 
     def set_waypoints(self, waypoints: list[Waypoint]) -> None:
         self._waypoints = list(waypoints)
@@ -297,6 +318,7 @@ class Patrol:
             return {}
         radius = float(self._hotspot["cluster_radius_px"])
         dy_tol = float(self._hotspot["cluster_dy_px"])
+        down_tol = float(self._hotspot.get("cluster_down_dy_px", dy_tol))
         min_targets = int(self._hotspot["min_targets"])
         count_weight = float(self._hotspot["count_weight"])
         distance_weight = float(self._hotspot["distance_weight"])
@@ -309,7 +331,10 @@ class Patrol:
                 continue
             count = 0
             for mx, my in targets:
-                if abs(mx - float(waypoint.x)) <= radius and abs(my - surface_y) <= dy_tol:
+                # 可命中垂直带是非对称的：上层不可命中（向上只留 dy_tol），
+                # 下层在群攻 reach_y_down 内可跨层命中（向下放宽到 down_tol）。
+                dy = my - surface_y
+                if abs(mx - float(waypoint.x)) <= radius and -dy_tol <= dy <= down_tol:
                     count += 1
             if count < min_targets:
                 continue
@@ -339,6 +364,58 @@ class Patrol:
                 return idx
         return None
 
+    def _platform_monster_alive(self, world: WorldState, waypoint: Waypoint) -> bool:
+        """当前所在热点平台上是否仍有可攻击怪；防止怪未清完就推进到下一平台。"""
+        if not self._hotspot.get("enabled") or waypoint.plat_id is None:
+            return False
+        if world.plat_id is None or int(world.plat_id) != int(waypoint.plat_id):
+            return False
+        if world.rope_id is not None:
+            return False
+        surface = self._waypoint_surface_y(waypoint, world)
+        if surface is None:
+            surface = float(world.wy)
+        center_offset = float(self._hotspot.get("center_offset_px", 0.0))
+        # 兼容 dy 基准差异：同一层怪 dy≈center_offset；最多容忍垂直容差/中心偏移中的较大者。
+        y_tol = max(float(self._ytol), abs(center_offset))
+        bounds = None
+        if self._bounds_lookup is not None:
+            try:
+                bounds = self._bounds_lookup(int(waypoint.plat_id))
+            except Exception:
+                bounds = None
+        cluster_radius = max(0.0, float(self._hotspot.get("cluster_radius_px", 0.0)))
+        fallback_lo = float(waypoint.x) - cluster_radius
+        fallback_hi = float(waypoint.x) + cluster_radius
+        names = self._hotspot.get("target_names") or ()
+        for item in world.monsters or ():
+            if not isinstance(item, dict):
+                continue
+            if not bool(item.get("attackable", False)):
+                continue
+            if names and str(item.get("name", "")) not in names:
+                continue
+            try:
+                dx = float(item.get("dx", 0.0))
+                dy = float(item.get("dy", 0.0))
+            except (TypeError, ValueError):
+                continue
+            foot_y = float(world.wy) - dy + center_offset
+            if abs(foot_y - surface) > y_tol + 1e-6:
+                continue
+            monster_x = float(world.wx) + dx
+            if bounds is not None:
+                try:
+                    lo, hi = float(bounds[0]), float(bounds[1])
+                except (TypeError, ValueError, IndexError):
+                    lo, hi = fallback_lo, fallback_hi
+                if monster_x < lo - 1e-6 or monster_x > hi + 1e-6:
+                    continue
+            elif monster_x < fallback_lo - 1e-6 or monster_x > fallback_hi + 1e-6:
+                continue
+            return True
+        return False
+
     # ---- 每帧判定 -------------------------------------------------------
 
     def update(self, world: WorldState, now: float) -> PatrolDecision:
@@ -358,6 +435,20 @@ class Patrol:
             return PatrolDecision(None, self._index, exhausted=True, reason="no_waypoint")
         if self.exhausted:
             return PatrolDecision(waypoint, self._index, exhausted=True, reason="all_unreachable")
+        live_monsters = self._platform_monster_alive(world, waypoint)
+        # 下一个航点仍在同一平台时，允许沿平台继续推进扫点，不因脚下零散刷新怪
+        # 长期钉死在同一热点（P16 长平台会被单只刷新怪拖住 100s+）；
+        # 只有下一步要离开当前平台时，才保持「本平台有怪先清完再走」的保护。
+        next_wp = (
+            self._waypoints[(self._index + 1) % len(self._waypoints)]
+            if len(self._waypoints) > 1
+            else waypoint
+        )
+        same_platform_next = (
+            waypoint.plat_id is not None
+            and next_wp.plat_id is not None
+            and int(next_wp.plat_id) == int(waypoint.plat_id)
+        )
         if not self._inside(world, waypoint):
             self._dwell_since = None
             if self.hotspot_enabled:
@@ -375,9 +466,15 @@ class Patrol:
                             reason="hotspot_switch",
                         )
             return PatrolDecision(waypoint, self._index, reason="travel")
+        if live_monsters and not same_platform_next:
+            # 已进入热区但下一步要离台且怪还没清完：保持 dwell 并清空防抖起点；
+            # 清怪后必须重新站满 arrive_hold_sec 才推进，避免用清怪前的时间累计到达。
+            self._dwell_since = None
+            return PatrolDecision(waypoint, self._index, reason="dwell")
+        hold = waypoint.hold_sec if waypoint.hold_sec is not None else self._hold
         if self._dwell_since is None:
             self._dwell_since = now
-        if now - self._dwell_since < self._hold:
+        if now - self._dwell_since < hold:
             return PatrolDecision(waypoint, self._index, reason="dwell")
         # 防抖满：到达并推进
         self._dwell_since = None

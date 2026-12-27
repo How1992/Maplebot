@@ -97,6 +97,11 @@ def _params(**overrides):
         gravity=2020.0,
         jump_vy0=-564.0,
         obs_lag=0.182,
+        # 传统合成用例默认不叠加可选位移边；瞬移用例显式打开几何参数。
+        teleport_enabled=False,
+        teleport_horizontal_dist_px=0.0,
+        teleport_vertical_enabled=False,
+        teleport_edge_penalty_px=0.0,
     )
     return replace(base, **overrides)
 
@@ -1445,6 +1450,43 @@ def inertia_runup() -> str:
     return f"真实图 {len(_REAL_MAPS)} 张共 {checked} 条惯性边助跑 ≥ {params.inertia_runup_px:.0f}px"
 
 
+def planner_down_jump_priority() -> str:
+    """下平台时优先走下跳/落下，不要有梯子就绕去慢慢下梯。"""
+    PathPlanner, _ = planner_imports()
+    params = _params()
+    payload = _payload(
+        [_fh(0, 100, 400, 100), _fh(0, 300, 600, 300)],
+        ladders=[{"x": 200, "y1": 100, "y2": 300, "l": 1}],
+    )
+    compiled = compile_map(payload, params)
+    top = _pid(compiled, 200, 100)
+    bottom = _pid(compiled, 200, 300)
+    downs = _edges(compiled, ACTION_CLIMB_DOWN, top, bottom)
+    jumps = _edges(compiled, ACTION_DOWN_JUMP, top, bottom)
+    if not downs or not jumps:
+        raise AssertionError(
+            f"用例应同时生成 CLIMB_DOWN 与 DOWN_JUMP: down={len(downs)} jump={len(jumps)}"
+        )
+    expected_down_cost = (
+        abs(downs[0].dst_y - downs[0].src_y)
+        + params.climb_penalty_px
+        + params.climb_down_penalty_px
+    )
+    if abs(downs[0].cost - expected_down_cost) > 1e-6:
+        raise AssertionError(
+            f"CLIMB_DOWN 代价应含 climb_down_penalty_px: {downs[0].cost} != {expected_down_cost}"
+        )
+    planner = PathPlanner(compiled)
+    plan = planner.plan_to_plat(_state(200.0, 100.0, top), bottom)
+    actions = [step.action for step in plan.steps]
+    if not actions or actions[0] != ACTION_DOWN_JUMP or ACTION_CLIMB_DOWN in actions:
+        raise AssertionError(f"有梯子时下平台仍应优先 DOWN_JUMP，实际 {actions}")
+    return (
+        f"下平台优先={actions[0]}（梯子下代价 {downs[0].cost:.0f} > 下跳 {jumps[0].cost:.0f}）；"
+        "CLIMB_DOWN 边仍保留作兜底"
+    )
+
+
 def down_jump_closure() -> str:
     """安全窗内的可下跳点必须落到最近层；最近层贴边区不得越层生成下跳边。"""
     params = load_compiler_params()
@@ -1642,48 +1684,34 @@ def ant_tunnel_uplink() -> str:
 
 
 def teleport_edges() -> str:
-    """开启瞬移只叠加跨平台 TELEPORT 边，不删除/改动原有走跳爬边。"""
+    """只生成向上 TELEPORT 边：水平/向下图边不再生成，代价按成本系数计算。"""
     base = _params()
     enabled = replace(
         base,
         teleport_enabled=True,
         teleport_horizontal_dist_px=150.0,
-        teleport_vertical_enabled=False,
+        teleport_vertical_enabled=True,
+        teleport_vertical_up_dist_px=130.0,
+        teleport_vertical_down_dist_px=130.0,
+        teleport_vertical_land_snap_px=18.0,
         teleport_edge_penalty_px=0.0,
+        teleport_cost_scale=0.55,
+        teleport_min_rise_px=75.0,
     )
-    payload = _payload([_fh(0, 100, 300, 100), _fh(330, 100, 700, 100)])
-    off = compile_map(payload, base)
-    on = compile_map(payload, enabled)
-    src = _pid(on, 150, 100)
-    dst = _pid(on, 515, 100)
-    if any(edge.action == ACTION_TELEPORT for edge in off.edges):
-        raise AssertionError("teleport_enabled=false 不得生成 TELEPORT 边")
-    off_other = [edge.to_dict() for edge in off.edges if edge.action != ACTION_TELEPORT]
-    on_other = [edge.to_dict() for edge in on.edges if edge.action != ACTION_TELEPORT]
+    # 1) 水平位移不再生成跨平台 TELEPORT 边（只做同平台运行时加速）。
+    horizontal_payload = _payload([_fh(0, 100, 300, 100), _fh(330, 100, 700, 100)])
+    h_on = compile_map(horizontal_payload, enabled)
+    h_off = compile_map(horizontal_payload, replace(enabled, teleport_vertical_enabled=False))
+    if any(edge.action == ACTION_TELEPORT for edge in h_on.edges):
+        raise AssertionError("水平瞬移不应再生成拓扑 TELEPORT 边")
+    off_other = [edge.to_dict() for edge in h_off.edges if edge.action != ACTION_TELEPORT]
+    on_other = [edge.to_dict() for edge in h_on.edges if edge.action != ACTION_TELEPORT]
     if off_other != on_other:
         raise AssertionError("开启瞬移不得删除或改动原有 JUMP/DROP/CLIMB 边")
-    if not _edges(on, ACTION_JUMP, src, dst):
-        raise AssertionError("原有 JUMP 边必须保留")
-    tp = _edges(on, ACTION_TELEPORT, src, dst)
-    if not tp:
-        raise AssertionError("150px 水平瞬移应生成跨台 TELEPORT 边")
-    edge = tp[0]
-    s_plat = on.platform(src)
-    d_plat = on.platform(dst)
-    if edge.takeoff_range is None or edge.land_x_range is None:
-        raise AssertionError(f"TELEPORT 边缺少起跳/落点区间: {edge}")
-    if not (s_plat.x_min <= edge.takeoff_range[0] <= edge.takeoff_range[1] <= s_plat.x_max):
-        raise AssertionError(f"瞬移起跳窗越出源平台: {edge}")
-    if not (d_plat.x_min <= edge.land_x_range[0] <= edge.land_x_range[1] <= d_plat.x_max):
-        raise AssertionError(f"瞬移落点窗越出目标平台: {edge}")
-    if abs((edge.dst_x - edge.src_x) - 150.0) > 1e-6:
-        raise AssertionError(f"水平瞬移距离应为 150: {edge.dst_x - edge.src_x}")
-    if edge.is_static is not True:
-        raise AssertionError("TELEPORT 边应为静态边")
-    if any(e.src_plat_id == e.dst_plat_id for e in on.edges if e.action == ACTION_TELEPORT):
-        raise AssertionError("不得生成同平台自环 TELEPORT 边")
+    if any(edge.action == ACTION_TELEPORT for edge in h_off.edges):
+        raise AssertionError("vertical_enabled=false 不应生成任何 TELEPORT 边")
 
-    # 垂直瞬移：固定距离 130，落点平台垂直误差 ≤18px 才生效；层距 125 时只连相邻层。
+    # 2) 垂直层距 125（落点误差 ≤18）：只生成相邻层向上边，不生成向下/跨两层边。
     vertical_payload = _payload(
         [
             _fh(0, 300, 200, 300),
@@ -1691,64 +1719,92 @@ def teleport_edges() -> str:
             _fh(0, 50, 200, 50),
         ]
     )
-    v_params = dict(
-        teleport_vertical_up_dist_px=130.0,
-        teleport_vertical_down_dist_px=130.0,
-    )
+    v_on = compile_map(vertical_payload, enabled)
     v_off = compile_map(
-        vertical_payload, replace(enabled, teleport_vertical_enabled=False, **v_params)
-    )
-    v_on = compile_map(
-        vertical_payload, replace(enabled, teleport_vertical_enabled=True, **v_params)
+        vertical_payload, replace(enabled, teleport_vertical_enabled=False)
     )
     p_bottom = _pid(v_on, 100, 300)
     p_mid = _pid(v_on, 100, 175)
     p_top = _pid(v_on, 100, 50)
     if any(e.action == ACTION_TELEPORT for e in v_off.edges):
         raise AssertionError("vertical_enabled=false 不应生成垂直瞬移边")
+    # teleport_enabled 是构图门禁：未勾选启用/无按键/非法师职业时不得生成 TELEPORT 边。
+    disabled_flag = compile_map(
+        vertical_payload, replace(enabled, teleport_enabled=False)
+    )
+    if any(e.action == ACTION_TELEPORT for e in disabled_flag.edges):
+        raise AssertionError("teleport_enabled=false 表示未启用瞬移/职业不支持，不得生成 TELEPORT 边")
+    off_base = [e.to_dict() for e in v_off.edges if e.action != ACTION_TELEPORT]
+    disabled_base = [e.to_dict() for e in disabled_flag.edges if e.action != ACTION_TELEPORT]
+    if off_base != disabled_base:
+        raise AssertionError("关闭瞬移门禁不得改动原有基础边")
     if not _edges(v_on, ACTION_TELEPORT, p_bottom, p_mid):
-        raise AssertionError("向上应生成垂直瞬移边")
-    if not _edges(v_on, ACTION_TELEPORT, p_mid, p_bottom):
-        raise AssertionError("向下应生成垂直瞬移边")
-    if not _edges(v_on, ACTION_TELEPORT, p_mid, p_top):
         raise AssertionError("相邻上层应生成向上瞬移边")
+    if not _edges(v_on, ACTION_TELEPORT, p_mid, p_top):
+        raise AssertionError("上层到再上层应生成向上瞬移边")
+    if _edges(v_on, ACTION_TELEPORT, p_mid, p_bottom):
+        raise AssertionError("不得生成向下瞬移边")
     if _edges(v_on, ACTION_TELEPORT, p_bottom, p_top):
-        raise AssertionError("超过 130px 垂直瞬移距离不得生成跨两层边")
-    return "开启瞬移保留原有边并按实测固定距离生成可吸附的水平/垂直 TELEPORT 边、无自环"
+        raise AssertionError("超过向上瞬移距离不得生成跨两层边")
+    edge = _edges(v_on, ACTION_TELEPORT, p_bottom, p_mid)[0]
+    s_plat = v_on.platform(p_bottom)
+    d_plat = v_on.platform(p_mid)
+    if edge.takeoff_range is None or edge.land_x_range is None:
+        raise AssertionError(f"TELEPORT 边缺少起跳/落点区间: {edge}")
+    if not (s_plat.x_min <= edge.takeoff_range[0] <= edge.takeoff_range[1] <= s_plat.x_max):
+        raise AssertionError(f"瞬移起跳窗越出源平台: {edge}")
+    if not (d_plat.x_min <= edge.land_x_range[0] <= edge.land_x_range[1] <= d_plat.x_max):
+        raise AssertionError(f"瞬移落点窗越出目标平台: {edge}")
+    if abs(edge.dst_x - edge.src_x) > 1e-6 or abs((edge.dst_y - edge.src_y) + 125.0) > 1e-6:
+        raise AssertionError(f"向上瞬移应为正上方固定落点: {edge}")
+    if edge.is_static is not True:
+        raise AssertionError("TELEPORT 边应为静态边")
+    if abs(edge.cost - 125.0 * 0.55) > 1e-6:
+        raise AssertionError(f"向上瞬移成本应按系数 0.55 计算: {edge.cost}")
+    if any(e.src_plat_id == e.dst_plat_id for e in v_on.edges if e.action == ACTION_TELEPORT):
+        raise AssertionError("不得生成同平台自环 TELEPORT 边")
+    return "仅门禁开启时生成向上 TELEPORT 边、无水平/向下图边、成本=125×0.55、起跳/落点区间合法"
 
 
 def teleport_planner_fallback() -> str:
-    """瞬移开关关闭/不可用时 A* 自动回退普通边，不选 TELEPORT。"""
+    """向上瞬移关闭/不可用时不可达；可用时 A* 规划 TELEPORT，关闭后自动回退不可达。"""
     PathPlanner, load_planner_params = planner_imports()
     enabled = replace(
         _params(),
         teleport_enabled=True,
-        teleport_horizontal_dist_px=150.0,
-        teleport_vertical_enabled=False,
+        teleport_vertical_enabled=True,
+        teleport_vertical_up_dist_px=130.0,
+        teleport_vertical_down_dist_px=0.0,
+        teleport_vertical_land_snap_px=18.0,
         teleport_edge_penalty_px=0.0,
+        teleport_cost_scale=0.55,
+        teleport_min_rise_px=75.0,
     )
-    payload = _payload([_fh(0, 100, 300, 100), _fh(330, 100, 700, 100)])
+    # 层距 130 超过普通跳升幅，只有向上瞬移可连。
+    payload = _payload([_fh(0, 200, 200, 200), _fh(0, 70, 200, 70)])
     compiled = compile_map(payload, enabled)
-    src = _pid(compiled, 150, 100)
-    dst = _pid(compiled, 515, 100)
+    bottom = _pid(compiled, 100, 200)
+    top = _pid(compiled, 100, 70)
     planner = PathPlanner(compiled, params=load_planner_params())
-    world = _state(50.0, 100.0, src)
-    plan = planner.plan(world, (515.0, 100.0), dst)
-    actions = [step.action for step in plan.steps]
-    if ACTION_TELEPORT in actions:
-        raise AssertionError(f"未启用运行时瞬移开关时不应选 TELEPORT: {actions}")
-    if ACTION_JUMP not in actions:
-        raise AssertionError(f"应回退到普通 JUMP 边: {actions}")
+    world = _state(100.0, 200.0, bottom)
+    plan = planner.plan(world, (100.0, 70.0), top)
+    if plan.steps:
+        raise AssertionError(f"未启用运行时瞬移开关时不应到达仅瞬移平台: {plan.steps}")
     planner.set_teleport_available(True)
-    plan = planner.plan(world, (515.0, 100.0), dst)
+    plan = planner.plan(world, (100.0, 70.0), top)
     actions = [step.action for step in plan.steps]
-    if ACTION_TELEPORT not in actions:
-        raise AssertionError(f"瞬移可用且代价更优时应选 TELEPORT: {actions}")
+    if not actions or actions[0] != ACTION_TELEPORT:
+        raise AssertionError(f"瞬移可用时应规划 TELEPORT: {actions}")
+    tp_edge = _edges(compiled, ACTION_TELEPORT, bottom, top)[0]
+    planner.note_failure(tp_edge)
+    if planner._penalty(tp_edge) <= 0.0:  # noqa: SLF001
+        raise AssertionError("TELEPORT 边首次失败后应立即产生惩罚，不等 edge_fail_threshold")
+    planner.reset_penalties()
     planner.set_teleport_available(False)
-    plan = planner.plan(world, (515.0, 100.0), dst)
-    if ACTION_TELEPORT in [step.action for step in plan.steps]:
-        raise AssertionError("再次关闭瞬移开关后不应选 TELEPORT")
-    return "瞬移不可用→JUMP 绕行；可用→TELEPORT；关闭→自动回退"
+    plan = planner.plan(world, (100.0, 70.0), top)
+    if plan.steps:
+        raise AssertionError("再次关闭瞬移开关后不应到达仅瞬移平台")
+    return "瞬移不可用→不可达；可用→规划 TELEPORT 且首次失败即时惩罚；关闭→自动回退"
 
 
 def teleport_reachability() -> str:
@@ -1757,31 +1813,35 @@ def teleport_reachability() -> str:
     enabled = replace(
         _params(),
         teleport_enabled=True,
-        teleport_horizontal_dist_px=150.0,
-        teleport_vertical_enabled=False,
+        teleport_vertical_enabled=True,
+        teleport_vertical_up_dist_px=130.0,
+        teleport_vertical_down_dist_px=0.0,
+        teleport_vertical_land_snap_px=18.0,
         teleport_edge_penalty_px=0.0,
+        teleport_cost_scale=0.55,
+        teleport_min_rise_px=75.0,
     )
-    payload = _payload([_fh(0, 100, 150, 100), _fh(250, 100, 400, 100)])
+    payload = _payload([_fh(0, 200, 200, 200), _fh(0, 70, 200, 70)])
     compiled = compile_map(payload, enabled)
-    src = _pid(compiled, 80, 100)
-    dst = _pid(compiled, 300, 100)
-    if not _edges(compiled, ACTION_TELEPORT, src, dst):
-        raise AssertionError("测试图应有 src→dst 的 TELEPORT 边")
+    bottom = _pid(compiled, 100, 200)
+    top = _pid(compiled, 100, 70)
+    if not _edges(compiled, ACTION_TELEPORT, bottom, top):
+        raise AssertionError("测试图应有 bottom→top 的 TELEPORT 边")
     if any(
-        edge.src_plat_id == src and edge.dst_plat_id == dst and edge.action != ACTION_TELEPORT
+        edge.src_plat_id == bottom and edge.dst_plat_id == top and edge.action != ACTION_TELEPORT
         for edge in compiled.edges
     ):
-        raise AssertionError("测试图不应存在 src→dst 的非瞬移直达边")
+        raise AssertionError("测试图不应存在 bottom→top 的非瞬移直达边")
     planner = PathPlanner(compiled, params=load_planner_params())
-    if dst in planner.reachable_platforms(src):
+    if top in planner.reachable_platforms(bottom):
         raise AssertionError("瞬移不可用时不得穿过仅由 TELEPORT 连接的平台")
     planner.set_teleport_available(True)
-    if dst not in planner.reachable_platforms(src):
-        raise AssertionError("瞬移可用时 reachable_platforms 应包含 dst")
+    if top not in planner.reachable_platforms(bottom):
+        raise AssertionError("瞬移可用时 reachable_platforms 应包含 top")
     planner.set_teleport_available(False)
-    if dst in planner.reachable_platforms(src):
-        raise AssertionError("再次关闭瞬移后 reachable_platforms 应重新排除 dst")
-    return "reachable_platforms 与 A* 同步过滤不可用 TELEPORT 边"
+    if top in planner.reachable_platforms(bottom):
+        raise AssertionError("再次关闭瞬移后 reachable_platforms 应重新排除 top")
+    return "reachable_platforms 与 A* 同步过滤不可用 TELEPORT 边（仅向上连接）"
 
 
 def physics_profile_binding() -> str:
@@ -1880,6 +1940,7 @@ _TESTS = (
     ("jump_collision", jump_source_collision),
     ("jump_tolerance", jump_takeoff_tolerance),
     ("down_jump", down_jump_edges),
+    ("down_jump_priority", planner_down_jump_priority),
     ("down_jump_closure", down_jump_closure),
     ("landing_margin", landing_margins),
     ("fall_from_edge", fall_edges_from_edge),

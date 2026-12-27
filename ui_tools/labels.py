@@ -22,7 +22,7 @@ ACTION_TEXT = {
     "CLIMB_DOWN": "下爬",
     "ROPE_GRAB": "抓绳",
     "ROPE_CHAIN": "绳链侧跳",
-    "TELEPORT": "瞬移",
+    "TELEPORT": "向上瞬移",
 }
 
 SKILL_MODE_TEXT = {
@@ -135,8 +135,8 @@ def link_status_parts(
 ) -> list[tuple[str, str]]:
     """返回 [(文案, 级别)]；级别由 UI 映射成自己的配色。
 
-    - 共享内存只能确认「本端是否在出帧」，读取端是否已连接由协议单向性决定，
-      无法从写入侧探测，因此文案用「出帧中」而不是「已连接」；
+    - 共享内存只能确认「本端是否已开始写入」，读取端是否已连接由协议单向性决定，
+      无法从写入侧探测，因此文案用「本端就绪」而不是「已连接/出帧中」；
     - 外部接管端口能确认 owner 是否已连接（NDJSON 心跳/租约）。
     """
     parts: list[tuple[str, str]] = []
@@ -148,10 +148,16 @@ def link_status_parts(
     elif not shm_info.get("active"):
         parts.append(("共享内存 启动失败", LINK_LEVEL_ERROR))
     elif shm_info.get("last_error"):
-        parts.append(("共享内存 出帧中（有错误）", LINK_LEVEL_WARN))
+        parts.append(("共享内存 本端有错误", LINK_LEVEL_WARN))
     else:
         seq = int(shm_info.get("seq") or 0)
-        parts.append((f"共享内存 出帧中 seq={seq}", LINK_LEVEL_OK))
+        publishes = int(shm_info.get("publishes") or 0)
+        if publishes <= 0 and seq <= 0:
+            parts.append(("共享内存 本端就绪（等待首帧）", LINK_LEVEL_WARN))
+        else:
+            # 共享内存是单向写入协议，无法判断外部软件是否已对接；
+            # 这里只表述本端已就绪/写入，不再让用户误以为“出帧中 = 已连接”。
+            parts.append((f"共享内存 本端就绪 seq={seq}", LINK_LEVEL_OK))
 
     override_info = dict(override or {})
     if not override_info:

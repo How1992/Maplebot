@@ -45,6 +45,8 @@ def _profile(*, safety=False, event=False, combat=True) -> dict:
             "chase_budget_sec": 1.2,
             "chase_abort_cooldown_sec": 2.0,
             "chase_range_px": 320.0,
+            "chase_dy_min_px": -35.0,
+            "chase_dy_max_px": 65.0,
             "key_ttl_sec": 0.15,
             "aoe_scan_step_px": 10.0,
             "aoe_scan_radius_px": 200.0,
@@ -131,6 +133,8 @@ def _combat(*, profile: dict | None = None, face_lock=None) -> Combat:
     }
     # 老测试夹具未显式配置聚怪：默认关闭，保持既有行为断言稳定。
     params["clustering"] = {"enabled": False}
+    if isinstance(data["combat"].get("blind_recast"), dict):
+        params["blind_recast"] = dict(data["combat"]["blind_recast"])
     return Combat(
         skills=SkillBook.from_profile(data),
         params=params,
@@ -364,12 +368,22 @@ def face_lock_failure_does_not_block() -> str:
 
 
 def hold_attack_grace() -> str:
-    combat = _combat()
+    profile = _profile()
+    profile["combat"]["hold_attack_sec"] = 0.65
+    combat = _combat(profile=profile)
     combat.update(_world([_monster(100.0)]), 1.0)
-    held = combat.update(_world([]), 1.0 + 0.05)
+    # 受击闪白期目标短暂全部消失：先在前摇锁(300ms)内保持掌权，不得交还 Patrol。
+    during_lock = combat.update(_world([]), 1.0 + 0.05)
+    if not during_lock.active or during_lock.reason != "cast_lock":
+        raise AssertionError(f"前摇期间即使目标闪白消失也必须保持掌权: {during_lock}")
+    held = combat.update(_world([]), 1.0 + 0.35)
     if not held.active or held.reason != "hold_attack_empty":
-        raise AssertionError(f"100ms 宽限内应保持控制权: {held}")
-    expired = combat.update(_world([]), 1.0 + 0.5)
+        raise AssertionError(f"前摇后 hold-attack 宽限内应继续等待目标恢复: {held}")
+    # 宽限内目标重新出现（闪白结束）应立即继续出招，而不是交给 Patrol 离台。
+    resumed = combat.update(_world([_monster(100.0)]), 1.0 + 0.40)
+    if not resumed.active or resumed.request is None or "cast" not in resumed.reason:
+        raise AssertionError(f"宽限内目标恢复应继续出招: {resumed}")
+    expired = combat.update(_world([]), 1.0 + 0.40 + 0.65 + 0.05)
     if expired.active:
         raise AssertionError(f"超过宽限应交还: {expired}")
     return "目标消失 50ms 内保持 / 500ms 后交还"
@@ -569,14 +583,12 @@ def release_keeps_chase_abort() -> str:
 
 
 def chase_aligned_holds_still() -> str:
-    """怪在正上方/正下方（dx 在死区内）时不硬按左键原地蹭。"""
+    """异层目标（当前平台无同层怪）不再原地等待/跨层追，交还 Patrol 继续巡逻。"""
     combat = _combat()
     decision = combat.update(_world([_monster(0.0, 100.0)]), 1.0)
-    if not decision.active or decision.reason != "chase_aligned":
-        raise AssertionError(f"dx=0 应保持掌权原地等待: {decision}")
-    if decision.request is not None:
-        raise AssertionError(f"dx=0 不得提交方向键: {decision.request}")
-    return "dx=0 -> chase_aligned（无方向键，原地等待）"
+    if decision.active or decision.reason != "out_of_range":
+        raise AssertionError(f"异层 dx=0 目标应交还 Patrol: {decision}")
+    return "异层 dx=0 目标 -> out_of_range 交还 Patrol（同层目标由技能框处理）"
 
 
 def aoe_stand_bounds() -> str:
@@ -875,18 +887,35 @@ def combat_teleport() -> str:
     tp_cfg = {
         "enabled": True,
         "key": "e",
-        "horizontal_dist_px": 150.0,
+        "horizontal_dist_px": 130.0,
         "min_confirm_dist_px": 40.0,
         "press_sec": 0.05,
+        "press_min_sec": 0.05,
+        "press_max_sec": 0.05,
         "confirm_sec": 0.25,
         "cooldown_sec": 0.6,
+        "cooldown_min_sec": 0.6,
+        "cooldown_max_sec": 0.6,
         "walk_edge_margin_px": 30.0,
+        "walk_min_dist_px": 260.0,
+        "walk_speed_scale_min": 0.8,
+        "walk_prefer_margin_px": 8.0,
+        "guard_sec": 0.35,
+        "direction_pre_hold_sec": 0.0,
+        "up_pre_hold_sec": 0.0,
+        "up_post_hold_sec": 0.0,
     }
     walk = combat.update(_world([far]), 1.0)
     if walk.reason != "chase" or walk.request is None or tuple(walk.request.keys) != ("right",):
         raise AssertionError(f"未启用瞬移时应普通追怪: {walk}")
     combat.set_teleport_config(tp_cfg)
     combat.set_teleport_available(True)
+    # 追击现在使用 prefer 门槛：剩余 > 130 - max(8, turn_deadband=12)=118 即可瞬移；
+    # 身后 dx=-110（在单体框外且未达瞬移门槛）仍走路向左追，dx=300 远距离触发瞬移。
+    mid = _monster(-110.0, track_id=6)
+    mid_res = combat.update(_world([mid]), 1.05)
+    if mid_res.reason != "chase" or mid_res.request is None or tuple(mid_res.request.keys) != ("left",):
+        raise AssertionError(f"追击距离未超过瞬移容差门槛时不得瞬移: {mid_res}")
     tp = combat.update(_world([far]), 1.1)
     if tp.reason != "combat:teleport" or tp.request is None:
         raise AssertionError(f"远距离追怪应触发瞬移: {tp}")
@@ -895,13 +924,12 @@ def combat_teleport() -> str:
     hold = combat.update(_world([far]), 1.11)
     if hold.reason != "combat:teleport_hold" or hold.request is None:
         raise AssertionError(f"按压窗内应保持瞬移键: {hold}")
-    wait = combat.update(_world([far]), 1.2)
-    if wait.reason != "combat:teleport_confirm_wait" or wait.request is not None:
-        raise AssertionError(f"确认窗应松键等待: {wait}")
-    moved_world = _replace(_world([far]), wx=1130.0, eff_x=1130.0)
-    moved = combat.update(moved_world, 1.16)
-    if moved.reason != "chase" or moved.request is None or tuple(moved.request.keys) != ("right",):
-        raise AssertionError(f"位移确认后应清瞬移态并回退普通走位(冷却中): {moved}")
+    # 按键序列结束后立即恢复普通追怪（冷却中），不再等待位移确认窗。
+    resumed = combat.update(_world([far]), 1.17)
+    if resumed.reason != "chase" or resumed.request is None or tuple(resumed.request.keys) != ("right",):
+        raise AssertionError(f"瞬移按键结束后应立即恢复普通走位(冷却中): {resumed}")
+    if combat.in_teleport_guard(1.17) is not True:
+        raise AssertionError("瞬移后 0.35s 位移识别窗内应保持护盾")
     again = combat.update(_world([far]), 1.75)
     if again.reason != "combat:teleport":
         raise AssertionError(f"冷却结束后远距离应可再次瞬移: {again}")
@@ -945,7 +973,7 @@ def combat_teleport() -> str:
     if cooling.reason != "chase":
         raise AssertionError(f"瞬移失败后应进冷却不连按: {cooling}")
 
-    # AoE 走位：最优站位在瞬移距离外 → 用瞬移接近。
+    # AoE/聚怪走位使用 prefer_teleport 放宽门槛（dist + max(8, 容差)）。
     aoe = _combat()
     aoe.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
     aoe.set_teleport_config(tp_cfg)
@@ -957,9 +985,9 @@ def combat_teleport() -> str:
     ]
     aoe_res = aoe.update(_world(targets), 1.0)
     if aoe_res.reason != "combat:teleport" or aoe_res.skill != "aoe":
-        raise AssertionError(f"AoE 远距离走位应触发瞬移: {aoe_res}")
-    if aoe_res.aoe_stand_x is None or abs(aoe_res.aoe_stand_x - 750.0) > 1e-6:
-        raise AssertionError(f"AoE 瞬移目标站位错误: {aoe_res.aoe_stand_x}")
+        raise AssertionError(f"AoE 聚怪走位应优先触发瞬移: {aoe_res}")
+    if aoe_res.aoe_stand_x is None:
+        raise AssertionError("AoE 瞬移应携带目标站位")
 
     # 攻击后摇内不得瞬移（按键会被吞、白耗冷却）
     recovery = _combat()
@@ -979,18 +1007,27 @@ def combat_teleport() -> str:
 
 
 def combat_teleport_guard() -> str:
-    """瞬移确认完成后的短窗口内 in_teleport_guard 保持 True，到期自动 False，reset 清零。"""
-    from dataclasses import replace as _replace
-
+    """瞬移发键后 guard_sec 窗口内 in_teleport_guard=True，过期自动 False，reset 清零。"""
     cfg = {
         "enabled": True,
         "key": "e",
-        "horizontal_dist_px": 150.0,
+        "horizontal_dist_px": 130.0,
         "min_confirm_dist_px": 40.0,
         "press_sec": 0.05,
+        "press_min_sec": 0.05,
+        "press_max_sec": 0.05,
         "confirm_sec": 0.25,
         "cooldown_sec": 0.6,
+        "cooldown_min_sec": 0.6,
+        "cooldown_max_sec": 0.6,
         "walk_edge_margin_px": 30.0,
+        "walk_min_dist_px": 260.0,
+        "walk_speed_scale_min": 0.8,
+        "walk_prefer_margin_px": 8.0,
+        "guard_sec": 0.35,
+        "direction_pre_hold_sec": 0.0,
+        "up_pre_hold_sec": 0.0,
+        "up_post_hold_sec": 0.0,
     }
     combat = _combat()
     combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
@@ -1001,28 +1038,23 @@ def combat_teleport_guard() -> str:
     if tp.reason != "combat:teleport":
         raise AssertionError(f"应触发瞬移: {tp}")
     if not combat.in_teleport_guard(1.2):
-        raise AssertionError("确认窗内应处于瞬移护盾")
-    wait = combat.update(_world([far]), 1.2)
-    if wait.reason != "combat:teleport_confirm_wait":
-        raise AssertionError(f"未位移应等待确认: {wait}")
-    moved_world = _replace(_world([far]), wx=1140.0, eff_x=1140.0)
-    moved = combat.update(moved_world, 1.28)
-    if moved.reason == "combat:teleport_confirm_wait":
-        raise AssertionError(f"位移达标后应结束确认: {moved}")
-    # 确认于 1.28 完成：护盾至少保留到 1.28+0.15=1.43（且不短于 confirm_until=1.30）
-    if not combat.in_teleport_guard(1.28) or not combat.in_teleport_guard(1.40):
-        raise AssertionError("瞬移确认完成后短窗口内护盾应保持 True")
-    if combat.in_teleport_guard(1.44):
+        raise AssertionError("按键序列及余震窗口内应处于瞬移护盾")
+    resumed = combat.update(_world([far]), 1.2)
+    if resumed.reason != "chase":
+        raise AssertionError(f"按键结束后应恢复普通走位: {resumed}")
+    # 1.0 发键，press 0.05 + guard 0.35 => 护盾到 1.40。
+    if not combat.in_teleport_guard(1.39):
+        raise AssertionError("0.35s 位移识别窗内护盾应保持 True")
+    if combat.in_teleport_guard(1.41):
         raise AssertionError("瞬移护盾到期后应自动为 False")
-    # release_control 保留护盾按时间自然过期；reset 清零
-    combat.set_teleport_available(True)
+    # release_control 保留护盾按时间自然过期；reset 清零。
     combat.release_control()
-    if not combat.in_teleport_guard(1.40):
+    if not combat.in_teleport_guard(1.39):
         raise AssertionError("release_control 不应立即清除仍有效的瞬移护盾")
     combat.reset()
-    if combat.in_teleport_guard(1.30):
+    if combat.in_teleport_guard(1.2):
         raise AssertionError("reset 必须清零瞬移护盾")
-    return "确认窗内/完成后余震宽限保持护盾，到期自动失效，release 自然过期，reset 清零"
+    return "发键后 0.35s 护盾保持、到期自动失效、release 自然过期、reset 清零"
 
 
 def aoe_turn_timer_isolated() -> str:
@@ -1332,9 +1364,20 @@ def clustering_lure_flow() -> str:
             "horizontal_dist_px": 150.0,
             "min_confirm_dist_px": 40.0,
             "press_sec": 0.05,
+            "press_min_sec": 0.05,
+            "press_max_sec": 0.05,
             "confirm_sec": 0.25,
             "cooldown_sec": 0.6,
+            "cooldown_min_sec": 0.6,
+            "cooldown_max_sec": 0.6,
             "walk_edge_margin_px": 30.0,
+            "walk_min_dist_px": 300.0,
+            "walk_speed_scale_min": 0.8,
+            "walk_prefer_margin_px": 8.0,
+            "guard_sec": 0.35,
+            "direction_pre_hold_sec": 0.0,
+            "up_pre_hold_sec": 0.0,
+            "up_post_hold_sec": 0.0,
         }
     )
     tp_combat.set_teleport_available(True)
@@ -1343,7 +1386,7 @@ def clustering_lure_flow() -> str:
         raise AssertionError(f"聚类走位应复用打怪瞬移: {tp_move}")
     if tuple(tp_move.request.keys) != ("right", "e") or tp_move.aoe_stand_x is None:
         raise AssertionError(f"聚类瞬移键/站位错误: {tp_move}")
-    # 瞬移会明显越过簇中心时（距离 120 < 150，越过 30 > 到站容差）不应瞬移，改走路防折返。
+    # 聚怪距离未达到 prefer 门槛（120 <= 150 + max(8, 16)）时不瞬移，改走路防折返。
     tp_combat2 = _combat(profile=profile)
     tp_combat2.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
     tp_combat2.set_teleport_config(dict(tp_combat._teleport_cfg))
@@ -1358,9 +1401,9 @@ def clustering_lure_flow() -> str:
         dict(section, window_half_width_px=80.0, use_teleport=True)
     )
     no_tp = tp_combat2.update(_world(overshoot_targets), 1.0)
-    if no_tp.reason == "combat:teleport" or (no_tp.request and "e" in no_tp.request.keys):
-        raise AssertionError(f"瞬移明显越过簇中心时不应触发瞬移: {no_tp}")
-    return "cluster_lure→cluster_settle→超时冷却；release 保留冷却 reset 全清；聚类走位复用瞬移且不越过簇中心"
+    if no_tp.reason.startswith("combat:teleport") or (no_tp.request and "e" in no_tp.request.keys):
+        raise AssertionError(f"聚怪距离未达 prefer 门槛时不应触发瞬移: {no_tp}")
+    return "cluster_lure→cluster_settle→超时冷却；release 保留冷却 reset 全清；聚怪走位按 prefer 门槛触发瞬移"
 
 
 def clustering_aoe_gate_and_mutex() -> str:
@@ -1430,6 +1473,39 @@ def clustering_aoe_gate_and_mutex() -> str:
     return "无就绪 AoE 不聚怪；AoE 冷却中不聚怪；聚怪冷却期间不接力 AoE 走位"
 
 
+def blind_recast_bridges_flash() -> str:
+    profile = _profile()
+    profile["combat"]["blind_recast"] = {
+        "enabled": True,
+        "window_sec": 1.0,
+        "max_casts": 3,
+        "move_tolerance_px": 20.0,
+        "skill_damage_pct": {"normal": 60.0},
+    }
+    combat = _combat(profile=profile)
+    first = combat.update(_world([_monster(100.0, track_id=5)]), 1.0)
+    if not first.active or first.request is None or first.request.keys != ("ctrl",):
+        raise AssertionError(f"首发出招失败: {first}")
+    # 受击闪白：目标变为不可攻击（extrapolated），原地应盲续放同一技能。
+    flash_world = _world([_monster(100.0, attackable=False, track_id=5)])
+    second = combat.update(flash_world, 1.31)
+    if not second.active or second.request is None or second.request.keys != ("ctrl",):
+        raise AssertionError(f"闪白期间应盲续放同一技能: {second}")
+    # 估算累计 120% 已击杀：不再盲续放。
+    third = combat.update(flash_world, 1.62)
+    if third.active and third.request is not None and third.request.keys == ("ctrl",):
+        raise AssertionError(f"估算已击杀不得继续空放: {third}")
+    # 角色离开原站位后不得盲续放。
+    combat2 = _combat(profile=profile)
+    combat2.update(_world([_monster(100.0, track_id=7)]), 1.0)
+    moved = _world([_monster(100.0, attackable=False, track_id=7)])
+    moved = type(moved)(**{**moved.__dict__, "wx": 1080.0, "eff_x": 1080.0})
+    after_move = combat2.update(moved, 1.31)
+    if after_move.active and after_move.request is not None and after_move.request.keys == ("ctrl",):
+        raise AssertionError(f"位移后不得盲续放: {after_move}")
+    return "闪白盲续放 1 次后按估算击杀停止 / 位移后不续放"
+
+
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
     ("combat_teleport_guard", combat_teleport_guard),
@@ -1475,6 +1551,7 @@ _OFFLINE_TESTS = (
     ("config", config_loads),
     ("skill_enabled", skill_enabled_filter),
     ("reach_box", reach_box_exposed),
+    ("blind_recast", blind_recast_bridges_flash),
     ("purity", purity),
 )
 

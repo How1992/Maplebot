@@ -277,7 +277,7 @@ def patrol_hotspot_dynamic() -> str:
     if decision.reason != "hotspot_switch" or decision.index != 1:
         raise AssertionError(f"应按可见簇密度切到 x=500，实际 {decision}")
 
-    # 到达 x=500 并完成防抖后，排除当前点，应改去剩余有怪的 x=100。
+    # 到达 x=500 后本平台仍有可攻击怪：即使防抖时间已满也不得判定到达/推进航点。
     # 怪物 dx/dy 是相对当前角色的像素偏移，角色移动后需按新世界坐标重算。
     arrived_world = _world(500.0, y=100.0, plat_id=0)
     arrived_world.monsters = [
@@ -286,9 +286,19 @@ def patrol_hotspot_dynamic() -> str:
         target(-400),
     ]
     patrol.update(arrived_world, now=1.0)
-    decision = patrol.update(arrived_world, now=1.0 + params["arrive_hold_sec"] + 0.01)
+    blocked = patrol.update(arrived_world, now=1.0 + params["arrive_hold_sec"] + 0.01)
+    if blocked.arrived or blocked.index != 1 or blocked.reason != "dwell":
+        raise AssertionError(f"本平台仍有可攻击怪时不得判定到达推进航点: {blocked}")
+
+    # 清空本平台近处怪簇后，防抖满才推进，并排除当前点改去剩余有怪的 x=100。
+    arrived_world.monsters = [
+        target(-165), target(-160), target(-155),
+        target(-400),
+    ]
+    patrol.update(arrived_world, now=2.0)
+    decision = patrol.update(arrived_world, now=2.0 + params["arrive_hold_sec"] + 0.01)
     if not decision.arrived or decision.waypoint is None or decision.waypoint.x != 100.0:
-        raise AssertionError(f"到点后应选剩余可见簇 x=100，实际 {decision}")
+        raise AssertionError(f"清完平台怪后到点应选剩余可见簇 x=100，实际 {decision}")
 
     # 不可达跳过：当前候选进入冷却，下一帧应选非冷却的可见簇候选。
     decision = patrol.skip_unreachable("unreachable")
@@ -296,7 +306,7 @@ def patrol_hotspot_dynamic() -> str:
         raise AssertionError(f"热点模式跳过应立刻选下一候选，实际 {decision}")
     if decision.waypoint.x != 500.0:
         raise AssertionError(f"不可达的 x=100 已进冷却，应改选仍有可见簇的 x=500，实际 {decision}")
-    return "可见簇密度选点、平台高度过滤、到点后再选、不可达冷却均正确"
+    return "可见簇密度选点、平台高度过滤、本平台有怪不判到达、清怪后再选、不可达冷却均正确"
 
 
 # ---------------------------------------------------------------------------
@@ -653,7 +663,17 @@ def runtime_knockback_step_action() -> str:
                 f"step_action 归类错误 state={state} nav={nav_reason} "
                 f"combat={combat_reason} guard={guard}: 期望 {expect} 实际 {got}"
             )
-    return "ALIGN+Combat瞬移(含护盾) 优先判 TELEPORT；其余保持 ALIGN→WALK / 步骤动作"
+    guarded = _knockback_step_action(
+        navigator_state="EXEC",
+        nav_reason="walk",
+        combat_reason="chase",
+        combat_teleport_guard=False,
+        mobility_teleport_guard=True,
+        step=SimpleNamespace(action="WALK"),
+    )
+    if guarded != "TELEPORT":
+        raise AssertionError(f"Navigator 瞬移位移识别窗内应归类为 TELEPORT: {guarded}")
+    return "ALIGN+Combat瞬移/位移识别窗 优先判 TELEPORT；其余保持 ALIGN→WALK / 步骤动作"
 
 
 def runtime_teleport_availability() -> str:
@@ -712,11 +732,21 @@ def runtime_teleport_availability() -> str:
     BotRuntime._update_teleport_availability(off, ok)
     if off._teleport_available or nav.teleport_available:
         raise AssertionError("总开关关闭必须禁用瞬移")
-    return "MP<阈值禁用 / 回蓝恢复 / 状态栏不可用降级 / 总开关关闭禁用"
+    nojob = SimpleNamespace(
+        _teleport_params=dict(nav_cfg, job_supports_teleport=False),
+        teleport_error="",
+        _teleport_available=True,
+        _navigator=nav,
+        _planner=planner,
+    )
+    BotRuntime._update_teleport_availability(nojob, ok)
+    if nojob._teleport_available or nav.teleport_available:
+        raise AssertionError("当前职业无瞬移技能时必须禁用瞬移")
+    return "MP<阈值禁用 / 回蓝恢复 / 状态栏不可用降级 / 总开关关闭或职业无瞬移禁用"
 
 
 def runtime_teleport_reload() -> str:
-    """reload_teleport 只热重载瞬移开关/按键并清 planner（下一次规划重编译），不重建 Navigator。"""
+    """reload_teleport 热重载开关/按键/职业门禁：构图门禁变化重建 planner/路线，仅改按键保留。"""
     import json
     import tempfile
     from pathlib import Path
@@ -730,8 +760,26 @@ def runtime_teleport_reload() -> str:
     payload["teleport"]["enabled"] = True
     payload["teleport"]["key"] = "q"
     with tempfile.TemporaryDirectory() as name:
-        path = Path(name) / "physics_profile.json"
+        root = Path(name)
+        path = root / "physics_profile.json"
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        char = {
+            "job_id": 230,
+            "job_name": "牧师",
+            "mobility": {
+                **payload["teleport"],
+                "kind": "teleport",
+                "enabled": True,
+                "key": "q",
+                "vertical_enabled": True,
+                "vertical_up_dist_px": 130.0,
+                "vertical_land_snap_px": 18.0,
+                "walk_min_dist_px": 260.0,
+            },
+        }
+        (root / "character_profile.json").write_text(
+            json.dumps(char, ensure_ascii=False), encoding="utf-8"
+        )
         nav = Navigator(params=load_navigator_params(), teleport=load_teleport_params())
         combat_calls: list[tuple] = []
         fake_combat = SimpleNamespace(
@@ -740,18 +788,27 @@ def runtime_teleport_reload() -> str:
             ),
             set_teleport_available=lambda value: combat_calls.append(("avail", bool(value))),
         )
+        mobility_calls: list[tuple] = []
+        fake_planner = SimpleNamespace(
+            map_id=1,
+            set_mobility_available=lambda kind, value: mobility_calls.append((kind, bool(value))),
+            set_teleport_available=lambda value: mobility_calls.append(("legacy", bool(value))),
+        )
+        old_params = dict(char["mobility"], job_supports_teleport=True, kind="teleport")
         stub = SimpleNamespace(
             _mode="dual",
             _base_physics_path=None,
             _profile_path=path,
-            _config_dir=None,
-            _teleport_params=load_teleport_params(),
+            _config_dir=root,
+            _teleport_params=old_params,
             teleport_error="",
             _teleport_available=False,
             _navigator=nav,
-            _planner=SimpleNamespace(),
+            _planner=fake_planner,
             _brain=SimpleNamespace(combat=fake_combat),
             command_log=[],
+            _last_patrol_index=0,
+            _route_failures=0,
         )
         stub._load_teleport_config = lambda target: BotRuntime._load_teleport_config(stub, target)
         stub._apply_teleport_to_combat = lambda: BotRuntime._apply_teleport_to_combat(stub)
@@ -762,11 +819,26 @@ def runtime_teleport_reload() -> str:
             raise AssertionError("reload_teleport 后瞬移应立即可用")
         if ("cfg", True, "q") not in combat_calls or ("avail", True) not in combat_calls:
             raise AssertionError(f"reload_teleport 未同步 Combat 瞬移配置: {combat_calls}")
+        # 门禁 true->true（仅按键/参数变化）保留 planner。
+        if stub._planner is not fake_planner:
+            raise AssertionError("构图门禁未变化时不应清空/重建 planner")
+        if ("teleport", True) not in mobility_calls:
+            raise AssertionError(f"reload_teleport 未同步 planner 位移能力开关: {mobility_calls}")
+
+        # 关闭瞬移（构图门禁 true->false）：planner 与旧路线必须失效并按新拓扑重建。
+        char["mobility"]["enabled"] = False
+        (root / "character_profile.json").write_text(
+            json.dumps(char, ensure_ascii=False), encoding="utf-8"
+        )
+        nav.set_plan(SimpleNamespace(steps=[]))
+        BotRuntime._reload_teleport(stub)
+        if stub._teleport_available or nav.teleport_available:
+            raise AssertionError("关闭瞬移后应不可用")
         if stub._planner is not None:
-            raise AssertionError("reload_teleport 必须清空 planner（teleport_enabled 进入编译签名）")
+            raise AssertionError("瞬移构图门禁变化必须丢弃旧 planner 以重建拓扑边")
         if "reload_teleport" not in stub.command_log:
             raise AssertionError("reload_teleport 未记录指令日志")
-    return "reload_teleport 热重载 enabled/key、同步 Combat 并清 planner 触发重编译"
+    return "reload_teleport 同步开关/按键/职业门禁；门禁变化丢弃 planner/路线，仅改按键保留"
 
 
 def runtime_plans_and_sends_keys() -> str:

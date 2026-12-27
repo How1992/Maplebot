@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 import numpy as np
 
@@ -216,8 +216,11 @@ def compiled_overlay() -> str:
         window.refresh_once()
         app.processEvents()
         stats = compiled.stats()
-        if f"主平台={stats['main']}" not in window.bottom_label.text():
-            raise AssertionError(f"底栏未显示编译统计: {window.bottom_label.text()}")
+        bottom_text = window.bottom_label.text()
+        if "主平台=" in bottom_text or "连通分量=" in bottom_text:
+            raise AssertionError(f"全局底栏不应再显示拓扑编译统计: {bottom_text}")
+        if "平台=" not in bottom_text or "坐标=" not in bottom_text:
+            raise AssertionError(f"全局底栏缺少关键运行信息: {bottom_text}")
         image = window.grab()
         if image.isNull():
             raise AssertionError("编译叠加层离屏渲染失败")
@@ -582,10 +585,71 @@ def vision_tab() -> str:
         if image.isNull():
             raise AssertionError("视觉页离屏渲染失败")
         text = window.vision_label.text()
-        if "融合目标=3" not in text or "可攻击 1" not in text:
-            raise AssertionError(f"视觉页底栏未刷新: {text}")
-        if "掌权=打怪" not in text:
-            raise AssertionError(f"底栏未显示掌权层: {text}")
+        if "融合目标 3（可攻击 1）" not in text:
+            raise AssertionError(f"视觉页底栏未刷新精简信息: {text}")
+        if "玩家定位 YOLO+CV" not in text or "出招 允许" not in text:
+            raise AssertionError(f"视觉页底栏缺少关键状态: {text}")
+        if "掌权" in text:
+            raise AssertionError(f"视觉页底栏不应再混入拓扑/掌权信息: {text}")
+        run_text = window.run_label.text()
+        for needle in ("打怪 cast:aoe_burst", "硬直", "批次龄", "CV 模板缺失（降级）"):
+            if needle not in run_text:
+                raise AssertionError(f"全局顶栏运行状态缺少 {needle}: {run_text}")
+        if "掌权" in run_text or "HP " in run_text:
+            raise AssertionError(f"顶栏运行状态不应重复掌权/HP·MP: {run_text}")
+        if "status" in window.vision_layer_checks or "status" in window.vision_canvas.layers:
+            raise AssertionError("状态图层应已从视觉画布移至全局顶栏")
+        if window.run_label.width() <= 0 or window.vitals_label.width() <= 0:
+            raise AssertionError(
+                f"顶栏运行状态/HP·MP 胶囊未获得可见宽度:"
+                f" run={window.run_label.width()}, vitals={window.vitals_label.width()}"
+            )
+        vitals_text = window.vitals_label.text()
+        if "HP " not in vitals_text or "MP " not in vitals_text or " · " not in vitals_text:
+            raise AssertionError(f"顶栏 HP/MP 胶囊未合并显示: {vitals_text}")
+        if window.run_label.sizeHint().height() < 44:
+            raise AssertionError(
+                f"运行状态胶囊应分两行并列显示: height={window.run_label.sizeHint().height()}"
+            )
+        hint_text = window.vision_hint_label.text()
+        if "1366x768" not in hint_text or "滚轮缩放" not in hint_text:
+            raise AssertionError(f"视觉页底栏右侧缺少帧尺寸/缩放提示: {hint_text}")
+        if window.vision_hint_label.parentWidget() is not window.vision_footer:
+            raise AssertionError("帧尺寸/缩放提示应位于融合目标同一栏右侧")
+        if window.tabs.cornerWidget(QtCore.Qt.TopRightCorner) is not window.vision_toolbar_frame:
+            raise AssertionError("预览工具条应挂在 Tab 栏右侧空白区")
+        if not window.vision_toolbar_frame.isVisible():
+            raise AssertionError("视觉融合预览页激活时预览工具条应显示")
+        canvas = window.vision_canvas
+        if (
+            canvas.width() < 100
+            or canvas.height() < 60
+            or abs(canvas.width() / float(canvas.height()) - 1366.0 / 768.0) > 0.05
+        ):
+            raise AssertionError(
+                f"预览画布未按采集帧比例贴合窗口，仍有大面积黑边:"
+                f" {canvas.width()}x{canvas.height()}"
+            )
+        if window.tabs.tabBar().drawBase() or window.panel.tabs.tabBar().drawBase():
+            raise AssertionError("Tab 栏应关闭默认基线，避免暂停原因下方出现白色横线")
+        bottom_gap = window._vision_tab.height() - (  # noqa: SLF001
+            window.vision_footer.y() + window.vision_footer.height()
+        )
+        if bottom_gap > 80:
+            raise AssertionError(
+                f"默认窗口视觉预览页下方空白过大: {bottom_gap}px"
+            )
+        stable_width = window.width()
+        stable_canvas = (canvas.width(), canvas.height())
+        for _ in range(5):
+            window.refresh_once()
+            app.processEvents()
+        if window.width() != stable_width or (canvas.width(), canvas.height()) != stable_canvas:
+            raise AssertionError(
+                "视觉页定时刷新不应改变窗口/预览尺寸（会表现为一直自动放大）:"
+                f" win {stable_width}->{window.width()},"
+                f" canvas {stable_canvas}->{(canvas.width(), canvas.height())}"
+            )
         qimage = image.toImage()
         colors = set()
         for px in range(0, qimage.width(), 3):
@@ -644,7 +708,7 @@ def vision_tab() -> str:
     finally:
         window.close()
         app.processEvents()
-    return "三态怪框 + 玩家框/脚底 + CV 十字/兜底框 + 掌权与战斗状态均已绘制"
+    return "三态怪框 + 玩家框/脚底 + CV 十字/兜底框已绘制，运行状态已移至全局顶栏"
 
 
 def link_status_display() -> str:
@@ -679,6 +743,12 @@ def link_status_display() -> str:
         parts = link_status_parts(shm_info, override_info)
         if [level for _, level in parts] != levels:
             raise AssertionError(f"连接级别不符: {parts} != {levels}")
+    waiting = link_status_parts(
+        {"enabled": True, "active": True, "seq": 0, "publishes": 0, "last_error": ""},
+        None,
+    )
+    if "等待首帧" not in waiting[0][0]:
+        raise AssertionError(f"共享内存尚未发布时应显示等待首帧: {waiting}")
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     topology = PlatformMap.load(_MAP_ID, _ROOT / "data" / "maps")
@@ -710,16 +780,22 @@ def link_status_display() -> str:
         window.refresh_once()
         app.processEvents()
         hud_text = window.link_label.text()
-        for needle in ("共享内存 出帧中 seq=42", "外部接管 已连接 租约1.8s"):
+        for needle in ("共享内存 本端就绪 seq=42", "外部接管 已连接 租约1.8s"):
             if needle not in hud_text:
                 raise AssertionError(f"HUD 连接行缺少 {needle}: {hud_text}")
+        if "<br>" not in hud_text:
+            raise AssertionError(f"连接状态应分成两行并列显示: {hud_text}")
+        if window.panel._link_caption.text() != "连接：":  # noqa: SLF001
+            raise AssertionError("连接状态缺少左侧「连接：」标签")
         panel_text = window.panel._link_label.text()  # noqa: SLF001 - 只读断言
-        for needle in ("共享内存 出帧中", "外部接管 已连接"):
+        for needle in ("共享内存 本端就绪", "外部接管 已连接"):
             if needle not in panel_text:
                 raise AssertionError(f"控制面板连接行缺少 {needle}: {panel_text}")
         tip = window.panel._link_label.toolTip()  # noqa: SLF001
         if "LocalKVM_Frame_v1" not in tip or "47653" not in tip:
             raise AssertionError(f"连接提示缺少段名/端口: {tip}")
+        if "单向写入" not in tip or "无法探测" not in tip:
+            raise AssertionError(f"连接提示应说明共享内存单向写入无法探测读取端: {tip}")
 
         state["snapshot"] = replace(
             snapshot,
@@ -737,7 +813,7 @@ def link_status_display() -> str:
     finally:
         window.close()
         app.processEvents()
-    return "连接行四态（出帧+已连接 / 监听中 / 失败 / 关闭）与 tooltip 在 HUD 与控制面板均正确"
+    return "连接行四态（本端就绪+已连接 / 监听中 / 失败 / 关闭）与 tooltip 在 HUD 与控制面板均正确"
 
 
 def action_coverage() -> str:
@@ -883,6 +959,26 @@ def manual_preview_button() -> str:
         app.processEvents()
         if not window.manual_button.isEnabled():
             raise AssertionError("带 manual 控制器时人工接管按钮应可用")
+        toolbar = window.manual_button.parentWidget()
+        if toolbar is None or toolbar.objectName() != "visionToolbar":
+            raise AssertionError("人工接管按钮应位于预览工具条中")
+        layout = toolbar.layout()
+        if layout is None or layout.indexOf(window.manual_button) != 0:
+            raise AssertionError("人工接管按钮应排在预览工具条最前面")
+        if window.tabs.cornerWidget(QtCore.Qt.TopRightCorner) is not toolbar:
+            raise AssertionError("预览工具条应放在 Tab 栏右侧空白区")
+        if toolbar.isVisible():
+            raise AssertionError("未切到视觉融合预览页时预览工具条不应显示")
+        window.tabs.setCurrentIndex(1)
+        app.processEvents()
+        if not toolbar.isVisible():
+            raise AssertionError("切到视觉融合预览页后预览工具条应显示")
+        if window.manual_button.height() > 24:
+            raise AssertionError(
+                f"预览工具条按钮未缩小，边框容易被裁剪: height={window.manual_button.height()}"
+            )
+        if window.manual_status.isVisible() or window.manual_status.parentWidget() is not None:
+            raise AssertionError("人工接管按钮的说明注释不应再显示在界面上")
         window.manual_button.click()
         app.processEvents()
         if not manual.active or not window.manual_button.isChecked():
@@ -893,6 +989,10 @@ def manual_preview_button() -> str:
         window._end_manual()  # noqa: SLF001
         if manual.active or window.manual_button.isChecked():
             raise AssertionError("结束接管未释放租约/按钮未复位")
+        window.tabs.setCurrentIndex(0)
+        app.processEvents()
+        if toolbar.isVisible():
+            raise AssertionError("切离视觉融合预览页后预览工具条应隐藏")
     finally:
         window.close()
         app.processEvents()

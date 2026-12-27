@@ -159,6 +159,7 @@ class Safety:
         self._potion_ready_at: dict[str, float] = {}
         self._last_kind = ""
         self._is_stopped = False
+        self._attack_busy = False
 
         self.last_reason = "init"
         self.last_hp: float | None = None
@@ -191,6 +192,10 @@ class Safety:
             "reconnect_error": self.reconnect_error,
             "watchdog": None if self._watchdog is None else self._watchdog.state(),
         }
+
+    def set_attack_busy(self, busy: bool) -> None:
+        """由 Brain 每帧注入：当前是否处于出招硬直，硬直中不开始新的吃药按键。"""
+        self._attack_busy = bool(busy)
 
     def reset(self) -> None:
         """急停 / 换图：清计时器与吃药节流，避免恢复瞬间补按键。"""
@@ -338,6 +343,9 @@ class Safety:
             if now - self._low_since[kind] < self._potion_confirm:
                 continue
             if now < self._potion_ready_at.get(kind, 0.0):
+                continue
+            if self._attack_busy:
+                # 攻击硬直中按药键容易被游戏吞掉：等硬直结束再按，Combat 会暂停起手配合。
                 continue
             # 新一次吃药：记冷却并开始按住窗口。
             self._potion_until[kind] = now + self._hold

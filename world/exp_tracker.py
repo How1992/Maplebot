@@ -493,3 +493,34 @@ class ExpTracker:
             if value is not None:
                 values.append(float(value))
         return values
+
+    def hourly_trend(self, limit: int = 180) -> list[float]:
+        """返回最近「每小时获取经验」趋势点（EXP/h，精确 EXP 数值）。
+
+        每个历史点按滚动 1 小时窗口计算 ``增量 / 时间跨度 * 3600``；
+        会话不足 1 小时时以最早的有效样本为起点按会话至今折算，
+        避免前 1 小时没有趋势数据。
+        """
+        points = [
+            (float(t), float(total_exp))
+            for t, total_exp, _ in self._points
+            if total_exp is not None
+        ]
+        if len(points) < 2:
+            return []
+        window_sec = self.window_long_sec
+        left = 0
+        values: list[float] = []
+        for index in range(1, len(points)):
+            now, total = points[index]
+            target = now - window_sec
+            while left + 1 < index and points[left + 1][0] <= target + 1e-6:
+                left += 1
+            ref_t, ref_total = points[left]
+            span = now - ref_t
+            if span <= 0.0:
+                continue
+            values.append(max(0.0, (total - ref_total) / span * 3600.0))
+        if limit > 0:
+            values = values[-int(limit):]
+        return values

@@ -53,6 +53,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from contracts import RopeStage, RouteStep
+from mobility_profile import load_mobility_config, teleport_compiled_capable
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PHYSICS_PROFILE = _PROJECT_ROOT / "config" / "physics_profile.json"
@@ -63,7 +64,7 @@ DEFAULT_COMPILED_ROOT = _PROJECT_ROOT / "data" / "compiled"
 SCHEMA_VERSION = 3
 # 编译算法版本：改动 build_platforms / classify_platforms / generate_edges 的任何语义都要 +1，
 # 让旧产物在签名校验时自动失效重建（T3.2）。
-COMPILER_VERSION = 18
+COMPILER_VERSION = 20
 
 # contracts.RouteStep.action 允许的取值。
 ACTION_WALK = "WALK"
@@ -119,6 +120,7 @@ _COMPILER_KEYS = (
     "inertia_runup_px",
     "takeoff_tolerance_px",
     "climb_penalty_px",
+    "climb_down_penalty_px",
     "arc_sample_step_px",
     "arc_block_tolerance_px",
     "rope_chain_max_ropes",
@@ -184,10 +186,12 @@ class CompilerParams:
     inertia_runup_px: float
     takeoff_tolerance_px: float
     climb_penalty_px: float
+    # 下梯额外惩罚：下平台优先用 DOWN_JUMP/DROP，避免不管多近都先爬梯下去。
+    climb_down_penalty_px: float
     arc_sample_step_px: float
     arc_block_tolerance_px: float
     rope_chain_max_ropes: float
-    # 可选法师瞬移（默认关闭）：开启后只叠加跨平台 TELEPORT 边，不删任何原有边。
+    # 可选向上瞬移边：只生成垂直向上 TELEPORT，不生成水平/向下图边。
     teleport_enabled: bool
     teleport_horizontal_dist_px: float
     teleport_vertical_enabled: bool
@@ -196,6 +200,8 @@ class CompilerParams:
     teleport_land_snap_px: float
     teleport_vertical_land_snap_px: float
     teleport_edge_penalty_px: float
+    teleport_cost_scale: float
+    teleport_min_rise_px: float
 
     @property
     def vx_max(self) -> float:
@@ -245,24 +251,25 @@ def load_compiler_params(
     values.update({key: float(platform[key]) for key in _PLATFORM_IDENTITY_KEYS})
     values.update({key: float(compiler[key]) for key in _COMPILER_KEYS})
     values["air_accel"] = float(compiler.get("air_accel", values["push_accel"]))
-    # 可选 teleport 段：缺省或非对象（None）视为关闭；显式写了就必须字段齐全。
-    teleport = physics.get("teleport")
-    if teleport is None:
-        teleport = {}
-    elif not isinstance(teleport, dict):
-        raise ValueError("physics_profile.teleport 必须是对象")
-    if teleport:
-        missing_tp = [key for key in _TELEPORT_COMPILER_KEYS if key not in teleport]
-        if missing_tp:
-            raise ValueError(f"teleport 缺少字段: {missing_tp}")
-    values["teleport_enabled"] = bool(teleport.get("enabled", False))
-    values["teleport_horizontal_dist_px"] = float(teleport.get("horizontal_dist_px", 0.0))
-    values["teleport_vertical_enabled"] = bool(teleport.get("vertical_enabled", False))
-    values["teleport_vertical_up_dist_px"] = float(teleport.get("vertical_up_dist_px", 0.0))
-    values["teleport_vertical_down_dist_px"] = float(teleport.get("vertical_down_dist_px", 0.0))
-    values["teleport_land_snap_px"] = float(teleport.get("land_snap_px", 0.0))
-    values["teleport_vertical_land_snap_px"] = float(teleport.get("vertical_land_snap_px", 0.0))
-    values["teleport_edge_penalty_px"] = float(teleport.get("edge_penalty_px", 0.0))
+    # 机动能力几何参数：优先角色/独立 mobility 配置，缺省回退 physics.teleport。
+    # TELEPORT 边生成门禁：当前职业必须有瞬移技能，且 mobility 已启用并设置有效按键。
+    # 任一条件不满足时编译产物完全不生成 TELEPORT 边，HUD/寻路都不会显示/使用瞬移边。
+    try:
+        mobility = load_mobility_config(profile_path=physics_path)
+    except Exception:
+        # 机动配置缺失/损坏/启用但缺按键时只关闭瞬移边，不得阻塞基础走跳爬拓扑编译。
+        mobility = {}
+    geometry = mobility if mobility.get("kind") == "teleport" else {}
+    values["teleport_enabled"] = teleport_compiled_capable(mobility)
+    values["teleport_horizontal_dist_px"] = float(geometry.get("horizontal_dist_px", 0.0))
+    values["teleport_vertical_enabled"] = bool(geometry.get("vertical_enabled", False))
+    values["teleport_vertical_up_dist_px"] = float(geometry.get("vertical_up_dist_px", 0.0))
+    values["teleport_vertical_down_dist_px"] = float(geometry.get("vertical_down_dist_px", 0.0))
+    values["teleport_land_snap_px"] = float(geometry.get("land_snap_px", 0.0))
+    values["teleport_vertical_land_snap_px"] = float(geometry.get("vertical_land_snap_px", 0.0))
+    values["teleport_edge_penalty_px"] = float(geometry.get("edge_penalty_px", 0.0))
+    values["teleport_cost_scale"] = float(geometry.get("edge_cost_scale", 0.55))
+    values["teleport_min_rise_px"] = float(geometry.get("vertical_prefer_min_rise_px", 75.0))
     params = CompilerParams(**values)
     if params.gravity <= 0 or params.vx_max <= 0 or params.push_accel <= 0 or params.max_fall_speed <= 0:
         raise ValueError(f"物理参数必须为正: gravity={params.gravity} vx_max={params.vx_max}")
@@ -272,6 +279,8 @@ def load_compiler_params(
         raise ValueError("drop_dy_max_px 不得小于 drop_dy_min_px")
     if params.obs_lag < 0 or params.down_jump_penalty_px < 0 or params.inertia_runup_px < 0:
         raise ValueError("obs_lag / down_jump_penalty_px / inertia_runup_px 不得为负")
+    if params.climb_down_penalty_px < 0:
+        raise ValueError("climb_down_penalty_px 不得为负")
     if params.takeoff_tolerance_px < 0:
         raise ValueError("takeoff_tolerance_px 不得为负")
     if params.jump_edge_redundancy_px < 0 or params.jump_up_edge_redundancy_px < 0:
@@ -284,12 +293,10 @@ def load_compiler_params(
         raise ValueError("teleport 向下距离/边惩罚不得为负")
     if params.teleport_land_snap_px < 0 or params.teleport_vertical_land_snap_px < 0:
         raise ValueError("teleport 吸附容差不得为负")
-    if params.teleport_enabled and params.teleport_horizontal_dist_px <= 0:
-        raise ValueError("teleport 开启时 horizontal_dist_px 必须为正")
-    if params.teleport_enabled and params.teleport_vertical_enabled and (
-        params.teleport_vertical_up_dist_px <= 0 and params.teleport_vertical_down_dist_px <= 0
-    ):
-        raise ValueError("teleport 垂直开启时上下瞬移距离至少一个为正")
+    if params.teleport_cost_scale < 0 or params.teleport_min_rise_px < 0:
+        raise ValueError("teleport 成本系数/最小上升高度不得为负")
+    if params.teleport_vertical_enabled and params.teleport_vertical_up_dist_px <= 0:
+        raise ValueError("teleport 垂直开启时向上瞬移距离必须为正")
     return params
 
 
@@ -1441,7 +1448,9 @@ def _climb_edge(
         launch_span=0.0,
         rope_id=rope.rope_id,
         is_static=True,
-        cost=climb + params.climb_penalty_px,
+        cost=climb
+        + params.climb_penalty_px
+        + (params.climb_down_penalty_px if action == ACTION_CLIMB_DOWN else 0.0),
     )
 
 
@@ -1487,7 +1496,7 @@ def _climb_drop_edge(
         launch_span=0.0,
         rope_id=rope.rope_id,
         is_static=True,
-        cost=climb + fall + params.climb_penalty_px,
+        cost=climb + fall + params.climb_penalty_px + params.climb_down_penalty_px,
     )
 
 
@@ -2187,61 +2196,14 @@ def _best_teleport_edge(
             launch_span=abs(dst_x - src_x),
             rope_id=None,
             is_static=True,
-            cost=abs(dst_x - src_x) + abs(dst_y - src_y) + float(params.teleport_edge_penalty_px),
+            cost=(abs(dst_x - src_x) + abs(dst_y - src_y))
+            * float(params.teleport_cost_scale)
+            + float(params.teleport_edge_penalty_px),
         )
         key = (len(run), -edge.cost)
         if best_key is None or key > best_key:
             best, best_key = edge, key
     return best
-
-
-def _teleport_horizontal_edge(
-    src: CompiledPlatform,
-    dst: CompiledPlatform,
-    direction: int,
-    mains: Sequence[CompiledPlatform],
-    params: CompilerParams,
-) -> CompiledEdge | None:
-    """水平瞬移（固定距离）：按实测机制，角色水平移动 ``horizontal_dist_px`` 后，
-    落在目标 x 处垂直距离最近的真实主平台上（可小幅上/下吸附，由
-    ``land_snap_px`` 限制）；不生成远距离自由落体边。"""
-    dist = float(params.teleport_horizontal_dist_px)
-    if dist <= 0:
-        return None
-    snap = float(params.teleport_land_snap_px)
-    src_band = _safe_band(src, params)
-    dst_band = _safe_band(dst, params)
-    if src_band is None or dst_band is None:
-        return None
-    samples = _sample_points(src_band[0], src_band[1], params.jump_scan_step_px)
-    runs: list[list[tuple[float, float]]] = []
-    current: list[tuple[float, float]] = []
-    for x in samples:
-        y0 = src.surface_y_at(x)
-        x_land = x + direction * dist
-        ok = False
-        # 落点横坐标仍在源平台范围内：这是同平台移动，不生成跨平台 TELEPORT 边。
-        if not (src.x_min - _EPS <= x_land <= src.x_max + _EPS):
-            if dst_band[0] - _EPS <= x_land <= dst_band[1] + _EPS:
-                nearest_id: int | None = None
-                nearest_dy = float("inf")
-                for platform in mains:
-                    band = _safe_band(platform, params)
-                    if band is None or not (band[0] - _EPS <= x_land <= band[1] + _EPS):
-                        continue
-                    dy = abs(platform.surface_y_at(x_land) - y0)
-                    if dy <= snap + _EPS and dy < nearest_dy - _EPS:
-                        nearest_id, nearest_dy = platform.plat_id, dy
-                if nearest_id == dst.plat_id:
-                    ok = True
-        if ok:
-            current.append((x, x_land))
-        elif current:
-            runs.append(current)
-            current = []
-    if current:
-        runs.append(current)
-    return _best_teleport_edge(runs, src, dst, params)
 
 
 def _teleport_vertical_edge(
@@ -2251,18 +2213,17 @@ def _teleport_vertical_edge(
     mains: Sequence[CompiledPlatform],
     params: CompilerParams,
 ) -> CompiledEdge | None:
-    """垂直瞬移（固定距离、可穿过平台）：向上/下移动 ``reach`` 后，落到落点一侧
-    最近的真实主平台。``direction=-1`` 向上、``+1`` 向下。"""
-    reach = (
-        float(params.teleport_vertical_up_dist_px)
-        if direction < 0
-        else float(params.teleport_vertical_down_dist_px)
-    )
-    if reach <= 0:
+    """向上瞬移边（固定距离、可穿过中间平台）：只允许 direction=-1。
+
+    水平瞬移已改为同平台走动时的机会加速，不进入拓扑图；向下移动走
+    DOWN_JUMP/DROP，因此这里只生成向上 TELEPORT 边。
+    """
+    if direction != -1 or not params.teleport_enabled:
         return None
-    if direction < 0 and dst.y_min >= src.y_max - _EPS:
+    reach = float(params.teleport_vertical_up_dist_px)
+    if reach <= 0 or not params.teleport_vertical_enabled:
         return None
-    if direction > 0 and dst.y_max <= src.y_min + _EPS:
+    if dst.y_min >= src.y_max - _EPS:
         return None
     src_band = _safe_band(src, params)
     dst_band = _safe_band(dst, params)
@@ -2274,11 +2235,12 @@ def _teleport_vertical_edge(
         return None
     samples = _sample_points(low, high, params.jump_scan_step_px)
     snap = float(params.teleport_vertical_land_snap_px)
+    min_rise = float(params.teleport_min_rise_px)
     runs: list[list[tuple[float, float]]] = []
     current: list[tuple[float, float]] = []
     for x in samples:
         y0 = src.surface_y_at(x)
-        target_y = y0 - reach if direction < 0 else y0 + reach
+        target_y = y0 - reach
         best_id: int | None = None
         best_gap = float("inf")
         for platform in mains:
@@ -2286,12 +2248,10 @@ def _teleport_vertical_edge(
             if band is None or not (band[0] - _EPS <= x <= band[1] + _EPS):
                 continue
             sy = platform.surface_y_at(x)
-            if direction < 0:
-                if not (sy < y0 - _EPS):
-                    continue
-            else:
-                if not (sy > y0 + _EPS):
-                    continue
+            if not (sy < y0 - _EPS):
+                continue
+            if (y0 - sy) < min_rise - _EPS:
+                continue
             gap = abs(sy - target_y)
             if gap <= snap + _EPS and gap < best_gap - _EPS:
                 best_id, best_gap = platform.plat_id, gap
@@ -2308,23 +2268,21 @@ def _teleport_vertical_edge(
 def _teleport_edges(
     mains: Sequence[CompiledPlatform], params: CompilerParams
 ) -> list[CompiledEdge]:
-    """跨平台 TELEPORT 并行边：只在 teleport_enabled 时生成，不删任何原有边。"""
-    if not params.teleport_enabled:
+    """向上 TELEPORT 可选并行边：仅职业具备瞬移技能且已启用并设置按键时生成。"""
+    if (
+        not params.teleport_enabled
+        or not params.teleport_vertical_enabled
+        or params.teleport_vertical_up_dist_px <= 0
+    ):
         return []
     edges: list[CompiledEdge] = []
     for src in mains:
         for dst in mains:
             if src.plat_id == dst.plat_id:
                 continue
-            for direction in (1, -1):
-                edge = _teleport_horizontal_edge(src, dst, direction, mains, params)
-                if edge is not None:
-                    edges.append(edge)
-            if params.teleport_vertical_enabled:
-                for direction in (-1, 1):
-                    edge = _teleport_vertical_edge(src, dst, direction, mains, params)
-                    if edge is not None:
-                        edges.append(edge)
+            edge = _teleport_vertical_edge(src, dst, -1, mains, params)
+            if edge is not None:
+                edges.append(edge)
     return edges
 
 
@@ -2394,9 +2352,19 @@ def compute_signature(map_path: Path | str, params: CompilerParams) -> str:
         source = {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
     except OSError:
         source = {"mtime_ns": 0, "size": 0}
+    params_dict = params.as_dict()
+    # teleport_enabled 表示「职业有瞬移技能 + 已启用 + 已设按键 + 向上几何可用」的构图门禁；
+    # 只要它变化（切换职业/启停瞬移/清空按键）就必须让旧编译产物失效并重建。
+    # 已不参与构图的水平/向下瞬移几何字段仍从签名剔除。
+    for key in (
+        "teleport_horizontal_dist_px",
+        "teleport_vertical_down_dist_px",
+        "teleport_land_snap_px",
+    ):
+        params_dict.pop(key, None)
     payload = {
         "source": source,
-        "params": params.as_dict(),
+        "params": params_dict,
         "compiler_version": COMPILER_VERSION,
         "schema_version": SCHEMA_VERSION,
     }

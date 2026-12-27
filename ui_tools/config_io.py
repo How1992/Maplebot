@@ -332,6 +332,9 @@ def load_character_profile(path: Path | str | None = None) -> dict[str, Any]:
     except (TypeError, ValueError):
         lead = float(_CHARACTER_DEFAULTS["buff_renew_lead_sec"])
     result["buff_renew_lead_sec"] = max(0.0, min(120.0, lead))
+    # 角色位移能力（瞬移等）与通用物理/模式覆盖解耦，随角色配置透传保存。
+    if isinstance(raw.get("mobility"), dict):
+        result["mobility"] = raw["mobility"]
     return result
 
 
@@ -345,4 +348,6 @@ def save_character_profile(data: dict[str, Any], path: Path | str | None = None)
     payload["job_name"] = str(payload.get("job_name") or "").strip()
     payload["include_previous_jobs"] = bool(payload.get("include_previous_jobs", True))
     payload["buff_renew_lead_sec"] = max(0.0, min(120.0, float(payload.get("buff_renew_lead_sec", 5.0))))
+    if isinstance(data.get("mobility"), dict):
+        payload["mobility"] = data["mobility"]
     return write_json_atomic(target, payload)

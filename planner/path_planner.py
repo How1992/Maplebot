@@ -139,16 +139,25 @@ class PathPlanner:
         self._inertia_bias = float(self._params["inertia_bias_px"])
         self._tie_eps = float(self._params["tie_break_epsilon_px"])
         self._max_expansions = int(self._params["max_expansions"])
+        # 向上瞬移回溯惩罚（Maple_xfeat 同口径）：目标净高度低于源平台时按单位高度比例加价。
+        self._teleport_backtrack_penalty = max(
+            0.0, float(self._params.get("teleport_backtrack_penalty_px", 0.0))
+        )
+        self._teleport_backtrack_unit = max(
+            1e-9, float(self._params.get("teleport_backtrack_unit_px", 125.0))
+        )
 
         self._main_ids: frozenset[int] = frozenset()
         self._adjacency: dict[int, tuple[CompiledEdge, ...]] = {}
-        self._rebuild()
         self._failures: dict[EdgeKey, int] = {}
         # T6.1 手动禁用边：UI 落盘的黑名单由组合根在此注入，A* 直接跳过。
         self._disabled: set[EdgeKey] = set()
-        # 运行时瞬移开关：默认关闭，由组合根按总开关/MP 每帧更新；
-        # 关闭时 A* 直接跳过 TELEPORT 边，无缝回退到原有走/跳/爬路径。
+        # 运行时位移能力开关：默认全部关闭，由组合根按总开关/MP 每帧更新；
+        # 关闭时可选位移边在 A*/可达集/连通分量中统一过滤，无缝回退基础走跳爬。
         self._teleport_available = False
+        self._enabled_actions: frozenset[str] | None = None
+        self._filter_key = None
+        self._rebuild()
         self._last_stats: dict = {}
 
     # ---- 构造 / 换图 -----------------------------------------------------
@@ -197,6 +206,11 @@ class PathPlanner:
     def map_id(self) -> int:
         return self._compiled.map_id
 
+    @property
+    def goal_x_tolerance_px(self) -> float:
+        """水平到点容差：供组合根在航点热区近端规划时预留余量。"""
+        return float(self._goal_tol)
+
     def set_map(self, compiled: CompiledMap) -> None:
         """换图：重建邻接表并清空失败边惩罚（蓝图要求换图恢复）。"""
         self._compiled = compiled
@@ -214,6 +228,28 @@ class PathPlanner:
         }
         self._component = self._build_components()
         self._scc = self._build_scc()
+        self._filter_key = self._current_filter_key()
+
+    def _current_filter_key(self):
+        enabled = None if self._enabled_actions is None else tuple(sorted(self._enabled_actions))
+        return (enabled, bool(self._teleport_available), tuple(sorted(self._disabled)))
+
+    def _edge_allowed(self, edge: CompiledEdge) -> bool:
+        if self._disabled and edge_key(edge) in self._disabled:
+            return False
+        if edge.action == ACTION_TELEPORT:
+            if self._enabled_actions is not None:
+                return ACTION_TELEPORT in self._enabled_actions
+            return self._teleport_available
+        return True
+
+    def _refresh_graph_filters(self) -> None:
+        key = self._current_filter_key()
+        if key == self._filter_key:
+            return
+        self._filter_key = key
+        self._component = self._build_components()
+        self._scc = self._build_scc()
 
     def _build_components(self) -> dict[int, int]:
         """忽略方向的连通分量：跨分量直接判不可达，省掉一次 A* 全图搜索。"""
@@ -226,6 +262,8 @@ class PathPlanner:
             return index
 
         for edge in self._compiled.edges:
+            if not self._edge_allowed(edge):
+                continue
             if edge.src_plat_id not in parent or edge.dst_plat_id not in parent:
                 continue
             root_a, root_b = find(edge.src_plat_id), find(edge.dst_plat_id)
@@ -250,6 +288,8 @@ class PathPlanner:
         adjacency: dict[int, set[int]] = {plat_id: set() for plat_id in self._main_ids}
         reverse: dict[int, set[int]] = {plat_id: set() for plat_id in self._main_ids}
         for edge in self._compiled.edges:
+            if not self._edge_allowed(edge):
+                continue
             if edge.src_plat_id in adjacency and edge.dst_plat_id in adjacency:
                 adjacency[edge.src_plat_id].add(edge.dst_plat_id)
                 reverse[edge.dst_plat_id].add(edge.src_plat_id)
@@ -308,9 +348,7 @@ class PathPlanner:
                 dst = edge.dst_plat_id
                 if dst not in self._main_ids or dst in seen:
                     continue
-                if self._disabled and edge_key(edge) in self._disabled:
-                    continue
-                if edge.action == ACTION_TELEPORT and not self._teleport_available:
+                if not self._edge_allowed(edge):
                     continue
                 seen.add(dst)
                 stack.append(dst)
@@ -346,20 +384,41 @@ class PathPlanner:
             except (TypeError, ValueError):
                 continue
         self._disabled = cleaned
+        self._refresh_graph_filters()
         return len(cleaned)
 
     def disable_edge(self, key) -> None:
         self._disabled.add(edge_key_tuple(key))
+        self._refresh_graph_filters()
 
     def enable_edge(self, key) -> None:
         self._disabled.discard(edge_key_tuple(key))
+        self._refresh_graph_filters()
 
     def clear_disabled_edges(self) -> None:
         self._disabled.clear()
+        self._refresh_graph_filters()
 
     def set_teleport_available(self, available: bool) -> None:
         """运行时瞬移可用开关（总开关关闭 / 蓝量不足时为 False）。"""
         self._teleport_available = bool(available)
+        self._refresh_graph_filters()
+
+    def set_enabled_actions(self, actions) -> None:
+        """通用可选动作集合（None=按各能力自身开关）；同步可达性/SCC/连通分量缓存。"""
+        if actions is None:
+            self._enabled_actions = None
+        else:
+            self._enabled_actions = frozenset(str(item) for item in actions)
+        self._refresh_graph_filters()
+
+    def set_mobility_available(self, kind: str, available: bool) -> None:
+        """按机动能力类型更新可用性；未实现的位移类型按不可用处理。"""
+        if str(kind or "").strip().lower() == "teleport":
+            self._teleport_available = bool(available)
+        else:
+            self._teleport_available = False
+        self._refresh_graph_filters()
 
     @property
     def teleport_available(self) -> bool:
@@ -370,6 +429,12 @@ class PathPlanner:
 
     def _penalty(self, edge: CompiledEdge) -> float:
         count = self._failures.get(edge_key(edge), 0)
+        if count <= 0:
+            return 0.0
+        if edge.action == ACTION_TELEPORT:
+            # 向上瞬移失败后首次即加权，等价于 Maple_xfeat 失败后立即重选候选边。
+            stack = min(count, self._fail_max_stack)
+            return self._fail_penalty * stack
         if count < self._fail_threshold:
             return 0.0
         stack = min(count - self._fail_threshold + 1, self._fail_max_stack)
@@ -616,13 +681,16 @@ class PathPlanner:
             for edge in self._adjacency.get(plat_id, ()):
                 if edge.dst_plat_id == plat_id:
                     continue
-                if self._disabled and edge_key(edge) in self._disabled:
-                    # T6.1 人工禁用的危险边：A* 完全不考虑，宁可绕行或判不可达。
-                    continue
-                if edge.action == ACTION_TELEPORT and not self._teleport_available:
-                    # 瞬移总开关关闭 / 蓝量不足：直接跳过，自动回退普通走跳爬路线。
+                if not self._edge_allowed(edge):
+                    # 人工禁用或运行期不可用的可选位移边：统一跳过，自动回退基础路线。
                     continue
                 extra = self._penalty(edge)
+                if edge.action == ACTION_TELEPORT and edge.dst_y > edge.src_y + 1e-9:
+                    # 向上瞬移落到净高度更低的平台属于回溯：按每单位高度比例追加惩罚。
+                    backtrack = float(edge.dst_y) - float(edge.src_y)
+                    extra += self._teleport_backtrack_penalty * (
+                        1.0 + backtrack / self._teleport_backtrack_unit
+                    )
                 if not edge.is_static:
                     extra += self._inertia_bias
                 if start_x is not None and parents.get(plat_id) is None:

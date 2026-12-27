@@ -20,8 +20,7 @@
       "monsters": true,
       "yolo": true,
       "cv": true,
-      "minimap": true,
-      "status": true
+      "minimap": true
     }
   }
 }

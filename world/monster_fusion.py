@@ -193,6 +193,12 @@ class MonsterFusion:
         self._max_age = float(fusion["max_obs_age_sec"])
         self._max_misses = int(fusion["max_misses"])
         self._require_usable = bool(fusion["require_usable_for_attack"])
+        # 角色静止时的锚点保留窗（可选，缺省 0 关闭）：出招/受击特效短暂遮住角色，
+        # 或 CV/YOLO 同时漏检主角色时，只要小地图世界坐标未移动且画面未位移，
+        # 上一帧真实匹配的脚底锚点仍然成立，避免整帧 no_player_anchor 导致停手。
+        self._retain_sec = max(0.0, float(fusion.get("anchor_retain_sec", 0.0)))
+        self._retain_move_px = max(0.0, float(fusion.get("anchor_retain_move_px", 0.0)))
+        self._retained_anchor: tuple[float, float, float, float, float, str, str] | None = None
 
     # ---- 每帧融合 -------------------------------------------------------
 
@@ -207,8 +213,10 @@ class MonsterFusion:
         ``tracked`` 为 T4.4 ``MonsterTracker.update()`` 的输出（带 track_id/misses）；
         不传时退化为直接用当帧原始检测（无 MOT，fresh 仅看时效）。
         """
+        anchor = self._anchor_for_world(world, packet)
         return replace(
-            world, monsters=[item.to_dict() for item in self.targets(packet, tracked)]
+            world,
+            monsters=[item.to_dict() for item in self._targets(packet, tracked, anchor)],
         )
 
     def targets(
@@ -217,7 +225,48 @@ class MonsterFusion:
         tracked: list[dict] | None = None,
     ) -> list[MonsterTarget]:
         """一帧的全部怪物目标（含不可攻击的，``attackable`` 标记原因）。"""
+        return self._targets(packet, tracked, self.anchor(packet))
+
+    def _anchor_for_world(
+        self, world: WorldState, packet: ObservationPacket
+    ) -> _Anchor | None:
+        """带「静止锚点保留」的锚点解析：仅在真实匹配缺失且角色世界坐标未移动时复用。"""
         anchor = self.anchor(packet)
+        if anchor is not None:
+            self._retained_anchor = (
+                float(world.wx),
+                float(world.wy),
+                float(anchor.feet_x),
+                float(anchor.feet_y),
+                float(packet.ts),
+                str(anchor.facing),
+                str(anchor.source),
+            )
+            return anchor
+        if self._retain_sec <= 0.0 or self._retained_anchor is None:
+            return None
+        wx, wy, feet_x, feet_y, at, facing, source = self._retained_anchor
+        age = float(packet.ts) - at
+        if age < 0.0 or age > self._retain_sec:
+            return None
+        if (
+            abs(float(world.wx) - wx) > self._retain_move_px
+            or abs(float(world.wy) - wy) > self._retain_move_px
+        ):
+            return None
+        usable, _reason = self._frame_gate(packet)
+        if not usable:
+            return None
+        return _Anchor(
+            feet_x=feet_x, feet_y=feet_y, facing=facing, source=f"rooted:{source}"
+        )
+
+    def _targets(
+        self,
+        packet: ObservationPacket,
+        tracked: list[dict] | None,
+        anchor: _Anchor | None,
+    ) -> list[MonsterTarget]:
         usable, usable_reason = self._frame_gate(packet)
         items = packet.monsters if tracked is None else tracked
         targets: list[MonsterTarget] = []

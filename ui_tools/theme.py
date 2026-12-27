@@ -237,6 +237,15 @@ QLabel#pillAccent {{
     padding: 3px 10px;
     font-weight: 600;
 }}
+QFrame#headerBar QLabel#vitalsCapsule {{
+    background: {ELEVATED};
+    color: {TEXT};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: 11px;
+    padding: 3px 11px;
+    font-size: 11px;
+    font-weight: 600;
+}}
 QLabel#summary {{
     color: {MUTED};
     font-size: 11px;
@@ -265,6 +274,63 @@ QFrame#bottomBar {{
 }}
 QFrame#bottomBar QLabel {{
     background: transparent;
+}}
+QLabel#bottomLabel {{
+    color: {MUTED};
+    font-size: 11px;
+}}
+QFrame#visionToolbar {{
+    background: {SURFACE_ALT};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: {RADIUS_SM}px;
+}}
+QFrame#visionToolbar QLabel {{
+    color: {MUTED};
+    font-size: 10px;
+}}
+QFrame#visionToolbar QPushButton {{
+    padding: 0px 6px;
+    min-height: 20px;
+    max-height: 22px;
+    font-size: 10px;
+    border-radius: 5px;
+}}
+QFrame#visionToolbar QComboBox {{
+    padding: 0px 4px;
+    min-height: 18px;
+    max-height: 22px;
+    font-size: 10px;
+    border-radius: 5px;
+}}
+QFrame#visionToolbar QComboBox::drop-down {{
+    width: 14px;
+}}
+QFrame#visionToolbar QCheckBox {{
+    color: {TEXT};
+    font-size: 10px;
+    spacing: 4px;
+}}
+QFrame#visionToolbar QCheckBox::indicator {{
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+}}
+QFrame#visionFooter {{
+    background: {SURFACE_ALT};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: {RADIUS_MD}px;
+}}
+QFrame#visionFooter QLabel {{
+    background: transparent;
+    font-size: 11px;
+}}
+QLabel#visionFooterLeft {{
+    color: {TEXT};
+    font-size: 11px;
+}}
+QLabel#visionFooterHint {{
+    color: {MUTED};
+    font-size: 11px;
 }}
 QWidget#row {{
     background: transparent;
@@ -688,6 +754,25 @@ QFrame#expMetricCard {{
 QLabel#expMetricValue {{
     color: {TEXT_STRONG};
     background: transparent;
+}}
+QLabel#expHeroValue {{
+    color: {TEXT_STRONG};
+    background: transparent;
+}}
+QLabel[muted="true"] {{
+    color: {MUTED};
+    font-size: 11px;
+}}
+QProgressBar#expProgress {{
+    background: {SURFACE};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: 4px;
+    min-height: 8px;
+    max-height: 8px;
+}}
+QProgressBar#expProgress::chunk {{
+    background: {ACCENT};
+    border-radius: 3px;
 }}
 """
 

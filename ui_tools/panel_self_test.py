@@ -1880,12 +1880,24 @@ def exp_panel_ui() -> str:
             raise AssertionError(f"恢复可见后应刷新当前经验: {panel._metric_labels['current'].text()}")
         if "+2,000 EXP" != panel._metric_labels["total"].text():
             raise AssertionError(f"累计获得应显示精确 EXP 数字: {panel._metric_labels['total'].text()}")
+        if "kills" in panel._metric_labels:
+            raise AssertionError("经验面板不应再显示击杀统计等复杂次要指标")
+        if "eta" not in panel._metric_labels or "约" not in panel._metric_labels["eta"].text():
+            raise AssertionError(
+                f"顶部卡片应显示预计升级: {panel._metric_labels.get('eta') and panel._metric_labels['eta'].text()}"
+            )
+        if panel._progress.value() != 300:
+            raise AssertionError(f"当前经验进度条未同步: {panel._progress.value()}")
         for key in ("rate_10m", "rate_30m", "rate_1h", "avg", "total"):
             text = panel._metric_labels[key].text()
             if "%" in text:
                 raise AssertionError(f"{key} 不应显示百分比: {text}")
-        if len(panel._trend._values) < 2:
-            raise AssertionError("趋势图应已有样本点")
+        if not panel._trend._values:
+            raise AssertionError("趋势图应已有每小时经验样本点")
+        if abs(panel._trend._values[-1] - 2000.0 * 3600.0) > 1e-6:
+            raise AssertionError(
+                f"趋势图应为每小时经验（EXP/h）而不是累计值: {panel._trend._values[-1]}"
+            )
         # 暂停统计：切换按钮并冻结收益
         panel.toggle_suspended()
         if panel._pause_button.text() != "恢复统计":
@@ -2295,12 +2307,16 @@ def ui_layout_modernized() -> str:
 
 def teleport_ui_settings() -> str:
     """角色与职业：法师系职业才显示瞬移开关/按键；启用+有效按键保存即开启并热重载。"""
-    from planner.skill_catalog import is_mage_job
+    from planner.skill_catalog import is_mage_job, job_has_teleport_skill
 
     if not (is_mage_job(230) and is_mage_job(220) and is_mage_job(1200)):
         raise AssertionError("法师系职业识别遗漏（230/220/1200）")
     if is_mage_job(100) or is_mage_job(300) or is_mage_job(None):
         raise AssertionError("非法师职业不应识别为法师系")
+    if not (job_has_teleport_skill(230) and job_has_teleport_skill(220) and job_has_teleport_skill(210)):
+        raise AssertionError("牧师/冰雷/火毒应识别为有瞬移技能的职业")
+    if job_has_teleport_skill(100) or job_has_teleport_skill(200) or job_has_teleport_skill(None):
+        raise AssertionError("战士/一转魔法师(无瞬移技能)/空职业不得识别为可瞬移职业")
     app = _app()
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
@@ -2359,13 +2375,15 @@ def teleport_ui_settings() -> str:
             if any(kind == "reload_teleport" for kind, _ in commands):
                 raise AssertionError("校验失败不应投递 reload_teleport")
 
-            # 填有效按键并保存 → teleport.enabled=true / key=q
+            # 填有效按键并保存 → character_profile.mobility.enabled=true / key=q（与物理/模式覆盖解耦）
             panel._teleport_key_edit.setText("q")
             panel._save_combat()
-            saved = read_json(root / "physics_profile.json", {}) or {}
-            tp = saved.get("teleport") or {}
+            saved = read_json(root / "character_profile.json", {}) or {}
+            tp = saved.get("mobility") or {}
             if tp.get("enabled") is not True or tp.get("key") != "q":
-                raise AssertionError(f"瞬移设置未写盘: {tp}")
+                raise AssertionError(f"位移能力未写入 character_profile.mobility: {tp}")
+            if tp.get("kind") != "teleport" or float(tp.get("horizontal_dist_px", 0)) <= 0:
+                raise AssertionError(f"迁移 mobility 应保留位移类型与几何: {tp}")
             if ("reload_teleport", {}) not in commands:
                 raise AssertionError("保存瞬移设置未投递 reload_teleport")
 
@@ -2379,8 +2397,8 @@ def teleport_ui_settings() -> str:
                 raise AssertionError("非法师职业（战士 100）不应显示瞬移设置")
             prepare_first_skill()
             panel._save_combat()
-            saved = read_json(root / "physics_profile.json", {}) or {}
-            tp = saved.get("teleport") or {}
+            saved = read_json(root / "character_profile.json", {}) or {}
+            tp = saved.get("mobility") or {}
             if tp.get("enabled") is not False or tp.get("key") != "q":
                 raise AssertionError(f"非法师职业保存应关闭瞬移并保留按键: {tp}")
         finally:

@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 
 from dataclasses import dataclass
@@ -39,6 +40,14 @@ if __package__ in (None, ""):
 
 from contracts import KeyRequest, RoutePlan, RouteStep, WorldState
 from motion.character_actions import CharacterActions
+from teleport_policy import (
+    direction_pre_hold_sec,
+    horizontal_teleport_direction,
+    sample_cooldown_sec,
+    sample_press_sec,
+    up_post_hold_sec,
+)
+from mobility_profile import disabled_mobility_params, normalize_mobility_section
 
 DEFAULT_PROFILE_PATH = Path(__file__).resolve().parent.parent / "config" / "physics_profile.json"
 
@@ -47,6 +56,10 @@ DEFAULT_PROFILE_PATH = Path(__file__).resolve().parent.parent / "config" / "phys
 _CLIMB_SEARCH_OFFSETS = (0.0, -8.0, 8.0, -16.0, 16.0, -24.0, 24.0)
 # 抓绳探测等待时间（秒）：按住上/下后多久没检测到挂绳/爬升就换下一个偏移。
 _CLIMB_GRAB_PROBE_SEC = 0.28
+# 向上瞬移边 takeoff_range 两端内缩的安全边距（px）：落点离目标平台边缘太近时
+# 容易瞬移失败或落到中间小平台（如 P16→P9 落在 P9 右沿 18px 处、P16→P10 落在
+# P10 左沿 18px 处随后滑落到 P12）。
+_TELEPORT_ALIGN_MARGIN_PX = 60.0
 
 # 状态名与 ``UIStateSnapshot.nav_state`` 完全一致。
 IDLE = "IDLE"
@@ -111,6 +124,9 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     # 可选字段：起跳/抓绳发射后等待观测确认的总时长（覆盖感知/识别滞后，
     # 避免观测还没反映离地就误判“未起跳”而反向刹车、与真实空中状态脱节）。
     params["jump_confirm_sec"] = float(section.get("jump_confirm_sec", 0.35))
+    # 可选字段：↓+跳 发出后等待观测确认离台的时长（需覆盖 125px 下落 + 感知滞后；
+    # 过短会在角色刚起跳/下落途中误判 down_jump_failed 并重规划/误触发击退守卫）。
+    params["down_jump_confirm_sec"] = float(section.get("down_jump_confirm_sec", 0.65))
     # 可选字段：惯性边按「预判起跳点 src_x」触发时，提前量覆盖一帧感知/按键延迟；
     # 避免等位置完全越过最优点后才按跳，也避免在窗口入口侧过早起跳。
     params["inertia_jump_lead_px"] = float(section.get("inertia_jump_lead_px", 10.0))
@@ -119,6 +135,9 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     # 可选字段：惯性助跑最后保护距离（距预判起跳点该距离内禁止 Combat 抢占，
     # 避免起跳键被战斗取消/滑出台沿；保护圈外应放行 Combat 先手清怪）。
     params["runup_guard_px"] = float(section.get("runup_guard_px", 8.0))
+    # 可选字段：抓绳/下跳/攀爬的 ALIGN 对齐走位阶段，离起跳点超过该距离时放行
+    # Combat 原地出招（0 表示关闭）；贴近起跳点后重新锁定，避免长途对齐白走不攻击。
+    params["align_preempt_gap_px"] = max(0.0, float(section.get("align_preempt_gap_px", 80.0)))
     if params["settle_frames"] < 1:
         raise ValueError("navigator.settle_frames 必须 ≥ 1")
     if params["watchdog_sec"] <= 0 or params["step_timeout_sec"] <= 0:
@@ -127,44 +146,9 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
 
 
 # 可选的法师瞬移配置：physics_profile.json 的 teleport 段；缺省=关闭。
-_TELEPORT_KEYS = (
-    "enabled",
-    "key",
-    "horizontal_dist_px",
-    "vertical_enabled",
-    "vertical_up_dist_px",
-    "vertical_down_dist_px",
-    "min_mp_pct",
-    "cooldown_sec",
-    "press_sec",
-    "confirm_sec",
-    "min_confirm_dist_px",
-    "edge_penalty_px",
-    "walk_accel_enabled",
-    "walk_min_dist_px",
-    "walk_edge_margin_px",
-)
-
-
+# 实际渲染/校验统一走 mobility_profile.normalize_mobility_section，保证与角色配置同源。
 def disabled_teleport_params() -> dict:
-    return {
-        "enabled": False,
-        "key": "",
-        "horizontal_dist_px": 0.0,
-        "vertical_enabled": False,
-        "vertical_up_dist_px": 0.0,
-        "vertical_down_dist_px": 0.0,
-        "stand_max_vy_px": 0.0,
-        "min_mp_pct": 0.0,
-        "cooldown_sec": 0.0,
-        "press_sec": 0.0,
-        "confirm_sec": 0.0,
-        "min_confirm_dist_px": 0.0,
-        "edge_penalty_px": 0.0,
-        "walk_accel_enabled": False,
-        "walk_min_dist_px": 0.0,
-        "walk_edge_margin_px": 0.0,
-    }
+    return disabled_mobility_params()
 
 
 def load_teleport_params(
@@ -181,54 +165,7 @@ def load_teleport_params(
         return disabled_teleport_params()
     if not isinstance(raw, dict):
         raise ValueError("physics_profile.teleport 必须是对象")
-    missing = [key for key in _TELEPORT_KEYS if key not in raw]
-    if missing:
-        raise ValueError(f"teleport 缺少字段: {missing}")
-    params = {
-        "enabled": bool(raw["enabled"]),
-        "key": str(raw["key"]).strip().lower(),
-        "horizontal_dist_px": float(raw["horizontal_dist_px"]),
-        "vertical_enabled": bool(raw["vertical_enabled"]),
-        "vertical_up_dist_px": float(raw["vertical_up_dist_px"]),
-        "vertical_down_dist_px": float(raw["vertical_down_dist_px"]),
-        # 站稳判定阈值：旧配置缺该可选字段时沿用文档默认 40px/s。
-        "stand_max_vy_px": float(raw.get("stand_max_vy_px", 40.0)),
-        "min_mp_pct": float(raw["min_mp_pct"]),
-        "cooldown_sec": float(raw["cooldown_sec"]),
-        "press_sec": float(raw["press_sec"]),
-        "confirm_sec": float(raw["confirm_sec"]),
-        "min_confirm_dist_px": float(raw["min_confirm_dist_px"]),
-        "edge_penalty_px": float(raw["edge_penalty_px"]),
-        "walk_accel_enabled": bool(raw["walk_accel_enabled"]),
-        "walk_min_dist_px": float(raw["walk_min_dist_px"]),
-        "walk_edge_margin_px": float(raw["walk_edge_margin_px"]),
-    }
-    if params["enabled"] and not params["key"]:
-        raise ValueError("teleport.enabled=true 时 key 不能为空")
-    for key in (
-        "horizontal_dist_px",
-        "vertical_up_dist_px",
-        "vertical_down_dist_px",
-        "stand_max_vy_px",
-        "min_mp_pct",
-        "cooldown_sec",
-        "press_sec",
-        "confirm_sec",
-        "min_confirm_dist_px",
-        "edge_penalty_px",
-        "walk_min_dist_px",
-        "walk_edge_margin_px",
-    ):
-        if params[key] < 0:
-            raise ValueError(f"teleport.{key} 不得为负")
-    if params["enabled"] and params["walk_accel_enabled"] and (
-        params["walk_min_dist_px"]
-        <= params["horizontal_dist_px"] + params["walk_edge_margin_px"]
-    ):
-        raise ValueError(
-            "teleport.walk_min_dist_px 必须大于 horizontal_dist_px + walk_edge_margin_px"
-        )
-    return params
+    return normalize_mobility_section(raw)
 
 
 @dataclass(frozen=True)
@@ -270,6 +207,8 @@ class _StepCtx:
     # 撞墙检测专用锚点：与无进展看门狗 progress_x/progress_ts 解耦，互不喂狗。
     stuck_x: float | None = None
     stuck_ts: float = 0.0
+    # 源平台不一致（视觉瞬时滞后/瞬移落台滞后）的起始时刻：持续超过阈值才判 off_src。
+    src_mismatch_at: float = 0.0
     grabbed: bool = False
     left_src: bool = False
     # 起跳发射瞬间的脚下高度：用于确认跳跃键是否真的把角色带离地面
@@ -298,6 +237,11 @@ class _StepCtx:
     tp_y0: float | None = None
     tp_until: float = 0.0
     tp_confirm_until: float = 0.0
+    # 瞬移按键相位机：pre(方向前置) -> press(方向+瞬移键) -> post(向上后置) -> confirm。
+    tp_phase: str = ""
+    tp_pre_until: float = 0.0
+    tp_post_until: float = 0.0
+    tp_press_sec: float = 0.0
     walk_tp_active: bool = False
     walk_tp_dir: int = 0
 
@@ -342,6 +286,11 @@ class Navigator:
         self._teleport_enabled = bool(self._teleport["enabled"])
         self._teleport_available = self._teleport_enabled
         self._teleport_cooldown_until = 0.0
+        # 统一瞬移位移识别窗：发键瞬间开启，覆盖按键序列与 guard_sec 余震宽限。
+        self._teleport_guard_until = 0.0
+        self._last_teleport_at = 0.0
+        self._last_teleport_direction = ""
+        self._teleport_landing_safe = None
         self._actions = (
             actions
             if actions is not None
@@ -365,12 +314,23 @@ class Navigator:
         """运行时瞬移可用开关（总开关/蓝量由组合根判定后注入）。"""
         self._teleport_available = bool(available) and self._teleport_enabled
 
+    def set_teleport_landing_check(self, provider) -> None:
+        """注入水平瞬移落点安全检查 ``provider(plat_id, target_x) -> bool``（避开其它小平台吸附）。"""
+        self._teleport_landing_safe = provider if callable(provider) else None
+
     def set_teleport_config(self, section: dict) -> None:
-        """UI 热重载瞬移开关/按键：更新配置与可用基态，清冷却让新设置立即生效。"""
+        """UI 热重载机动配置：保留当前路线与冷却，仅更新配置/开关。"""
+        previous_enabled = self._teleport_enabled
+        previous_available = self._teleport_available
         self._teleport = load_teleport_params(section=section)
         self._teleport_enabled = bool(self._teleport["enabled"])
-        self._teleport_available = self._teleport_enabled
-        self._teleport_cooldown_until = 0.0
+        # 保留外部 MP/总开关判定的可用基态；由调用方紧接着 set_teleport_available 刷新。
+        # 从关闭热重载为开启时先恢复可用，避免独立 Navigator 永远卡在不可用；
+        # Runtime 紧接着会用 set_teleport_available 注入真实 MP/总开关结论。
+        if self._teleport_enabled and not previous_enabled:
+            self._teleport_available = True
+        else:
+            self._teleport_available = bool(previous_available and self._teleport_enabled)
 
     @property
     def teleport_available(self) -> bool:
@@ -379,6 +339,24 @@ class Navigator:
     def teleport_cooldown_remaining(self) -> float:
         """瞬移冷却剩余秒数（按 Navigator 内部时间基准）。"""
         return max(0.0, self._teleport_cooldown_until - self._now)
+
+    def teleport_guard_remaining(self) -> float:
+        """瞬移位移识别窗剩余秒数（按 Navigator 内部时间基准，供 Runtime 合并判定）。"""
+        return max(0.0, self._teleport_guard_until - self._now)
+
+    def in_teleport_guard(self, now: float | None = None) -> bool:
+        """是否处于瞬移位移识别窗内；不传 now 时用 Navigator 内部时钟。"""
+        current = self._now if now is None else float(now)
+        return current < self._teleport_guard_until
+
+    def last_teleport_direction(self) -> str:
+        """最近一次瞬移方向：left / right / up；尚未瞬移返回空串。"""
+        return self._last_teleport_direction
+
+    @property
+    def align_preempt_gap_px(self) -> float:
+        """ALIGN 长途走位放行 Combat 抢权的距离门限（0=关闭）。"""
+        return float(self._p.get("align_preempt_gap_px", 0.0))
 
     def release_keys(self) -> None:
         """仅提交松键请求，不清路线；供 Combat 轻微交还时保留 RoutePlan 继续导航。"""
@@ -437,6 +415,9 @@ class Navigator:
         self._now = 0.0
         self._jump_block_until = 0.0
         self._teleport_cooldown_until = 0.0
+        self._teleport_guard_until = 0.0
+        self._last_teleport_at = 0.0
+        self._last_teleport_direction = ""
 
     def block_jumps_until(self, deadline: float) -> None:
         """Combat 出招后调用：deadline 之前禁止起跳/抓绳（攻击后摇会吞掉起跳键）。"""
@@ -470,8 +451,11 @@ class Navigator:
         self._ctx = None
         self._last = NavResult(IDLE, (), 0, 0)
         self._now = max(self._now, float(now))
-        # 清瞬移确认窗/起始坐标（随 ctx 丢弃）与瞬移冷却，交还后重新对齐。
+        # 清瞬移确认窗/起始坐标（随 ctx 丢弃）、瞬移冷却与位移识别窗，交还后重新对齐。
         self._teleport_cooldown_until = 0.0
+        self._teleport_guard_until = 0.0
+        self._last_teleport_at = 0.0
+        self._last_teleport_direction = ""
 
     def _make_ctx(self, plan: RoutePlan, index: int) -> _StepCtx:
         ctx = _StepCtx(step=plan.steps[index], index=index, total=len(plan.steps))
@@ -481,9 +465,51 @@ class Navigator:
 
     # ---- 每帧推进 -------------------------------------------------------
 
-    def update(self, world: WorldState, dt: float) -> NavResult:
+    def _sync_external_clock(self, now: float) -> None:
+        """把外部绝对时钟的间隔补进冷却/保护窗，但不计入步骤超时与看门狗。
+
+        Runtime 在 Combat 掌权期间不会调用 ``update``；若只靠累计 dt，出招期间的真实
+        时间不会流逝，瞬移冷却与攻击后摇阻塞会顺延到交还之后（每轮出招后白等 0.3s+，
+        实测显著压低瞬移频率）。这里把外部时钟多出来的间隔补到 ``_now`` 与真实时间窗
+        （冷却/阻塞/保护窗）上，同时把 ``progress_ts``/``stuck_ts`` 同步前移，
+        保持无进展看门狗只统计 Patrol 掌权时间。
+        """
+        try:
+            gap = float(now) - self._now
+        except (TypeError, ValueError):
+            return
+        if gap <= 1e-6:
+            return
+        self._now += gap
+        self._jump_block_until -= gap
+        self._teleport_cooldown_until -= gap
+        self._teleport_guard_until -= gap
+        ctx = self._ctx
+        if ctx is not None:
+            ctx.progress_ts += gap
+            ctx.stuck_ts += gap
+            ctx.settle_entered += gap
+            if ctx.src_mismatch_at > 0.0:
+                ctx.src_mismatch_at += gap
+            ctx.guard_until -= gap
+            ctx.reverse_until -= gap
+            ctx.landing_hold_until -= gap
+            ctx.tap_until -= gap
+            ctx.disembark_until -= gap
+            ctx.tp_pre_until -= gap
+            ctx.tp_until -= gap
+            ctx.tp_post_until -= gap
+            ctx.tp_confirm_until -= gap
+            ctx.jump_until -= gap
+            ctx.takeoff_confirm_until -= gap
+            ctx.grab_probe_deadline -= gap
+            ctx.climb_jump_at -= gap
+
+    def update(self, world: WorldState, dt: float, now: float | None = None) -> NavResult:
         dt = max(0.0, float(dt))
         self._now += dt
+        if now is not None:
+            self._sync_external_clock(now)
         ctx = self._ctx
         if ctx is None:
             self._last = NavResult(IDLE, (), 0, 0)
@@ -506,7 +532,14 @@ class Navigator:
                 and world.plat_id is not None
                 and world.plat_id != src_plat
             ):
-                return self._replan(ctx, "off_src_platform")
+                # 平台归属来自视觉，瞬移落台/切帧瞬间可能滞后一两帧报旧平台：持续
+                # 不一致超过 0.12s 才判走错平台，避免单帧误报 off_src_platform 重规划。
+                if ctx.src_mismatch_at <= 0.0:
+                    ctx.src_mismatch_at = self._now
+                elif self._now - ctx.src_mismatch_at >= 0.12:
+                    return self._replan(ctx, "off_src_platform")
+            else:
+                ctx.src_mismatch_at = 0.0
 
         # 0.5) 落点占位等待：贴台沿的落点附近蹲着怪时先等最多 2.5s 再跳，
         #      否则一落地就重叠被接触击退推下台（P13 右沿、P12 左沿、P7 右沿、P0 右沿）。
@@ -589,23 +622,17 @@ class Navigator:
 
     def _tick_align(self, world: WorldState, ctx: _StepCtx) -> NavResult:
         step = ctx.step
-        # 攻击后摇中不起跳/不抓绳/不瞬移：原地等后摇结束（走路/对齐动作不受影响）。
+        # 攻击后摇中不起跳/不抓绳：原地等后摇结束（走路/对齐动作不受影响）。
+        # TELEPORT 的后摇/冷却等待统一放在 EXEC 里（走位对齐期间照常靠近起跳窗，
+        # 不再因一次出招原地干等 0.32s，长距离对齐段可正常行走/水平瞬移加速）。
         if (
             ctx.phase != EXEC
-            and step.action in ("JUMP", "ROPE_GRAB", "ROPE_CHAIN", "TELEPORT")
+            and step.action in ("JUMP", "ROPE_GRAB", "ROPE_CHAIN")
             and not ctx.jumped
             and self._now < self._jump_block_until
         ):
-            reason = "teleport_recover_wait" if step.action == "TELEPORT" else "jump_recover_wait"
             self._hold_progress_timers(ctx)
-            return self._emit(ctx, ALIGN, self._actions.release(), reason)
-        if (
-            step.action == "TELEPORT"
-            and not ctx.jumped
-            and self._now < self._teleport_cooldown_until
-        ):
-            self._hold_progress_timers(ctx)
-            return self._emit(ctx, ALIGN, self._actions.release(), "teleport_cooldown_wait")
+            return self._emit(ctx, ALIGN, self._actions.release(), "jump_recover_wait")
         # WALK 是「沿平台走到目标 x」，没有起跳点，不该先对齐再走。
         # 之前它会把 ALIGN 目标设成 edge 的 src_x（也就是身后），于是角色在起跳点
         # 附近左右点按、来回震荡，实测 4.6s 只挪了 30px。
@@ -731,6 +758,13 @@ class Navigator:
             if not slow and not ctx.tap_on:
                 return self._emit(ctx, ALIGN, self._brake(ctx), "align_coast")
             return self._emit(ctx, ALIGN, self._tap(_sign(err), ctx), "align_tap")
+        if step.action == "TELEPORT":
+            # 向上瞬移步的长距离对齐段（如 P16@168 → P10 起跳窗 @1332）：在平台内
+            # 用水平瞬移加速走位，落点仍受 teleport_landing_safe 与平台边界保护；
+            # 到窗前 1 个瞬移距离内自动退回普通行走/点按，由 EXEC 完成向上瞬移。
+            tp = self._tick_walk_teleport(world, ctx, step, target_x=target_x, emit_state=ALIGN)
+            if tp is not None:
+                return tp
         return self._emit(ctx, ALIGN, self._actions.walk(_sign(err)), "align_walk")
 
     def _static_takeoff_window(
@@ -747,6 +781,12 @@ class Navigator:
         if step.action not in ("JUMP", "ROPE_GRAB", "ROPE_CHAIN", "TELEPORT") or step.takeoff_range is None:
             return None
         low, high = step.takeoff_range
+        if step.action == "TELEPORT":
+            raw_low, raw_high = low, high
+            low = raw_low + _TELEPORT_ALIGN_MARGIN_PX
+            high = raw_high - _TELEPORT_ALIGN_MARGIN_PX
+            if low > high:
+                low, high = raw_low, raw_high
         width = high - low
         if width <= 2.0:
             return (low - margin, high + margin)
@@ -1133,23 +1173,35 @@ class Navigator:
         ctx.tp_y0 = None
         ctx.tp_until = 0.0
         ctx.tp_confirm_until = 0.0
+        ctx.tp_phase = ""
+        ctx.tp_pre_until = 0.0
+        ctx.tp_post_until = 0.0
+        ctx.tp_press_sec = 0.0
 
     def _teleport_axes(self, step: RouteStep) -> tuple[int, int]:
-        """解析瞬移方向：(水平 direction ±1, 垂直 vertical -1 上 / +1 下)。"""
-        dx = float(step.dst_x) - float(step.src_x)
-        if abs(dx) > 1e-6:
-            return _sign(dx), 0
-        dy = float(step.dst_y) - float(step.src_y)
-        if dy > 1e-6:
-            return 0, 1
-        if dy < -1e-6:
+        """跨平台 TELEPORT 边只允许向上瞬移：返回 (0, -1)；其余返回 (0, 0)。"""
+        if not bool(self._teleport.get("vertical_enabled", False)):
+            return 0, 0
+        if float(self._teleport.get("vertical_up_dist_px", 0.0)) <= 0.0:
+            return 0, 0
+        if float(step.dst_y) < float(step.src_y) - 1e-6:
             return 0, -1
         return 0, 0
 
+    def _begin_teleport_guard(self, direction: str, total_sec: float) -> None:
+        """开启瞬移位移识别窗并记录最近方向（供 Runtime 击退守卫合并判定）。"""
+        self._last_teleport_at = self._now
+        self._last_teleport_direction = str(direction or "")
+        self._teleport_guard_until = max(
+            self._teleport_guard_until, self._now + max(0.0, float(total_sec))
+        )
+
     def _tick_teleport(self, world: WorldState, ctx: _StepCtx) -> NavResult:
-        """跨平台 TELEPORT 边：按压方向+瞬移键 ``press_sec``，随后进 CRESTING 等位移确认。"""
+        """跨平台向上 TELEPORT 边：方向前置→瞬移键→向上后置→CRESTING 等落台确认。"""
         step = ctx.step
         direction, vertical = self._teleport_axes(step)
+        if vertical != -1:
+            return self._replan(ctx, "teleport_invalid_step")
         key = str(self._teleport["key"])
         if not ctx.jumped:
             if not self._teleport_usable():
@@ -1163,24 +1215,64 @@ class Navigator:
             ctx.jumped = True
             ctx.tp_x0 = float(world.wx)
             ctx.tp_y0 = float(world.wy)
-            press = float(self._teleport["press_sec"])
+            pre = direction_pre_hold_sec(self._teleport, vertical=True)
+            press = sample_press_sec(self._teleport)
+            post = up_post_hold_sec(self._teleport)
             confirm = float(self._teleport["confirm_sec"])
-            ctx.tp_until = self._now + press
-            ctx.tp_confirm_until = self._now + press + confirm
-            self._teleport_cooldown_until = self._now + float(self._teleport["cooldown_sec"])
-            return self._emit(
-                ctx,
-                EXEC,
-                self._actions.teleport(key, direction=direction, vertical=vertical),
-                "teleport",
+            ctx.tp_press_sec = press
+            ctx.tp_pre_until = self._now + pre
+            ctx.tp_until = self._now + pre + press
+            ctx.tp_post_until = self._now + pre + press + post
+            ctx.tp_confirm_until = self._now + pre + press + post + confirm
+            ctx.tp_phase = "pre" if pre > 1e-9 else "press"
+            if ctx.tp_phase == "press":
+                self._teleport_cooldown_until = self._now + sample_cooldown_sec(self._teleport)
+            self._begin_teleport_guard(
+                "up", pre + press + post + float(self._teleport.get("guard_sec", 0.0))
             )
-        if self._now < ctx.tp_until:
+            if ctx.tp_phase == "pre":
+                return self._emit(
+                    ctx, EXEC, self._actions.direction_only(vertical=-1), "teleport_pre_hold"
+                )
             return self._emit(
-                ctx,
-                EXEC,
-                self._actions.teleport(key, direction=direction, vertical=vertical),
-                "teleport_hold",
+                ctx, EXEC, self._actions.teleport(key, vertical=-1), "teleport"
             )
+        if ctx.tp_phase == "pre":
+            if self._now < ctx.tp_pre_until:
+                return self._emit(
+                    ctx, EXEC, self._actions.direction_only(vertical=-1), "teleport_pre_hold"
+                )
+            ctx.tp_phase = "press"
+            # 冷却从真正开始按瞬移键的时刻起算，与 Maple_xfeat 按键完成后计时口径一致。
+            self._teleport_cooldown_until = self._now + sample_cooldown_sec(self._teleport)
+            return self._emit(
+                ctx, EXEC, self._actions.teleport(key, vertical=-1), "teleport"
+            )
+        if ctx.tp_phase == "press":
+            if self._now < ctx.tp_until:
+                return self._emit(
+                    ctx, EXEC, self._actions.teleport(key, vertical=-1), "teleport_hold"
+                )
+            post = up_post_hold_sec(self._teleport)
+            if post > 1e-9:
+                ctx.tp_phase = "post"
+                ctx.tp_post_until = self._now + post
+                ctx.tp_confirm_until = max(
+                    ctx.tp_confirm_until,
+                    self._now + post + float(self._teleport["confirm_sec"]),
+                )
+                return self._emit(
+                    ctx, EXEC, self._actions.direction_only(vertical=-1), "teleport_post_hold"
+                )
+            self._enter(ctx, CRESTING)
+            return self._tick_cresting(world, ctx)
+        if ctx.tp_phase == "post":
+            if self._now < ctx.tp_post_until:
+                return self._emit(
+                    ctx, EXEC, self._actions.direction_only(vertical=-1), "teleport_post_hold"
+                )
+            self._enter(ctx, CRESTING)
+            return self._tick_cresting(world, ctx)
         self._enter(ctx, CRESTING)
         return self._tick_cresting(world, ctx)
 
@@ -1198,7 +1290,11 @@ class Navigator:
             self._enter(ctx, SETTLE)
             return self._tick_settle(world, ctx)
         if moved and world.plat_id is not None and world.plat_id != step.dst_plat_id:
-            return self._replan(ctx, "teleport_missed")
+            # 平台归属来自视觉、瞬移落台瞬间可能滞后一两帧仍报旧平台：脚底高度已到目标
+            # 平台高度时先继续等确认（确认窗到期仍不对再按 teleport_unsettled 重规划），
+            # 避免一帧滞后误判 teleport_missed 打断整段路线。
+            if abs(float(world.wy) - float(step.dst_y)) > 45.0:
+                return self._replan(ctx, "teleport_missed")
         if self._now >= ctx.tp_confirm_until:
             # 确认窗超时统一重规划：未位移=teleport_failed；已位移但 plat_id 持续为 None
             # （迟迟没归属到 dst）也立即退出 wait，避免干等到 step_timeout_sec(10s)。
@@ -1207,77 +1303,112 @@ class Navigator:
         return self._emit(ctx, CRESTING, self._actions.release(), "teleport_confirm_wait")
 
     def _tick_walk_teleport(
-        self, world: WorldState, ctx: _StepCtx, step: RouteStep
+        self,
+        world: WorldState,
+        ctx: _StepCtx,
+        step: RouteStep,
+        *,
+        target_x: float | None = None,
+        emit_state: str = EXEC,
     ) -> NavResult | None:
-        """同平台 WALK 长距离瞬移加速；返回 None 表示本帧继续普通行走。"""
+        """同平台 WALK 水平瞬移机会加速；返回 None 表示本帧继续普通行走。
+
+        与 Maple_xfeat walk_to_x 同逻辑：
+        - 方向前置 → 瞬移键按住随机时长（→ 松开）；
+        - 按键序列完成后立即恢复普通 WALK，不等待位移确认窗；
+        - 触发门槛/落点安全判断统一走 ``teleport_policy.horizontal_teleport_direction``。
+        ``target_x`` 非空时按该目标点算剩余距离（供 TELEPORT 步的 ALIGN 长距离对齐复用）。
+        """
         tp = self._teleport
+        target = float(step.dst_x) if target_x is None else float(target_x)
         if ctx.walk_tp_active:
-            x0 = float(ctx.tp_x0) if ctx.tp_x0 is not None else float(world.wx)
-            y0 = float(ctx.tp_y0) if ctx.tp_y0 is not None else float(world.wy)
-            direction = ctx.walk_tp_dir or _sign(float(step.dst_x) - float(world.wx))
+            direction = ctx.walk_tp_dir or _sign(target - float(world.wx))
+            if not self._teleport_usable():
+                self._clear_walk_teleport(ctx)
+                return None
             key = str(tp["key"])
-            if self._now < ctx.tp_until:
+            if ctx.tp_phase == "pre":
+                if self._now < ctx.tp_pre_until:
+                    return self._emit(
+                        ctx,
+                        emit_state,
+                        self._actions.direction_only(direction=direction),
+                        "teleport_pre_hold",
+                    )
+                ctx.tp_phase = "press"
+                self._teleport_cooldown_until = self._now + sample_cooldown_sec(tp)
                 return self._emit(
-                    ctx, EXEC, self._actions.teleport(key, direction=direction), "teleport_hold"
+                    ctx, emit_state, self._actions.teleport(key, direction=direction), "teleport"
                 )
-            moved = (
-                abs(float(world.wx) - x0) >= float(tp["min_confirm_dist_px"])
-                or abs(float(world.wy) - y0) >= float(tp["min_confirm_dist_px"])
-            )
-            if moved:
-                self._clear_walk_teleport(ctx)
-                step_dir = _sign(float(step.dst_x) - float(world.wx)) or direction
-                return self._emit(ctx, EXEC, self._actions.walk(step_dir), "walk")
-            if self._now >= ctx.tp_confirm_until:
-                # 瞬移未生效：立刻退回普通 WALK 并进入短暂冷却，避免连按。
-                self._clear_walk_teleport(ctx)
-                self._teleport_cooldown_until = max(
-                    self._teleport_cooldown_until,
-                    self._now + float(tp["cooldown_sec"]),
+            if ctx.tp_phase == "press" and self._now < ctx.tp_until:
+                return self._emit(
+                    ctx,
+                    emit_state,
+                    self._actions.teleport(key, direction=direction),
+                    "teleport_hold",
                 )
-                step_dir = _sign(float(step.dst_x) - float(world.wx)) or direction
-                return self._emit(ctx, EXEC, self._actions.walk(step_dir), "walk")
-            return self._emit(ctx, EXEC, self._actions.release(), "teleport_confirm_wait")
+            # 水平瞬移无后置保持：瞬移键松开后立即回普通行走，由冷却阻断连按。
+            self._clear_walk_teleport(ctx)
+            return None
         if not tp["walk_accel_enabled"] or not self._teleport_ready():
             return None
         if self._now < self._jump_block_until:
             return None
+        # 落地/静止判定用平台归属 + 非挂绳；不再用容易抖动误判的速度阈值。
         if world.plat_id is None or world.rope_id is not None:
             return None
-        if abs(float(world.vy)) > float(tp["stand_max_vy_px"]):
-            return None
-        remaining = float(step.dst_x) - float(world.wx)
-        if abs(remaining) < float(tp["walk_min_dist_px"]):
-            return None
-        direction = _sign(remaining)
-        if direction == 0:
-            return None
+        raw_eff = float(getattr(world, "eff_x", world.wx))
+        cur_x = raw_eff if math.isfinite(raw_eff) else float(world.wx)
+        remaining = target - cur_x
         bounds = (
             self._platform_bounds(world.plat_id)
             if self._platform_bounds is not None
             else None
         )
-        if bounds is None:
+        direction = horizontal_teleport_direction(
+            tp,
+            current_x=cur_x,
+            remaining=remaining,
+            bounds=bounds,
+            tolerance=0.0,
+            prefer=False,
+            speed_scale=1.0,
+        )
+        if direction == 0:
             return None
-        try:
-            lo, hi = float(bounds[0]), float(bounds[1])
-        except (TypeError, ValueError, IndexError):
-            return None
-        end_x = float(world.wx) + direction * float(tp["horizontal_dist_px"])
-        margin = float(tp["walk_edge_margin_px"])
-        if end_x < lo + margin or end_x > hi - margin:
-            return None
+        if self._teleport_landing_safe is not None:
+            land_x = float(world.wx) + direction * float(tp["horizontal_dist_px"])
+            try:
+                if not bool(self._teleport_landing_safe(int(world.plat_id), land_x)):
+                    return None
+            except Exception:
+                return None
+        key = str(tp["key"])
+        pre = direction_pre_hold_sec(tp, vertical=False)
+        press = sample_press_sec(tp)
         ctx.walk_tp_active = True
         ctx.walk_tp_dir = direction
         ctx.tp_x0 = float(world.wx)
         ctx.tp_y0 = float(world.wy)
-        press = float(tp["press_sec"])
-        confirm = float(tp["confirm_sec"])
-        ctx.tp_until = self._now + press
-        ctx.tp_confirm_until = self._now + press + confirm
-        self._teleport_cooldown_until = self._now + float(tp["cooldown_sec"])
+        ctx.tp_press_sec = press
+        ctx.tp_pre_until = self._now + pre
+        ctx.tp_until = self._now + pre + press
+        ctx.tp_phase = "pre" if pre > 1e-9 else "press"
+        if ctx.tp_phase == "press":
+            self._teleport_cooldown_until = self._now + sample_cooldown_sec(tp)
+        self._begin_teleport_guard(
+            "right" if direction > 0 else "left",
+            pre + press + float(tp.get("guard_sec", 0.0)),
+        )
+        if ctx.tp_phase == "pre":
+            return self._emit(
+                ctx,
+                emit_state,
+                self._actions.direction_only(direction=direction),
+                "teleport_pre_hold",
+            )
         return self._emit(
-            ctx, EXEC, self._actions.teleport(str(tp["key"]), direction=direction), "teleport"
+            ctx, emit_state, self._actions.teleport(key, direction=direction), "teleport"
         )
 
     def _tick_down_jump(self, world: WorldState, ctx: _StepCtx) -> NavResult:
@@ -1294,9 +1425,11 @@ class Navigator:
             if self._now < ctx.jump_until:
                 return self._emit(ctx, EXEC, self._actions.down(), "down_hold")
             ctx.down_done = True
-            # ↓+跳 按下后要等角色真正离台：观测本身有 ~0.1s 延迟，只按 jump_hold_sec(60ms)
-            # 就判失败会在画面还没更新时误 replan（实测 W4 航点 0.7s 被误跳过）。
-            ctx.jump_until = self._now + max(self._p["jump_hold_sec"], 0.35)
+            # ↓+跳 按下后要等角色真正离台：观测本身有 ~0.1s 延迟，且 125px 落差下落
+            # 需要 ~0.33s；确认窗过短会在下落途中误判失败并重规划/误触发击退守卫。
+            ctx.jump_until = self._now + max(
+                self._p["jump_hold_sec"], float(self._p.get("down_jump_confirm_sec", 0.65))
+            )
             return self._emit(ctx, EXEC, self._actions.down_jump(), "down_jump")
         # 已经穿过台面：立刻松开 ↓，交给 CRESTING 等落台。
         if world.wy > step.src_y + self._p["cresting_bottom_px"] or world.plat_id != step.src_plat_id:
@@ -1921,6 +2054,9 @@ class Navigator:
             ctx.takeoff_confirm_until = 0.0
             ctx.chain_stage = 0
             ctx.chain_phase = "entry_jump"
+        if phase == EXEC and ctx.step.action == "TELEPORT":
+            # 对齐期的水平瞬移相位不得带入纵向瞬移 EXEC。
+            self._clear_walk_teleport(ctx)
 
     # ---- 小工具 ---------------------------------------------------------
 

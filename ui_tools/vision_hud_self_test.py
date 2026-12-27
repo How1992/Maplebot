@@ -653,10 +653,23 @@ def vision_compact_and_toolbar() -> str:
                 raise AssertionError("默认应为简洁模式")
             if any(canvas.layers[k] for k in ("yolo", "cv", "minimap")):
                 raise AssertionError(f"简洁模式默认应关闭诊断层: {canvas.layers}")
+            if "status" in canvas.layers or "status" in window.vision_layer_checks:
+                raise AssertionError("状态图层应已移至全局顶栏，不再留在视觉画布/工具条")
             window.show()
+            app.processEvents()
+            if window.vision_toolbar_frame.isVisible():
+                raise AssertionError("未切到视觉融合预览页时预览工具条应隐藏")
             window.tabs.setCurrentIndex(1)
             app.processEvents()
+            if not window.vision_toolbar_frame.isVisible():
+                raise AssertionError("切到视觉融合预览页后预览工具条应显示")
             window.refresh_once()
+            run_text = window.run_label.text()
+            if "打怪 chase" not in run_text or "批次龄" not in run_text:
+                raise AssertionError(f"全局顶栏运行状态缺少打怪/批次龄: {run_text}")
+            hint_text = window.vision_hint_label.text()
+            if "1366x768" not in hint_text or "滚轮缩放" not in hint_text:
+                raise AssertionError(f"视觉页底栏右侧提示缺失: {hint_text}")
             image = window.grab().toImage()
             if image.isNull():
                 raise AssertionError("简洁模式离屏渲染失败")
