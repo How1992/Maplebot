@@ -55,10 +55,10 @@
     "land_snap_px": 80.0,
     "vertical_land_snap_px": 18.0,
     "stand_max_vy_px": 40.0,
-    "min_mp_pct": 30.0,
-    "cooldown_sec": 0.55,
-    "cooldown_min_sec": 0.55,
-    "cooldown_max_sec": 0.6,
+    "min_mp_pct": 12.0,
+    "cooldown_sec": 0.415,
+    "cooldown_min_sec": 0.4,
+    "cooldown_max_sec": 0.43,
     "press_sec": 0.055,
     "press_min_sec": 0.055,
     "press_max_sec": 0.075,
@@ -68,14 +68,15 @@
     "edge_cost_scale": 0.55,
     "vertical_prefer_min_rise_px": 75.0,
     "walk_accel_enabled": true,
-    "walk_min_dist_px": 156.0,
+    "walk_min_dist_px": 105.0,
     "walk_edge_margin_px": 25.0,
     "walk_speed_scale_min": 0.8,
     "walk_prefer_margin_px": 8.0,
     "guard_sec": 0.35,
     "direction_pre_hold_sec": 0.025,
     "up_pre_hold_sec": 0.03,
-    "up_post_hold_sec": 0.03
+    "up_post_hold_sec": 0.03,
+    "_comment": "旧版只读兼容回退段（仅当 character_profile.mobility 缺失时生效）；character_profile.mobility 为唯一真源，数值已与之对齐；此处 enabled 保持 false 表示默认不单独启用。"
   },
   "path_planner": {
     "y_gate_px": 50,
@@ -131,7 +132,7 @@
   },
   "patrol": {
     "arrive_radius_px": 14,
-    "arrive_hold_sec": 0.03,
+    "arrive_hold_sec": 0.25,
     "plat_y_tolerance_px": 20,
     "max_consecutive_skip": 3,
     "max_route_attempts": 3,
@@ -152,7 +153,11 @@
     "platform_clear_obs_age_sec": 0.7,
     "platform_clear_max_misses": 8,
     "platform_clear_center_offset_px": 30.0,
-    "platform_clear_radius_px": 420.0
+    "platform_clear_radius_px": 420.0,
+    "platform_clear_hold_sec": 0.3,
+    "platform_clear_y_extra_px": 24.0,
+    "reanchor_on_drop": true,
+    "reanchor_cooldown_sec": 3.0
   },
   "vendor_internal": [
     "dt_clamp_sec",

@@ -274,6 +274,11 @@ class Combat:
         # 闪白延长等待：刚出招且按估算仍有存活目标时，原地等闪白恢复再续招（不盲放），
         # 避免 hold_attack_sec 到期就把还站在框里的受伤怪交给 Patrol 走掉。
         self._flash_hold_sec = max(0.0, float(self._params.get("flash_hold_sec", 0.0)))
+        # 行进途中的战斗策略（配置化）：默认不强行一刀切屏蔽所有非群攻目标，
+        # 允许停下清掉框内目标（避免为赶回上层路线而无视脚下怪物挨打）；
+        # 若把 travel_allow_single_attack 设为 false，则仅当框内目标数 ≥ travel_stop_min_targets 才停步。
+        self._travel_allow_single = bool(self._params.get("travel_allow_single_attack", True))
+        self._travel_stop_min = max(1, int(self._params.get("travel_stop_min_targets", 1)))
 
     # ---- 只读状态 -------------------------------------------------------
 
@@ -304,9 +309,18 @@ class Combat:
         self._nav_rooted = bool(active)
 
     def set_traveling(self, active: bool) -> None:
-        """寻路移动途中（Navigator 正在执行路线）：只停下打可群攻（≥2 目标）的怪簇，
-        不为单个零散目标停步/追击/聚怪走位，保证路线推进与群攻目标密度。"""
+        """寻路移动途中（Navigator 正在执行路线）：是否愿意停步出招由配置决定。
+
+        ``travel_allow_single_attack``（默认 True）为真时框内有目标就停下清掉；
+        为假时仅当框内目标数 ≥ ``travel_stop_min_targets`` 才停步（保持群攻/清扫节奏）。
+        """
         self._traveling = bool(active)
+
+    def _travel_allows(self, choice: SkillChoice) -> bool:
+        """行进途中是否允许为当前选技停下出招。"""
+        if len(choice.targets) >= self._travel_stop_min:
+            return True
+        return bool(self._travel_allow_single)
 
     def set_teleport_landing_check(self, provider) -> None:
         """注入水平瞬移落点安全检查 ``provider(plat_id, target_x) -> bool``。
@@ -676,8 +690,8 @@ class Combat:
                 if pref_choice is not None:
                     choice = pref_choice
                     aoe_stand = pref_stand
-            if self._traveling and choice is not None and not choice.acts_as_aoe:
-                # 移动途中不为单个零散目标停步：交还 Patrol 继续沿路线推进。
+            if self._traveling and choice is not None and not self._travel_allows(choice):
+                # 移动途中配置为不停步时：交还 Patrol 继续沿路线推进。
                 return self._decision(False, None, "out_of_range")
         if choice is None:
             # 刚出招且按估算仍有存活目标（闪白漏检中）：原地等待恢复，不移动也不交还 Patrol。
@@ -686,6 +700,9 @@ class Combat:
             if self._flash_hold_active(world, now):
                 return self._decision(True, None, "hold_attack")
             if self._traveling:
+                # 移动途中刚出招后的 hold-attack 宽限/补刀窗口同样不得被截断（保留原地续打）。
+                if self._in_hold_attack(now):
+                    return self._decision(True, None, "hold_attack")
                 # 移动途中不聚怪/不追怪/不 AoE 微调走位，避免路线被拖慢。
                 self._clear_target()
                 return self._decision(False, None, "out_of_range")
@@ -854,15 +871,21 @@ class Combat:
             return
         self._prune_damage(now)
         dmg = float(self._skill_damage_pct.get(skill.name, 0.0))
+        detail_known = dmg > 0.0
         survivors: list[int] = []
         for target in cast_targets:
             tid = int(target.track_id)
             if tid <= 0:
                 continue
-            total = self._damage.get(tid, 0.0) + dmg
-            self._damage[tid] = total
-            self._damage_at[tid] = now
-            if dmg > 0.0 and total < 100.0:
+            if detail_known:
+                total = self._damage.get(tid, 0.0) + dmg
+                self._damage[tid] = total
+                self._damage_at[tid] = now
+                if total < 100.0:
+                    survivors.append(tid)
+            elif self._flash_hold_sec > 0.0:
+                # 未配置逐技能伤害估算：保守认为刚打到的目标仍可能存活，仅在 flash_hold
+                # 窗口内保持掌权等待闪白恢复/补刀（不参与盲续放的伤害累计）。
                 survivors.append(tid)
         self._blind_ids = tuple(survivors)
         self._blind_skill_name = skill.name if survivors else ""
@@ -902,6 +925,9 @@ class Combat:
         if visible_in_box >= len(self._blind_ids):
             return None
         dmg = float(self._skill_damage_pct.get(skill.name, 0.0))
+        if dmg <= 0.0:
+            # 没有该技能的伤害估算时不做盲续放（只保留 flash_hold 的等待语义）。
+            return None
         survivors: list[int] = []
         for tid in self._blind_ids:
             total = self._damage.get(tid, 0.0) + dmg

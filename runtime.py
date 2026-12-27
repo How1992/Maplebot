@@ -509,6 +509,7 @@ class BotRuntime:
         # 防止跨层多步路线反复「走两步→失败→重规划」在同一航点无限死循环。
         self._waypoint_replans = 0
         self._waypoint_start_pending = False
+        self._last_reanchor_at = float("-inf")
         self._last_patrol_index = -1
         self._nav_travel_until = 0.0
         # 航点推进计时日志：用于量化每段耗时（leg 耗时写 logs/maplebot_*.log）。
@@ -1927,18 +1928,23 @@ class BotRuntime:
         进入最后 ``runup_px`` 距离后禁止抢占，避免起跳键被战斗取消或借惯性滑出台沿。"""
         if step is None:
             return True
+        navigator = self._navigator
+        nav_state = str(getattr(navigator, "state", "") or "")
+        launch_fn = getattr(navigator, "launch_in_progress", None)
+        launching = bool(callable(launch_fn) and launch_fn())
         if step.action in ("ROPE_CHAIN", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
-            return False
+            # 真正发射瞬态（已按跳/抓绳/下跳键）或已进入空中/爬升 CRESTING 才禁止抢权；
+            # 其余站位/对齐阶段允许 Combat 原地出招清贴脸怪，避免回程路上无视脚下怪挨打。
+            return not launching and nav_state != CRESTING
         # 已发出起跳/抓绳/攀爬动作（ctx.jumped / ctx.grabbed）后，即使感知还没反映
         # 离台/挂绳，也绝不允许 Combat 插队覆盖按键（比枚举 reason 字符串更彻底）。
-        navigator = self._navigator
         if (
             (
                 step.action in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "DOWN_JUMP")
                 or step.action in _MOBILITY_ACTIONS
             )
-            and getattr(navigator, "state", "") == EXEC
-            and getattr(navigator, "launch_in_progress", lambda: False)()
+            and nav_state == EXEC
+            and launching
         ):
             return False
         if step.action not in ("JUMP", "ROPE_GRAB") or step.is_static:
@@ -2293,6 +2299,7 @@ class BotRuntime:
             self._last_patrol_index = -1
             self._route_failures = 0
             self._knockback_hold = False
+            self._maybe_reanchor_after_drop(world, now, "knockback_end")
             self._log_once(
                 "knockback",
                 "release",
@@ -2378,6 +2385,8 @@ class BotRuntime:
             if self._safety is not None:
                 self._safety.note_replan(now)
             self._navigator.set_plan(None)
+            if result.reason == "off_src_platform":
+                self._maybe_reanchor_after_drop(world, now, "off_src_platform")
             self._route_failures += 1
             self._waypoint_replans += 1
             if self._waypoint_replans > self._patrol.max_route_attempts:
@@ -2856,6 +2865,48 @@ class BotRuntime:
         self._navigator.reset()
         self._last_patrol_index = -1
         self._route_failures = 0
+
+    def _maybe_reanchor_after_drop(self, world: WorldState, now: float, trigger: str) -> bool:
+        """掉落/击退落到新平台后重锚当前平台航点，避免死咬掉落后的上层航点硬爬回去。
+
+        - 仅当角色站稳在新平台（plat_id 非空、非挂绳、速度平稳）时生效；
+        - 只有新平台在航点列表里有同平台航点才重锚（找不到则保持原路线，由长途走位
+          / 原地清怪抢权兜底）；
+        - 两次重锚至少间隔 ``patrol.reanchor_cooldown_sec``，防止高低台反复跳变。
+        """
+        patrol = self._patrol
+        if not getattr(patrol, "reanchor_on_drop", False):
+            return False
+        if world.plat_id is None or world.rope_id is not None:
+            return False
+        cooldown = float(getattr(patrol, "reanchor_cooldown_sec", 0.0) or 0.0)
+        if float(now) - float(self._last_reanchor_at) < cooldown:
+            return False
+        picker = getattr(patrol, "reanchor_to_platform", None)
+        if not callable(picker):
+            return False
+        try:
+            moved = bool(picker(world))
+        except Exception:
+            return False
+        if not moved:
+            return False
+        self._last_reanchor_at = float(now)
+        self._waypoint_replans = 0
+        self._route_failures = 0
+        self._last_patrol_index = -1
+        self._navigator.set_plan(None)
+        self._log_once(
+            "reanchor",
+            f"{trigger}:{world.plat_id}:{patrol.index}",
+            INFO,
+            "patrol",
+            "掉落到新平台：当前航点重锚到所在平台",
+            trigger=trigger,
+            plat_id=int(world.plat_id),
+            waypoint_index=int(patrol.index),
+        )
+        return True
 
     def _start_route(self, world: WorldState, packet=None) -> bool:
         """空路线时选下一个航点并规划。返回 True 表示本帧可以继续执行。"""

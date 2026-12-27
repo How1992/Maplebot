@@ -1150,6 +1150,45 @@ def skill_modes_generic() -> str:
     return "single_only/aoe_only/coexist 在 1 怪/多怪/无匹配怪下选技与回退正确"
 
 
+def travel_flash_hold_policy() -> str:
+    """行进途中策略：默认允许停下清单个目标；关闭开关时按最小目标数停步；
+    刚出招后的闪白等待（flash_hold）在 traveling=True 时也不被截断。"""
+    def profile(**overrides) -> dict:
+        data = _profile()
+        data["combat"]["flash_hold_sec"] = 0.5
+        data["combat"]["hold_attack_sec"] = 0.1
+        data["combat"].update(overrides)
+        return data
+
+    one = [_monster(60.0, track_id=1)]
+    # 1) 默认 travel_allow_single_attack=True：移动途中 1 怪也停下出招
+    c1 = _combat(profile=profile())
+    c1.set_traveling(True)
+    r1 = c1.update(_world(one), 1.0)
+    if r1.skill != "normal" or not r1.reason.startswith("cast:"):
+        raise AssertionError(f"默认移动途中应允许停下清单个目标: {r1}")
+
+    # 2) travel_allow_single_attack=False：1 怪不停步交还 Patrol
+    c2 = _combat(profile=profile(travel_allow_single_attack=False, travel_stop_min_targets=2))
+    c2.set_traveling(True)
+    r2 = c2.update(_world(one), 1.0)
+    if r2.reason != "out_of_range" or r2.active:
+        raise AssertionError(f"关闭单目标停步时 1 怪应继续行进: {r2}")
+
+    # 3) traveling=True 刚出招后怪闪白漏检：flash_hold 窗口内保持掌权等待恢复，
+    #    不得被 traveling 早退截断。
+    c3 = _combat(profile=profile())
+    c3.set_traveling(True)
+    cast = c3.update(_world(one), 1.0)
+    if cast.skill != "normal":
+        raise AssertionError(f"应先出招: {cast}")
+    flashed = _monster(60.0, attackable=False, track_id=1)
+    hold = c3.update(_world([flashed]), 1.45)
+    if not hold.active or hold.reason != "hold_attack":
+        raise AssertionError(f"traveling 刚出招后的闪白等待不得被截断: {hold}")
+    return "traveling 默认允许清单怪/可配置最小目标数/闪白等待不被提前截断"
+
+
 def combat_teleport_guard() -> str:
     """瞬移发键后 guard_sec 窗口内 in_teleport_guard=True，过期自动 False，reset 清零。"""
     cfg = {
@@ -1654,6 +1693,7 @@ _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
     ("combat_teleport_job_gate", combat_teleport_job_gate),
     ("skill_modes", skill_modes_generic),
+    ("travel_flash", travel_flash_hold_policy),
     ("combat_teleport_guard", combat_teleport_guard),
     ("aoe_turn_timer", aoe_turn_timer_isolated),
     ("clustering_filters", clustering_filters),

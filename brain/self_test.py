@@ -296,7 +296,10 @@ def patrol_hotspot_dynamic() -> str:
         target(-400),
     ]
     patrol.update(arrived_world, now=2.0)
-    decision = patrol.update(arrived_world, now=2.0 + params["arrive_hold_sec"] + 0.01)
+    hold_total = max(
+        params["arrive_hold_sec"], float(params.get("platform_clear_hold_sec", 0.0))
+    )
+    decision = patrol.update(arrived_world, now=2.0 + hold_total + 0.02)
     if not decision.arrived or decision.waypoint is None or decision.waypoint.x != 100.0:
         raise AssertionError(f"清完平台怪后到点应选剩余可见簇 x=100，实际 {decision}")
 
@@ -1656,7 +1659,109 @@ def patrol_platform_clear() -> str:
     d4 = p4.update(replace(world, monsters=[far]), hold + 0.1)
     if not d4.arrived:
         raise AssertionError(f"超出清怪半径的远端怪不应阻塞离台推进: {d4}")
-    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端超半径目标不阻塞"
+
+    # 离台清怪防抖确认窗：平台无怪也要连续确认满 platform_clear_hold_sec 才允许推进。
+    clear_hold = float(params.get("platform_clear_hold_sec", 0.0))
+    if clear_hold > 0.0:
+        p5 = Patrol(
+            [Waypoint(x=300.0, plat_id=5), Waypoint(x=100.0, plat_id=6)], params=params
+        )
+        p5.set_platform_bounds(lambda pid: (0.0, 600.0) if pid == 5 else None)
+        empty = replace(world, monsters=[])
+        p5.update(empty, 0.0)
+        early = p5.update(empty, clear_hold * 0.5)
+        if early.arrived:
+            raise AssertionError(f"清空确认窗未满不得离台: {early}")
+        late = p5.update(empty, max(hold, clear_hold) + 0.02)
+        if not late.arrived:
+            raise AssertionError(f"清空确认窗满后应允许离台: {late}")
+    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端超半径目标不阻塞；离台清空防抖确认窗生效"
+
+
+def runtime_drop_reanchor_and_preempt() -> str:
+    """掉落到新平台：重锚同平台最近航点（带冷却防抖）；回程未发射瞬态允许原地清怪抢权。"""
+    from contracts import RoutePlan, RouteStep
+    from motion.navigator import EXEC, Navigator, load_navigator_params
+
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    compiled = _two_tier_compiled(1)
+    patrol = Patrol(
+        [
+            Waypoint(x=200.0, plat_id=0),
+            Waypoint(x=300.0, plat_id=1),
+            Waypoint(x=600.0, plat_id=1),
+        ],
+        params=_params(),
+    )
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(compiled),
+        navigator=Navigator(params=load_navigator_params()),
+        enable_hotkey=False,
+    )
+    lower = _world(280.0, y=400.0, plat_id=1)
+    if not runtime._maybe_reanchor_after_drop(lower, 1.0, "knockback_end"):
+        raise AssertionError("掉落到有航点的新平台应重锚")
+    if patrol.index != 1:
+        raise AssertionError(f"重锚应选新平台最近航点 index=1，实际 {patrol.index}")
+    if runtime._maybe_reanchor_after_drop(
+        _world(620.0, y=400.0, plat_id=1), 2.0, "knockback_end"
+    ):
+        raise AssertionError("重锚冷却期内不应再次重锚（防高低台反复跳变）")
+    # 仍在当前目标航点所在平台（同平台被击退）：不做无意义重锚，避免同平台相邻航点间来回跳变。
+    if runtime._maybe_reanchor_after_drop(
+        _world(620.0, y=400.0, plat_id=1), 5.0, "knockback_end"
+    ):
+        raise AssertionError("仍在当前航点平台时不应重锚")
+    if patrol.index != 1:
+        raise AssertionError(f"同平台击退不应改变航点索引，实际 {patrol.index}")
+    # 冷却后掉回上层平台（当前航点所在平台不同）：应重锚到上层同平台航点。
+    if not runtime._maybe_reanchor_after_drop(
+        _world(180.0, y=100.0, plat_id=0), 9.0, "off_src_platform"
+    ):
+        raise AssertionError("掉落到不同平台且冷却已过应允许重锚")
+    if patrol.index != 0:
+        raise AssertionError(f"重锚应切到上层平台最近航点 index=0，实际 {patrol.index}")
+    idx_before = patrol.index
+    if runtime._maybe_reanchor_after_drop(
+        _world(100.0, y=200.0, plat_id=9), 12.0, "knockback_end"
+    ):
+        raise AssertionError("当前平台无航点时不应强行重锚")
+    if patrol.index != idx_before:
+        raise AssertionError("无匹配航点时索引应保持不变")
+
+    # 回程/行进步骤：未进入发射瞬态且非 CRESTING 时允许 Combat 原地清贴脸怪；
+    # 一旦 launch_in_progress（已按下跳/抓绳键）则禁止抢权。
+    step = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=200.0,
+        src_y=100.0,
+        dst_x=200.0,
+        dst_y=400.0,
+        takeoff_range=(195.0, 205.0),
+        land_x_range=(195.0, 205.0),
+        launch_span=0.0,
+        rope_id=1,
+        is_static=False,
+        cost=0.0,
+    )
+    nav = Navigator(params=load_navigator_params())
+    runtime._navigator = nav
+    nav.set_plan(RoutePlan(steps=[step]))
+    align_world = _world(200.0, y=100.0, plat_id=0)
+    if not runtime._combat_may_preempt_runup(step, align_world):
+        raise AssertionError("抓绳对齐/走位未发射时应允许 Combat 原地清怪")
+    if nav._ctx is not None:
+        nav._ctx.jumped = True
+        nav._enter(nav._ctx, EXEC)
+    if runtime._combat_may_preempt_runup(step, align_world):
+        raise AssertionError("抓绳/下跳发射瞬态不得允许战斗抢权")
+    return "掉落新平台重锚同平台最近航点/冷却防抖/无匹配保持；回程未发射可原地清怪、发射瞬态禁抢权"
 
 
 def patrol_start_index_generic() -> str:
@@ -1717,6 +1822,7 @@ _TESTS = (
     ("runtime_cross_map", runtime_cross_map_patrol_degradation),
     ("patrol_start", patrol_start_index_generic),
     ("patrol_clear", patrol_platform_clear),
+    ("runtime_drop_reanchor", runtime_drop_reanchor_and_preempt),
     ("hotkey", hotkey_dry_run),
     ("purity", module_purity),
 )

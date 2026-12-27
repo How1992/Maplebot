@@ -1266,6 +1266,12 @@ def walk_teleport_accel() -> str:
     if rope_res.reason != "walk" or "e" in rope_res.keys:
         raise AssertionError(f"挂绳中不得瞬移: {rope_res}")
 
+    # 站稳门禁：|vy| 超过 stand_max_vy_px（腾空/被击飞瞬间）不得发起水平机会瞬移。
+    air_nav = make_nav()
+    air_res = air_nav.update(_world(100.0, 300.0, plat_id=0, vy=120.0), _DT)
+    if air_res.reason != "walk" or "e" in air_res.keys:
+        raise AssertionError(f"|vy|>stand_max_vy_px 时不得触发水平瞬移: {air_res}")
+
     # 查询不到平台边界时保守不瞬移。
     no_bounds_nav = make_nav(with_bounds=False)
     no_bounds = no_bounds_nav.update(_world(100.0, 300.0, plat_id=0), _DT)

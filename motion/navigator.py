@@ -1357,6 +1357,10 @@ class Navigator:
             return None
         if self._now < self._jump_block_until:
             return None
+        # 站稳门禁：与 _tick_teleport() 对齐，腾空/被击飞瞬间不发起水平机会瞬移，
+        # 未站稳直接回退普通行走，避免白耗冷却。
+        if abs(float(world.vy)) > float(self._teleport.get("stand_max_vy_px", 40.0)):
+            return None
         # 落地/静止判定用平台归属 + 非挂绳；不再用容易抖动误判的速度阈值。
         if world.plat_id is None or world.rope_id is not None:
             return None

@@ -1,5 +1,5 @@
 {
-  "_comment": "通用默认配置。除 fusion/mot/targeting/brain 等通用参数外，combat.skills 为当前角色示例配置（牧师 230，由技能目录/标定生成）；换职业/换图时由 planner.skill_catalog 与标定重新生成技能列表与技能框，不依赖这里残留的示例数值。",
+  "_comment": "通用默认配置。除 fusion/mot/targeting/brain 等通用参数外，combat.skills 为当前角色示例配置（牧师 230，由技能目录/标定生成）；换职业/换图时由 planner.skill_catalog 与标定重新生成技能列表与技能框，不依赖这里残留的示例数值。 通用最佳实践：优先使用 coexist 或「群攻 + 单攻（低优先级）」组合（aoe_min_targets>=2 的群攻负责清波，怪数降为 1 时自动回退单攻收尾），可避免打残后无单攻补刀而漏怪；纯 aoe_only 需依赖 flash_hold_sec/hold_attack_sec 与巡逻平台清怪防抖兜底。",
   "fusion": {
     "lateral_deadband_px": 6.0,
     "above_min_px": 24.0,
@@ -53,11 +53,11 @@
     "stand_max_vy_px": 40.0,
     "min_targets": 1,
     "hold_attack_sec": 0.7,
-    "departure_quiet_sec": 0.6,
+    "departure_quiet_sec": 1.1,
     "flash_assist_enabled": true,
     "flash_assist_max_obs_age_sec": 0.75,
     "flash_assist_max_misses": 8,
-    "flash_hold_sec": 0.0,
+    "flash_hold_sec": 0.5,
     "blind_recast": {
       "enabled": false,
       "window_sec": 1.4,
@@ -202,6 +202,8 @@
         "priority": 10,
         "aoe_min_targets": 1
       }
-    ]
+    ],
+    "travel_allow_single_attack": true,
+    "travel_stop_min_targets": 1
   }
 }
