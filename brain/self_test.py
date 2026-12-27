@@ -1660,7 +1660,8 @@ def patrol_platform_clear() -> str:
     if not d4.arrived:
         raise AssertionError(f"超出清怪半径的远端怪不应阻塞离台推进: {d4}")
 
-    # 离台清怪防抖确认窗：平台无怪也要连续确认满 platform_clear_hold_sec 才允许推进。
+    # 离台清怪防抖确认窗：平台无怪时 arrive_hold_sec 与 platform_clear_hold_sec
+    # 并行计时（取 max），不得串行叠加成 hold + clear_hold。
     clear_hold = float(params.get("platform_clear_hold_sec", 0.0))
     if clear_hold > 0.0:
         p5 = Patrol(
@@ -1672,16 +1673,43 @@ def patrol_platform_clear() -> str:
         early = p5.update(empty, clear_hold * 0.5)
         if early.arrived:
             raise AssertionError(f"清空确认窗未满不得离台: {early}")
-        late = p5.update(empty, max(hold, clear_hold) + 0.02)
+        parallel_at = max(hold, clear_hold) + 0.02
+        if parallel_at >= hold + clear_hold - 1e-6:
+            raise AssertionError("测试参数应满足并行 max 小于串行累加 hold+clear_hold")
+        late = p5.update(empty, parallel_at)
         if not late.arrived:
-            raise AssertionError(f"清空确认窗满后应允许离台: {late}")
-    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端超半径目标不阻塞；离台清空防抖确认窗生效"
+            raise AssertionError(f"并行确认窗满（max 而非串行叠加）后应允许离台: {late}")
+
+    # 邻层怪（垂直偏移超出 platform_clear_y_extra_px 容差）不得阻塞离台。
+    adjacent_dy = float(params["platform_clear_center_offset_px"]) + float(
+        max(float(params["plat_y_tolerance_px"]), abs(float(params["platform_clear_center_offset_px"])))
+        + float(params["platform_clear_y_extra_px"])
+        + 8.0
+    )
+    adjacent = {
+        "dx": 10.0,
+        "dy": adjacent_dy,
+        "attackable": True,
+        "obs_age": 0.02,
+        "misses": 0,
+    }
+    p6 = Patrol(
+        [Waypoint(x=300.0, plat_id=5), Waypoint(x=100.0, plat_id=6)], params=params
+    )
+    p6.set_platform_bounds(lambda pid: (0.0, 600.0) if pid == 5 else None)
+    p6.update(replace(world, monsters=[adjacent]), 0.0)
+    d6 = p6.update(
+        replace(world, monsters=[adjacent]), max(hold, clear_hold) + 0.02
+    )
+    if not d6.arrived:
+        raise AssertionError(f"邻层怪不应阻塞离台推进: {d6} params={params}")
+    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端/邻层目标不阻塞；离台确认窗并行计时生效"
 
 
 def runtime_drop_reanchor_and_preempt() -> str:
     """掉落到新平台：重锚同平台最近航点（带冷却防抖）；回程未发射瞬态允许原地清怪抢权。"""
     from contracts import RoutePlan, RouteStep
-    from motion.navigator import EXEC, Navigator, load_navigator_params
+    from motion.navigator import ALIGN, EXEC, NavResult, Navigator, load_navigator_params
 
     engine = _FakeEngine()
     service = InputService(_RecorderTransport())
@@ -1733,8 +1761,8 @@ def runtime_drop_reanchor_and_preempt() -> str:
     if patrol.index != idx_before:
         raise AssertionError("无匹配航点时索引应保持不变")
 
-    # 回程/行进步骤：未进入发射瞬态且非 CRESTING 时允许 Combat 原地清贴脸怪；
-    # 一旦 launch_in_progress（已按下跳/抓绳键）则禁止抢权。
+    # 回程/行进步骤：只在长距离 ALIGN 行走且离起跳点足够远时允许 Combat 抢权；
+    # 距起跳窗很近或已进入发射瞬态（grab_runup/jumped）一律禁止。
     step = RouteStep(
         action="ROPE_GRAB",
         src_plat_id=0,
@@ -1753,15 +1781,188 @@ def runtime_drop_reanchor_and_preempt() -> str:
     nav = Navigator(params=load_navigator_params())
     runtime._navigator = nav
     nav.set_plan(RoutePlan(steps=[step]))
-    align_world = _world(200.0, y=100.0, plat_id=0)
-    if not runtime._combat_may_preempt_runup(step, align_world):
-        raise AssertionError("抓绳对齐/走位未发射时应允许 Combat 原地清怪")
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")
+    far_world = _world(20.0, y=100.0, plat_id=0)
+    if not runtime._combat_may_preempt_runup(step, far_world):
+        raise AssertionError("抓绳长距离 align_walk（超过 align_preempt_gap_px）应允许 Combat 清怪")
+    near_world = _world(190.0, y=100.0, plat_id=0)
+    if runtime._combat_may_preempt_runup(step, near_world):
+        raise AssertionError("抓绳距起跳窗很近的微调阶段不得允许战斗抢权")
     if nav._ctx is not None:
         nav._ctx.jumped = True
         nav._enter(nav._ctx, EXEC)
-    if runtime._combat_may_preempt_runup(step, align_world):
+    if runtime._combat_may_preempt_runup(step, far_world):
         raise AssertionError("抓绳/下跳发射瞬态不得允许战斗抢权")
-    return "掉落新平台重锚同平台最近航点/冷却防抖/无匹配保持；回程未发射可原地清怪、发射瞬态禁抢权"
+    return "掉落新平台重锚同平台最近航点/冷却防抖/无匹配保持；长距离对齐可抢权、微调/发射瞬态禁抢权"
+
+
+def runtime_preempt_tightening() -> str:
+    """收紧起跳/抓绳/下跳抢权：只放行长距离 align_walk/down_align_walk，微调与发射瞬态禁抢权。"""
+    from types import SimpleNamespace
+
+    from motion.navigator import ALIGN, CRESTING, EXEC, NavResult, Navigator, load_navigator_params
+    from runtime import _nav_busy_for
+
+    nav = Navigator(params=load_navigator_params())
+    runtime_stub = SimpleNamespace(_navigator=nav)
+
+    def make_step(action: str, *, is_static: bool = False) -> RouteStep:
+        return RouteStep(
+            action=action,
+            src_plat_id=0,
+            dst_plat_id=1,
+            src_x=200.0,
+            src_y=100.0,
+            dst_x=260.0,
+            dst_y=100.0,
+            takeoff_range=(190.0, 210.0),
+            land_x_range=(240.0, 280.0),
+            launch_span=0.0,
+            rope_id=1 if action in ("ROPE_GRAB", "CLIMB") else None,
+            is_static=is_static,
+            cost=0.0,
+        )
+
+    def set_nav(step, state: str, reason: str, *, jumped: bool = False) -> None:
+        nav.set_plan(RoutePlan(steps=[step]))
+        if nav._ctx is not None:
+            nav._ctx.jumped = bool(jumped)
+            nav._enter(nav._ctx, state)
+        nav._last = NavResult(state, (), 0, 1, reason=reason)
+
+    far = _world(20.0, y=100.0, plat_id=0)   # 距 src_x 180px > align_preempt_gap_px
+    near = _world(150.0, y=100.0, plat_id=0)  # 距 src_x 50px < 门限
+
+    rope = make_step("ROPE_GRAB")
+    cases = (
+        (ALIGN, "align_walk", far, False, True),
+        (ALIGN, "align_walk", near, False, False),
+        (ALIGN, "align_tap", far, False, False),
+        (ALIGN, "align_coast", far, False, False),
+        (ALIGN, "align_brake", far, False, False),
+        (ALIGN, "runup_align", far, False, False),
+        (EXEC, "grab_runup", far, False, False),
+        (EXEC, "grab_jump", far, True, False),
+        (CRESTING, "grab_air", far, True, False),
+    )
+    for state, reason, world, jumped, expected in cases:
+        set_nav(rope, state, reason, jumped=jumped)
+        got = BotRuntime._combat_may_preempt_runup(runtime_stub, rope, world)
+        if got != expected:
+            raise AssertionError(
+                f"ROPE_GRAB 抢权判定错误 state={state} reason={reason} "
+                f"x={world.wx}: 期望 {expected} 实际 {got}"
+            )
+    # 角色腾空/竖直速度过大（未站稳）时即使长距离 align_walk 也禁止抢权。
+    set_nav(rope, ALIGN, "align_walk")
+    air_world = _world(20.0, y=100.0, plat_id=0)
+    air_world = replace(air_world, vy=120.0)
+    if BotRuntime._combat_may_preempt_runup(runtime_stub, rope, air_world):
+        raise AssertionError("角色未站稳（vy 超阈值）时长距离 align_walk 也不得抢权")
+
+    down = make_step("DOWN_JUMP", is_static=True)
+    down_cases = (
+        (ALIGN, "down_align_walk", far, False, True),
+        (ALIGN, "down_align_walk", near, False, False),
+        (ALIGN, "align_tap", far, False, False),
+        (ALIGN, "down_align_brake", far, False, False),
+        (EXEC, "down_hold", far, False, False),
+        (EXEC, "down_jump", far, True, False),
+    )
+    for state, reason, world, jumped, expected in down_cases:
+        set_nav(down, state, reason, jumped=jumped)
+        got = BotRuntime._combat_may_preempt_runup(runtime_stub, down, world)
+        if got != expected:
+            raise AssertionError(
+                f"DOWN_JUMP 抢权判定错误 state={state} reason={reason}: 期望 {expected} 实际 {got}"
+            )
+
+    jump = make_step("JUMP", is_static=False)
+    if not _nav_busy_for("JUMP", "ALIGN"):
+        raise AssertionError("JUMP ALIGN 应纳入默认保护，由距离门限决定是否放行抢权")
+    set_nav(jump, ALIGN, "align_walk")
+    if not BotRuntime._combat_may_preempt_runup(runtime_stub, jump, far):
+        raise AssertionError("JUMP 长距离 align_walk 应允许抢权")
+    set_nav(jump, ALIGN, "align_tap")
+    if BotRuntime._combat_may_preempt_runup(runtime_stub, jump, far):
+        raise AssertionError("JUMP 贴窗 align_tap 微调阶段不得抢权")
+    return "ROPE_GRAB/DOWN_JUMP/JUMP 仅长距离对齐可抢权；grab_runup/down_hold/align_tap/brake/runup_align 均禁抢权"
+
+
+def runtime_platform_hold_gate() -> str:
+    """离台等待门禁：仅 EXEC 发射前 + 刚真实出招 + 附近有闪白/存活怪才 hold；赶路瞬移不触发。"""
+    from types import SimpleNamespace
+
+    from motion.navigator import ALIGN, EXEC, SETTLE, NavResult, Navigator, load_navigator_params
+
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    patrol = Patrol(
+        [Waypoint(x=200.0, plat_id=0), Waypoint(x=300.0, plat_id=1)],
+        params=_params(),
+    )
+    nav = Navigator(params=load_navigator_params())
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled(1)),
+        navigator=nav,
+        enable_hotkey=False,
+    )
+    combat = getattr(getattr(runtime, "_brain", None), "combat", None)
+    if combat is None:
+        raise AssertionError("测试夹具应加载 Combat")
+    quiet = float(getattr(combat, "_p", {}).get("departure_quiet_sec", 0.6))
+    walk_leave = SimpleNamespace(action="WALK", dst_plat_id=1, src_plat_id=0)
+    walk_same = SimpleNamespace(action="WALK", dst_plat_id=0, src_plat_id=0)
+    rope = SimpleNamespace(action="ROPE_GRAB", dst_plat_id=1, src_plat_id=0)
+
+    nav.set_plan(RoutePlan(steps=[RouteStep(action="WALK", src_plat_id=0, dst_plat_id=1, src_x=300.0, src_y=100.0, dst_x=700.0, dst_y=100.0)]))
+    nav._last = NavResult(EXEC, (), 0, 1, reason="walk")
+    world = _world(300.0, y=100.0, plat_id=0)
+    world.monsters = [
+        {"dx": 10.0, "dy": 30.0, "attackable": False, "obs_age": 0.2, "misses": 2}
+    ]
+    combat._last_attack_at = 10.0  # noqa: SLF001
+    combat._last_teleport_at = float("-inf")  # noqa: SLF001
+    if not runtime._combat_platform_hold_active(world, 10.1, step=walk_leave):
+        raise AssertionError("EXEC 即将离台 + 刚真实出招 + 附近闪白怪应短暂等待")
+    if not runtime._combat_platform_hold_active(world, 10.1, step=rope):
+        raise AssertionError("EXEC 即将抓绳离台 + 附近存活怪应短暂等待")
+
+    # 附近无怪：ALIGN/SETTLE/EXEC 一律不得空等 combat_hold_wait。
+    empty = replace(world, monsters=[])
+    for state in (ALIGN, SETTLE, EXEC):
+        nav._last = NavResult(state, (), 0, 1, reason="walk")
+        if runtime._combat_platform_hold_active(empty, 10.1, step=walk_leave):
+            raise AssertionError(f"无怪时 {state} 阶段不得 hold")
+    # EXEC 有怪但 ALIGN/SETTLE/同平台 WALK 仍不得等待。
+    for state in (ALIGN, SETTLE):
+        nav._last = NavResult(state, (), 0, 1, reason="walk")
+        if runtime._combat_platform_hold_active(world, 10.1, step=walk_leave):
+            raise AssertionError(f"{state} 阶段不是即将离台，不得提交 combat_hold_wait")
+    nav._last = NavResult(EXEC, (), 0, 1, reason="walk")
+    if runtime._combat_platform_hold_active(world, 10.1, step=walk_same):
+        raise AssertionError("同平台 WALK 不算离台，不得 hold")
+    # 过期漏检怪不算存活：不得 hold。
+    stale = replace(
+        world,
+        monsters=[{"dx": 10.0, "dy": 30.0, "attackable": False, "obs_age": 5.0, "misses": 99}],
+    )
+    if runtime._combat_platform_hold_active(stale, 10.1, step=walk_leave):
+        raise AssertionError("过期漏检怪不应阻塞离台")
+    # 仅赶路瞬移（_last_teleport_at）不得触发离台冻结：departure_quiet_sec 只认真实出招。
+    combat._last_attack_at = float("-inf")  # noqa: SLF001
+    combat._last_teleport_at = 20.0  # noqa: SLF001
+    if runtime._combat_platform_hold_active(world, 20.1, step=walk_leave):
+        raise AssertionError("赶路瞬移不得触发 combat_hold_wait")
+    # 真实出招保护窗到期后不再 hold。
+    combat._last_attack_at = 30.0  # noqa: SLF001
+    combat._last_teleport_at = float("-inf")  # noqa: SLF001
+    if runtime._combat_platform_hold_active(world, 30.0 + quiet + 0.05, step=walk_leave):
+        raise AssertionError("departure_quiet_sec 到期后不得继续 hold")
+    return "离台等待仅限 EXEC 发射前+真实出招+附近存活/闪白怪；无怪/ALIGN/SETTLE/同平台/赶路瞬移/过期均不 hold"
 
 
 def patrol_start_index_generic() -> str:
@@ -1822,6 +2023,8 @@ _TESTS = (
     ("runtime_cross_map", runtime_cross_map_patrol_degradation),
     ("patrol_start", patrol_start_index_generic),
     ("patrol_clear", patrol_platform_clear),
+    ("runtime_preempt", runtime_preempt_tightening),
+    ("runtime_hold_gate", runtime_platform_hold_gate),
     ("runtime_drop_reanchor", runtime_drop_reanchor_and_preempt),
     ("hotkey", hotkey_dry_run),
     ("purity", module_purity),

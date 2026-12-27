@@ -47,7 +47,7 @@
   },
   "teleport": {
     "enabled": false,
-    "key": "e",
+    "key": "m",
     "horizontal_dist_px": 130.0,
     "vertical_enabled": false,
     "vertical_up_dist_px": 130.0,
@@ -76,7 +76,7 @@
     "direction_pre_hold_sec": 0.025,
     "up_pre_hold_sec": 0.03,
     "up_post_hold_sec": 0.03,
-    "_comment": "旧版只读兼容回退段（仅当 character_profile.mobility 缺失时生效）；character_profile.mobility 为唯一真源，数值已与之对齐；此处 enabled 保持 false 表示默认不单独启用。"
+    "_comment": "旧版只读兼容回退段（仅当 character_profile.mobility 缺失时生效）；character_profile.mobility 为唯一真源，数值（含 key=m）已与之对齐；此处 enabled 保持 false 表示默认不单独启用。"
   },
   "path_planner": {
     "y_gate_px": 50,
@@ -132,7 +132,7 @@
   },
   "patrol": {
     "arrive_radius_px": 14,
-    "arrive_hold_sec": 0.25,
+    "arrive_hold_sec": 0.15,
     "plat_y_tolerance_px": 20,
     "max_consecutive_skip": 3,
     "max_route_attempts": 3,
@@ -154,8 +154,8 @@
     "platform_clear_max_misses": 8,
     "platform_clear_center_offset_px": 30.0,
     "platform_clear_radius_px": 420.0,
-    "platform_clear_hold_sec": 0.3,
-    "platform_clear_y_extra_px": 24.0,
+    "platform_clear_hold_sec": 0.2,
+    "platform_clear_y_extra_px": 12.0,
     "reanchor_on_drop": true,
     "reanchor_cooldown_sec": 3.0
   },

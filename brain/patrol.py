@@ -138,11 +138,12 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     )
     # 离台清怪防抖确认窗：连续确认当前平台无存活怪达到该时长才允许推进到下一平台。
     params["platform_clear_hold_sec"] = max(
-        0.0, float(section.get("platform_clear_hold_sec", 0.3))
+        0.0, float(section.get("platform_clear_hold_sec", 0.2))
     )
-    # 垂直判定额外容差：怪物受击/击退瞬间轻微腾空时仍算同平台存活怪。
+    # 垂直判定额外容差：怪物受击/击退瞬间轻微腾空时仍算同平台存活怪；
+    # 默认收紧到 12px，避免邻层怪物误判为同平台存活怪阻塞离台。
     params["platform_clear_y_extra_px"] = max(
-        0.0, float(section.get("platform_clear_y_extra_px", 24.0))
+        0.0, float(section.get("platform_clear_y_extra_px", 12.0))
     )
     # 掉落/击退落到新平台后的重锚策略（可按配置关闭或调冷却防抖）。
     params["reanchor_on_drop"] = bool(section.get("reanchor_on_drop", True))
@@ -228,8 +229,8 @@ class Patrol:
             self._params.get("platform_clear_center_offset_px", 0.0)
         )
         self._clear_radius = max(1.0, float(self._params.get("platform_clear_radius_px", 420.0)))
-        self._clear_hold = max(0.0, float(self._params.get("platform_clear_hold_sec", 0.3)))
-        self._clear_y_extra = max(0.0, float(self._params.get("platform_clear_y_extra_px", 24.0)))
+        self._clear_hold = max(0.0, float(self._params.get("platform_clear_hold_sec", 0.2)))
+        self._clear_y_extra = max(0.0, float(self._params.get("platform_clear_y_extra_px", 12.0)))
         self._reanchor_on_drop = bool(self._params.get("reanchor_on_drop", True))
         self._reanchor_cd = max(0.0, float(self._params.get("reanchor_cooldown_sec", 3.0)))
         self._clear_since: float | None = None
@@ -495,6 +496,40 @@ class Patrol:
             return False
         return obs_age <= self._clear_obs_age + 1e-9 and misses <= self._clear_max_misses
 
+    def _alive_items_in_window(
+        self,
+        world: WorldState,
+        *,
+        surface: float,
+        lo: float,
+        hi: float,
+        center_offset: float,
+        y_tol: float,
+    ) -> list[dict]:
+        """在给定高度/横向窗口内筛选仍算存活的目标（含闪白漏检中）。"""
+        names = self._hotspot.get("target_names") or ()
+        result: list[dict] = []
+        for item in world.monsters or ():
+            if not isinstance(item, dict):
+                continue
+            if not self._monster_alive_hint(item):
+                continue
+            if names and str(item.get("name", "")) not in names:
+                continue
+            try:
+                dx = float(item.get("dx", 0.0))
+                dy = float(item.get("dy", 0.0))
+            except (TypeError, ValueError):
+                continue
+            foot_y = float(world.wy) - dy + center_offset
+            if abs(foot_y - surface) > y_tol + 1e-6:
+                continue
+            monster_x = float(world.wx) + dx
+            if monster_x < lo - 1e-6 or monster_x > hi + 1e-6:
+                continue
+            result.append(item)
+        return result
+
     def _platform_alive_items(self, world: WorldState, waypoint: Waypoint) -> list[dict]:
         """返回当前平台上、清怪判定窗口内仍算存活的目标列表（含闪白漏检中）。"""
         if waypoint.plat_id is None:
@@ -507,7 +542,7 @@ class Patrol:
         if surface is None:
             surface = float(world.wy)
         center_offset = float(self._clear_center_offset)
-        # 兼容 dy 基准差异 + 受击/击退瞬间轻微腾空：垂直容差放宽 platform_clear_y_extra_px。
+        # 兼容 dy 基准差异 + 受击/击退瞬间轻微腾空：垂直容差按 platform_clear_y_extra_px 放宽。
         y_tol = max(float(self._ytol), abs(center_offset)) + float(self._clear_y_extra)
         bounds = None
         if self._bounds_lookup is not None:
@@ -540,28 +575,33 @@ class Patrol:
                     lo, hi = near_lo, near_hi
             else:
                 lo, hi = near_lo, near_hi
-        names = self._hotspot.get("target_names") or ()
-        result: list[dict] = []
-        for item in world.monsters or ():
-            if not isinstance(item, dict):
-                continue
-            if not self._monster_alive_hint(item):
-                continue
-            if names and str(item.get("name", "")) not in names:
-                continue
-            try:
-                dx = float(item.get("dx", 0.0))
-                dy = float(item.get("dy", 0.0))
-            except (TypeError, ValueError):
-                continue
-            foot_y = float(world.wy) - dy + center_offset
-            if abs(foot_y - surface) > y_tol + 1e-6:
-                continue
-            monster_x = float(world.wx) + dx
-            if monster_x < lo - 1e-6 or monster_x > hi + 1e-6:
-                continue
-            result.append(item)
-        return result
+        return self._alive_items_in_window(
+            world,
+            surface=surface,
+            lo=lo,
+            hi=hi,
+            center_offset=center_offset,
+            y_tol=y_tol,
+        )
+
+    def has_nearby_live_monster(self, world: WorldState | None) -> bool:
+        """角色当前位置附近是否存在可攻击或刚闪白漏检中的怪（供离台等待门禁复用）。"""
+        if world is None or world.plat_id is None or world.rope_id is not None:
+            return False
+        center_offset = float(self._clear_center_offset)
+        y_tol = max(float(self._ytol), abs(center_offset)) + float(self._clear_y_extra)
+        radius = max(1.0, float(self._clear_radius))
+        wx = float(world.wx)
+        return bool(
+            self._alive_items_in_window(
+                world,
+                surface=float(world.wy),
+                lo=wx - radius,
+                hi=wx + radius,
+                center_offset=center_offset,
+                y_tol=y_tol,
+            )
+        )
 
     def _platform_monster_alive(self, world: WorldState, waypoint: Waypoint) -> bool:
         """当前所在热点平台上是否仍有存活怪（含闪白漏检中）；防止怪未清完就推进到下一平台。
@@ -633,14 +673,16 @@ class Patrol:
         if not same_platform_next:
             if live_monsters:
                 # 已进入热区但下一步要离台且怪还没清完：保持 dwell 并清空防抖起点；
-                # 清怪后必须重新站满 arrive_hold_sec + platform_clear_hold_sec 才推进。
+                # 清怪后重新起算离台确认窗。
                 self._dwell_since = None
                 self._clear_since = None
                 return PatrolDecision(waypoint, self._index, reason="dwell")
+            # arrive_hold_sec 与 platform_clear_hold_sec 从同一时刻并行计时（取较大值），
+            # 绝不串行累加罚站；无怪离台只需满足两者中较长的一个。
+            if self._dwell_since is None:
+                self._dwell_since = now
             if self._clear_since is None:
                 self._clear_since = now
-                if self._dwell_since is None:
-                    self._dwell_since = now
             if now - self._clear_since < self._clear_hold:
                 return PatrolDecision(waypoint, self._index, reason="dwell")
         else:

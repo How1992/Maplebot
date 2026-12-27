@@ -206,9 +206,10 @@ def _nav_busy_for(step_action: str, nav_phase: str) -> bool:
     """
     if step_action == "DROP":
         return nav_phase == CRESTING
-    # 抓绳/攀爬/下跳的整段动作（含 ALIGN/助跑）都必须连续执行：Combat 出招会抢占
-    # 移动键并让抓绳助跑超时失败（实测一次抓绳被战斗打断后重试耗时 5~7s）。
-    if step_action in ("ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP", "ROPE_CHAIN"):
+    # 起跳/抓绳/攀爬/下跳的整段动作（含 ALIGN/助跑）默认连续执行：
+    # Combat 出招会抢占移动键并让助跑超时失败；ALIGN 的长途走位由
+    # ``_combat_may_preempt_runup`` 按距离门限单独放行，贴近起跳窗的微调阶段保持锁定。
+    if step_action in ("JUMP", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP", "ROPE_CHAIN"):
         return nav_phase in ("ALIGN", "EXEC", "CRESTING")
     return step_action in _NAV_BUSY_ACTIONS and nav_phase in (EXEC, CRESTING)
 
@@ -1924,30 +1925,79 @@ class BotRuntime:
                 print(f"[error] emergency_stop failed: {type(stop_exc).__name__}: {stop_exc}")
 
     def _combat_may_preempt_runup(self, step, world: WorldState) -> bool:
-        """惯性 JUMP/ROPE_GRAB 助跑：离起跳窗足够远时允许 Combat 先手清怪；
-        进入最后 ``runup_px`` 距离后禁止抢占，避免起跳键被战斗取消或借惯性滑出台沿。"""
+        """起跳/抓绳/下跳/攀爬步骤是否允许 Combat 抢权。
+
+        - 仅长距离 ALIGN 行走（``align_walk`` / ``down_align_walk`` 且距起跳点超过
+          ``align_preempt_gap_px``）、角色站稳时放行，避免移动途中被零散目标反复拽停；
+        - ``grab_runup`` / ``down_hold`` / ``align_tap`` / ``align_coast`` /
+          ``align_brake`` / ``down_align_brake`` / ``runup_align`` 等起跳窗附近微调
+          （或已发键瞬态/CRESTING）一律禁止抢权，防止起跳键被战斗取消；
+        - 惯性 JUMP 助跑仍保留只保护 ``src_x`` 前 ``runup_guard_px`` 的语义。
+        """
         if step is None:
             return True
         navigator = self._navigator
         nav_state = str(getattr(navigator, "state", "") or "")
         launch_fn = getattr(navigator, "launch_in_progress", None)
         launching = bool(callable(launch_fn) and launch_fn())
-        if step.action in ("ROPE_CHAIN", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
-            # 真正发射瞬态（已按跳/抓绳/下跳键）或已进入空中/爬升 CRESTING 才禁止抢权；
-            # 其余站位/对齐阶段允许 Combat 原地出招清贴脸怪，避免回程路上无视脚下怪挨打。
-            return not launching and nav_state != CRESTING
+        result_fn = getattr(navigator, "result", None)
+        nav_reason = ""
+        if callable(result_fn):
+            try:
+                nav_reason = str(getattr(result_fn(), "reason", "") or "")
+            except Exception:
+                nav_reason = ""
+        if launching or nav_state == CRESTING:
+            return False
+        action = str(getattr(step, "action", "") or "")
+        grounded = world.plat_id is not None and world.rope_id is None
+        if grounded:
+            brain = getattr(self, "_brain", None)
+            combat = getattr(brain, "combat", None) if brain is not None else None
+            try:
+                max_vy = float(getattr(combat, "stand_max_vy_px", 40.0))
+            except (TypeError, ValueError):
+                max_vy = 40.0
+            try:
+                grounded = abs(float(world.vy)) <= max_vy
+            except (TypeError, ValueError):
+                grounded = False
+        params = getattr(navigator, "_params", {}) or {}
+        align_gap = float(params.get("align_preempt_gap_px", 0.0) or 0.0)
+
+        def _far_from_takeoff() -> bool:
+            if align_gap <= 0.0 or getattr(step, "src_x", None) is None:
+                return False
+            try:
+                eff = float(getattr(world, "eff_x", world.wx))
+                return abs(eff - float(step.src_x)) > align_gap
+            except (TypeError, ValueError):
+                return False
+
+        if action in ("ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
+            # 只允许长距离足地行走对齐时抢权；grab_runup/down_hold/down_align_brake/
+            # align_tap/align_coast/runup_align 等助跑或贴窗微调阶段全部禁止。
+            if not grounded or nav_state != "ALIGN":
+                return False
+            if nav_reason not in ("align_walk", "down_align_walk"):
+                return False
+            return _far_from_takeoff()
+        if action == "JUMP" and nav_state == "ALIGN":
+            if not grounded or nav_reason != "align_walk":
+                return False
+            return _far_from_takeoff()
         # 已发出起跳/抓绳/攀爬动作（ctx.jumped / ctx.grabbed）后，即使感知还没反映
         # 离台/挂绳，也绝不允许 Combat 插队覆盖按键（比枚举 reason 字符串更彻底）。
         if (
             (
-                step.action in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "DOWN_JUMP")
-                or step.action in _MOBILITY_ACTIONS
+                action in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "DOWN_JUMP")
+                or action in _MOBILITY_ACTIONS
             )
             and nav_state == EXEC
             and launching
         ):
             return False
-        if step.action not in ("JUMP", "ROPE_GRAB") or step.is_static:
+        if action != "JUMP" or step.is_static:
             return True
         if step.takeoff_range is None:
             return True
@@ -1957,7 +2007,6 @@ class BotRuntime:
             direction = -1
         else:
             return True
-        params = getattr(self._navigator, "_params", {})
         # 旧的保护距离取 runup_px=60 且贴窗口边缘计算：惯性助跑通常正好从
         # 「窗口边缘 - 60」开始，等于整段助跑全被锁死，途中遇怪也无法抢权。
         # 现在只保护「预判起跳点 src_x」前 runup_guard_px 的最后一小段，
@@ -2176,27 +2225,6 @@ class BotRuntime:
             and self._combat_may_preempt_runup(step, world)
         ):
             nav_busy = False
-        elif (
-            nav_busy
-            and step_action in ("ROPE_GRAB", "ROPE_CHAIN", "DOWN_JUMP", "CLIMB", "CLIMB_DOWN")
-            and str(self._navigator.state) == "ALIGN"
-            and nav_result_reason in ("align_walk", "down_align_walk", "runup_align")
-            and step is not None
-            and getattr(step, "src_x", None) is not None
-            and world.plat_id is not None
-            and world.rope_id is None
-            and abs(float(world.vy)) <= stand_max_vy
-        ):
-            # 抓绳/下跳/攀爬在 ALIGN 阶段可能要从落点走数百像素到起跳点：
-            # 离起跳点超过配置门限时放行 Combat 原地出招清怪，贴近后重新锁定，
-            # 避免整段长途对齐走位白白不攻击（实测单段最长 3~4s）。
-            align_gap = float(getattr(self._navigator, "align_preempt_gap_px", 0.0) or 0.0)
-            try:
-                takeoff_gap = abs(float(world.wx) - float(step.src_x))
-            except (TypeError, ValueError):
-                takeoff_gap = 0.0
-            if align_gap > 0.0 and takeoff_gap > align_gap:
-                nav_busy = False
         # 显式以 Combat.can_attack(world) 作为最终站姿门禁：空中/挂绳/竖直速度过大时
         # 即使上面的助跑/宽限逻辑一时放行，也不允许 Combat 抢权把角色卡在空中停步。
         can_attack_fn = getattr(combat, "can_attack", None)
@@ -2336,8 +2364,8 @@ class BotRuntime:
         )
         if (
             leaves_platform
-            and self._navigator.state in ("IDLE", "ALIGN", "SETTLE", "EXEC")
-            and self._combat_platform_hold_active(world, now)
+            and self._navigator.state in ("ALIGN", "SETTLE", "EXEC")
+            and self._combat_platform_hold_active(world, now, step=step)
         ):
             self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
             self._arbiter.tick()
@@ -2910,18 +2938,6 @@ class BotRuntime:
 
     def _start_route(self, world: WorldState, packet=None) -> bool:
         """空路线时选下一个航点并规划。返回 True 表示本帧可以继续执行。"""
-        # 刚攻击/刚瞬移后的短暂窗口：怪物可能因受击闪白/感知抖动全丢，
-        # 先原地空键等待 Combat 重新接管，不推进航点，避免提前规划去下一平台。
-        if self._combat_platform_hold_active(world, self._clock()):
-            self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
-            self._arbiter.tick()
-            self._record(
-                packet,
-                world,
-                NavResult("IDLE", (), 0, 0, reason="combat_hold_wait"),
-                priority=NAV,
-            )
-            return False
         if self._waypoint_start_pending and world.plat_id is not None:
             picker = getattr(self._patrol, "select_start_index", None)
             if callable(picker):
@@ -3197,9 +3213,30 @@ class BotRuntime:
             nav_landing(teleport_landing_safe)
         self._apply_teleport_to_combat()
 
-    def _combat_platform_hold_active(self, world: WorldState | None, now: float) -> bool:
-        """刚出招/刚瞬移后的平台停留保护：目标可能闪白漏检，禁止立刻离台/推进航点。"""
+    def _combat_platform_hold_active(
+        self, world: WorldState | None, now: float, step=None
+    ) -> bool:
+        """离台前短暂战斗保护：仅在即将真正发起离台动作、刚真实出过招且附近确实存在
+        闪白/存活怪时等待；无怪或 ALIGN/SETTLE 阶段一律不提交空键 ``combat_hold_wait``。"""
         if world is None or world.plat_id is None or world.rope_id is not None:
+            return False
+        if step is None:
+            return False
+        nav = self._navigator
+        nav_state = str(getattr(nav, "state", "") or "")
+        launch_fn = getattr(nav, "launch_in_progress", None)
+        launching = bool(callable(launch_fn) and launch_fn())
+        # 已经发键离台/空中阶段不再拦停（否则会冻结导航按键）；只保护发射前 EXEC。
+        if launching or nav_state != EXEC:
+            return False
+        action = str(getattr(step, "action", "") or "")
+        if action == "WALK":
+            dst = getattr(step, "dst_plat_id", None)
+            if dst is None or int(dst) == int(world.plat_id):
+                return False
+        elif action == "DROP" or action in _NAV_BUSY_ACTIONS:
+            pass
+        else:
             return False
         brain = getattr(self, "_brain", None)
         combat = getattr(brain, "combat", None) if brain is not None else None
@@ -3207,9 +3244,22 @@ class BotRuntime:
         if not callable(fn):
             return False
         try:
-            return bool(fn(now))
+            if not bool(fn(now)):
+                return False
         except Exception:
             return False
+        return self._has_nearby_live_monster(world)
+
+    def _has_nearby_live_monster(self, world: WorldState | None) -> bool:
+        """角色当前位置附近是否存在可攻击或刚受击闪白/漏检中的怪。"""
+        patrol = self._patrol
+        fn = getattr(patrol, "has_nearby_live_monster", None)
+        if callable(fn):
+            try:
+                return bool(fn(world))
+            except Exception:
+                return False
+        return False
 
     def _apply_teleport_to_combat(self) -> None:
         """把瞬移配置/可用性同步给 Combat（打怪位移加速用）。"""

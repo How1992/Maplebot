@@ -23875,3 +23875,718 @@
 23:17:36.853 reason=combat:cast:群体治愈 keys=('a',) target=#763 大幽灵 dx=-80 dy=49 side=back facing=right attackable=True attackable_count=14
 23:17:36.864 reason=combat:cast_lock keys=() target=#763 大幽灵 dx=-80 dy=49 side=back facing=right attackable=True attackable_count=14
 23:17:37.444 reason=combat:hold_attack keys=() target=none attackable=15
+23:41:10.363 reason=combat:cast:群体治愈 keys=('a',) target=#9 大幽灵 dx=-204 dy=47 side=back facing=right attackable=True attackable_count=17
+23:41:10.373 reason=combat:cast_lock keys=() target=#9 大幽灵 dx=-204 dy=47 side=back facing=right attackable=True attackable_count=17
+23:41:11.146 reason=combat:cast:群体治愈 keys=('a',) target=#9 大幽灵 dx=-146 dy=50 side=back facing=right attackable=True attackable_count=13
+23:41:11.156 reason=combat:cast_lock keys=() target=#9 大幽灵 dx=-146 dy=50 side=back facing=right attackable=True attackable_count=13
+23:41:11.756 reason=combat:hold_attack keys=() target=none attackable=15
+23:41:11.812 reason=combat:cast:群体治愈 keys=('a',) target=#49 大幽灵 dx=-179 dy=47 side=back facing=right attackable=True attackable_count=17
+23:41:11.821 reason=combat:cast_lock keys=() target=#49 大幽灵 dx=-179 dy=47 side=back facing=right attackable=True attackable_count=17
+23:41:12.415 reason=combat:cast:群体治愈 keys=('a',) target=#43 小幽灵 dx=-57 dy=31 side=back facing=right attackable=True attackable_count=18
+23:41:12.424 reason=combat:cast_lock keys=() target=#43 小幽灵 dx=-57 dy=31 side=back facing=right attackable=True attackable_count=18
+23:41:13.015 reason=combat:hold_attack keys=() target=none attackable=17
+23:41:13.244 reason=combat:cast:群体治愈 keys=('a',) target=#9 大幽灵 dx=-51 dy=47 side=back facing=right attackable=True attackable_count=16
+23:41:13.253 reason=combat:cast_lock keys=() target=#9 大幽灵 dx=-51 dy=47 side=back facing=right attackable=True attackable_count=16
+23:41:13.840 reason=combat:hold_attack keys=() target=none attackable=15
+23:41:13.876 reason=combat:cast:群体治愈 keys=('a',) target=#56 大幽灵 dx=94 dy=47 side=back facing=left attackable=True attackable_count=17
+23:41:13.893 reason=combat:cast_lock keys=() target=#56 大幽灵 dx=94 dy=47 side=back facing=left attackable=True attackable_count=17
+23:41:14.466 reason=combat:hold_attack keys=() target=none attackable=17
+23:41:15.042 reason=combat:aoe_reposition keys=('right',) target=none attackable=17
+23:41:16.417 reason=combat:cast:群体治愈 keys=('a',) target=#49 大幽灵 dx=-196 dy=46 side=front facing=left attackable=True attackable_count=15
+23:41:16.427 reason=combat:cast_lock keys=() target=#49 大幽灵 dx=-196 dy=46 side=front facing=left attackable=True attackable_count=15
+23:41:17.017 reason=combat:hold_attack keys=() target=none attackable=13
+23:41:17.208 reason=combat:cast:群体治愈 keys=('a',) target=#88 大幽灵 dx=-91 dy=50 side=front facing=left attackable=True attackable_count=16
+23:41:17.218 reason=combat:cast_lock keys=() target=#88 大幽灵 dx=-91 dy=50 side=front facing=left attackable=True attackable_count=16
+23:41:17.800 reason=combat:hold_attack keys=() target=none attackable=13
+23:41:17.834 reason=combat:cast:群体治愈 keys=('a',) target=#15 大幽灵 dx=90 dy=47 side=back facing=left attackable=True attackable_count=13
+23:41:17.843 reason=combat:cast_lock keys=() target=#15 大幽灵 dx=90 dy=47 side=back facing=left attackable=True attackable_count=13
+23:41:18.429 reason=combat:hold_attack keys=() target=none attackable=14
+23:41:18.653 reason=combat:cast:群体治愈 keys=('a',) target=#15 大幽灵 dx=113 dy=50 side=front facing=right attackable=True attackable_count=18
+23:41:18.667 reason=combat:cast_lock keys=() target=#15 大幽灵 dx=113 dy=50 side=front facing=right attackable=True attackable_count=18
+23:41:19.255 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:19.354 reason=combat:cast:群体治愈 keys=('a',) target=#15 大幽灵 dx=134 dy=43 side=front facing=right attackable=True attackable_count=18
+23:41:19.364 reason=combat:cast_lock keys=() target=#15 大幽灵 dx=134 dy=43 side=front facing=right attackable=True attackable_count=18
+23:41:19.955 reason=combat:hold_attack keys=() target=none attackable=15
+23:41:20.097 reason=combat:cast:群体治愈 keys=('a',) target=#85 大幽灵 dx=208 dy=47 side=front facing=right attackable=True attackable_count=14
+23:41:20.116 reason=combat:cast_lock keys=() target=#85 大幽灵 dx=208 dy=47 side=front facing=right attackable=True attackable_count=14
+23:41:20.699 reason=combat:hold_attack keys=() target=none attackable=13
+23:41:20.853 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=17
+23:41:20.860 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=17
+23:41:20.885 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=17
+23:41:20.891 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=17
+23:41:20.947 reason=combat:teleport_eval keys=() target=none attackable=0
+23:41:21.282 reason=combat:cast:群体治愈 keys=('a',) target=#89 大幽灵 dx=106 dy=48 side=back facing=left attackable=True attackable_count=23
+23:41:21.299 reason=combat:cast_lock keys=() target=#89 大幽灵 dx=106 dy=48 side=back facing=left attackable=True attackable_count=23
+23:41:21.911 reason=combat:cast:群体治愈 keys=('a',) target=#85 大幽灵 dx=195 dy=47 side=back facing=left attackable=True attackable_count=18
+23:41:21.920 reason=combat:cast_lock keys=() target=#85 大幽灵 dx=195 dy=47 side=back facing=left attackable=True attackable_count=18
+23:41:22.507 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:25.092 reason=combat:cast:群体治愈 keys=('a',) target=#3 大幽灵 dx=-202 dy=34 side=back facing=right attackable=True attackable_count=23
+23:41:25.107 reason=combat:cast_lock keys=() target=#3 大幽灵 dx=-202 dy=34 side=back facing=right attackable=True attackable_count=23
+23:41:25.685 reason=combat:hold_attack keys=() target=none attackable=18
+23:41:25.919 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=20
+23:41:25.932 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=20
+23:41:25.954 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=20
+23:41:25.960 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=20
+23:41:26.011 reason=combat:teleport_eval keys=() target=none attackable=19
+23:41:26.072 reason=combat:cast:群体治愈 keys=('a',) target=#85 大幽灵 dx=-106 dy=-137 side=back facing=right attackable=True attackable_count=18
+23:41:26.081 reason=combat:cast_lock keys=() target=#85 大幽灵 dx=-106 dy=-137 side=back facing=right attackable=True attackable_count=18
+23:41:26.670 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:27.503 reason=combat:cast:群体治愈 keys=('a',) target=#157 大幽灵 dx=-108 dy=-136 side=front facing=left attackable=True attackable_count=21
+23:41:27.522 reason=combat:cast_lock keys=() target=#157 大幽灵 dx=-108 dy=-136 side=front facing=left attackable=True attackable_count=21
+23:41:28.101 reason=combat:hold_attack keys=() target=none attackable=22
+23:41:28.543 reason=combat:cast:群体治愈 keys=('a',) target=#169 大幽灵 dx=-132 dy=48 side=front facing=left attackable=True attackable_count=21
+23:41:28.554 reason=combat:cast_lock keys=() target=#169 大幽灵 dx=-132 dy=48 side=front facing=left attackable=True attackable_count=21
+23:41:29.130 reason=combat:hold_attack keys=() target=none attackable=20
+23:41:29.306 reason=combat:cast:群体治愈 keys=('a',) target=#161 大幽灵 dx=-174 dy=50 side=front facing=left attackable=True attackable_count=20
+23:41:29.316 reason=combat:cast_lock keys=() target=#161 大幽灵 dx=-174 dy=50 side=front facing=left attackable=True attackable_count=20
+23:41:29.895 reason=combat:hold_attack keys=() target=none attackable=15
+23:41:30.472 reason=combat:aoe_reposition keys=('left',) target=none attackable=21
+23:41:30.710 reason=combat:cast:群体治愈 keys=('a',) target=#131 大幽灵 dx=-67 dy=-78 side=back facing=right attackable=True attackable_count=21
+23:41:30.719 reason=combat:cast_lock keys=() target=#131 大幽灵 dx=-67 dy=-78 side=back facing=right attackable=True attackable_count=21
+23:41:31.315 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:31.612 reason=combat:cast:群体治愈 keys=('a',) target=#2 大幽灵 dx=23 dy=47 side=front facing=right attackable=True attackable_count=20
+23:41:31.629 reason=combat:cast_lock keys=() target=#2 大幽灵 dx=23 dy=47 side=front facing=right attackable=True attackable_count=20
+23:41:32.227 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:32.599 reason=combat:cast:群体治愈 keys=('a',) target=#79 大幽灵 dx=137 dy=49 side=front facing=right attackable=True attackable_count=20
+23:41:32.609 reason=combat:cast_lock keys=() target=#79 大幽灵 dx=137 dy=49 side=front facing=right attackable=True attackable_count=20
+23:41:33.366 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=19
+23:41:33.380 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=19
+23:41:33.407 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=19
+23:41:33.423 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=19
+23:41:33.500 reason=combat:cast:群体治愈 keys=('a',) target=#196 大幽灵 dx=-58 dy=-78 side=front facing=left attackable=True attackable_count=20
+23:41:33.512 reason=combat:cast_lock keys=() target=#196 大幽灵 dx=-58 dy=-78 side=front facing=left attackable=True attackable_count=20
+23:41:34.100 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:34.510 reason=combat:cast:群体治愈 keys=('a',) target=#201 大幽灵 dx=-27 dy=-81 side=back facing=right attackable=True attackable_count=22
+23:41:34.520 reason=combat:cast_lock keys=() target=#201 大幽灵 dx=-27 dy=-81 side=back facing=right attackable=True attackable_count=22
+23:41:35.692 reason=combat:cast:群体治愈 keys=('a',) target=#204 大幽灵 dx=43 dy=77 side=back facing=left attackable=True attackable_count=21
+23:41:35.703 reason=combat:cast_lock keys=() target=#204 大幽灵 dx=43 dy=77 side=back facing=left attackable=True attackable_count=21
+23:41:36.285 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:36.398 reason=combat:cast:群体治愈 keys=('a',) target=#201 大幽灵 dx=-25 dy=-75 side=front facing=left attackable=True attackable_count=21
+23:41:36.410 reason=combat:cast_lock keys=() target=#201 大幽灵 dx=-25 dy=-75 side=front facing=left attackable=True attackable_count=21
+23:41:40.097 reason=combat:aoe_reposition keys=('right',) target=none attackable=22
+23:41:40.386 reason=combat:cast:群体治愈 keys=('a',) target=#228 大幽灵 dx=-160 dy=-79 side=back facing=right attackable=True attackable_count=19
+23:41:40.397 reason=combat:cast_lock keys=() target=#228 大幽灵 dx=-160 dy=-79 side=back facing=right attackable=True attackable_count=19
+23:41:40.972 reason=combat:hold_attack keys=() target=none attackable=14
+23:41:41.089 reason=combat:aoe_reposition keys=('right',) target=none attackable=17
+23:41:41.256 reason=combat:cast:群体治愈 keys=('a',) target=#192 大幽灵 dx=-120 dy=50 side=back facing=right attackable=True attackable_count=20
+23:41:41.266 reason=combat:cast_lock keys=() target=#192 大幽灵 dx=-120 dy=50 side=back facing=right attackable=True attackable_count=20
+23:41:41.871 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=20
+23:41:41.880 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=20
+23:41:41.899 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=20
+23:41:41.906 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=21
+23:41:41.986 reason=combat:cast:群体治愈 keys=('a',) target=#253 大幽灵 dx=-47 dy=47 side=front facing=left attackable=True attackable_count=21
+23:41:41.998 reason=combat:cast_lock keys=() target=none attackable=0
+23:41:42.581 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:42.785 reason=combat:cast:群体治愈 keys=('a',) target=#259 小幽灵 dx=83 dy=-93 side=front facing=right attackable=True attackable_count=14
+23:41:42.797 reason=combat:cast_lock keys=() target=#259 小幽灵 dx=83 dy=-93 side=front facing=right attackable=True attackable_count=14
+23:41:43.381 reason=combat:hold_attack keys=() target=none attackable=15
+23:41:43.533 reason=combat:cast:群体治愈 keys=('a',) target=#191 小幽灵 dx=36 dy=-95 side=front facing=right attackable=True attackable_count=18
+23:41:43.549 reason=combat:cast_lock keys=() target=#191 小幽灵 dx=36 dy=-95 side=front facing=right attackable=True attackable_count=18
+23:41:44.136 reason=combat:hold_attack keys=() target=none attackable=16
+23:41:44.269 reason=combat:cast:群体治愈 keys=('a',) target=#229 小幽灵 dx=-71 dy=-96 side=back facing=right attackable=True attackable_count=16
+23:41:44.281 reason=combat:cast_lock keys=() target=#229 小幽灵 dx=-71 dy=-96 side=back facing=right attackable=True attackable_count=16
+23:41:44.852 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:44.872 reason=combat:hold_attack keys=() target=none attackable=15
+23:41:44.941 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:45.037 reason=combat:cast:群体治愈 keys=('a',) target=#267 大幽灵 dx=-136 dy=-76 side=front facing=left attackable=True attackable_count=19
+23:41:45.051 reason=combat:cast_lock keys=() target=#267 大幽灵 dx=-136 dy=-76 side=front facing=left attackable=True attackable_count=19
+23:41:45.627 reason=combat:hold_attack keys=() target=none attackable=15
+23:41:45.809 reason=combat:aoe_reposition keys=('left',) target=none attackable=16
+23:41:46.585 reason=combat:cast:群体治愈 keys=('a',) target=#267 大幽灵 dx=82 dy=-75 side=back facing=left attackable=True attackable_count=13
+23:41:46.595 reason=combat:cast_lock keys=() target=#267 大幽灵 dx=82 dy=-75 side=back facing=left attackable=True attackable_count=13
+23:41:47.195 reason=combat:cast:群体治愈 keys=('a',) target=#225 大幽灵 dx=209 dy=-77 side=back facing=left attackable=True attackable_count=18
+23:41:47.205 reason=combat:cast_lock keys=() target=#225 大幽灵 dx=209 dy=-77 side=back facing=left attackable=True attackable_count=18
+23:41:47.792 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:49.710 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=17
+23:41:49.722 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=17
+23:41:49.744 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=17
+23:41:49.752 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=17
+23:41:49.799 reason=combat:teleport_eval keys=() target=none attackable=18
+23:41:49.966 reason=combat:cast:群体治愈 keys=('a',) target=#294 大幽灵 dx=-204 dy=-77 side=back facing=right attackable=True attackable_count=18
+23:41:49.976 reason=combat:cast_lock keys=() target=#294 大幽灵 dx=-204 dy=-77 side=back facing=right attackable=True attackable_count=18
+23:41:50.625 reason=combat:cast:群体治愈 keys=('a',) target=#225 大幽灵 dx=-55 dy=34 side=front facing=left attackable=True attackable_count=24
+23:41:50.634 reason=combat:cast_lock keys=() target=#225 大幽灵 dx=-55 dy=34 side=front facing=left attackable=True attackable_count=24
+23:41:51.215 reason=combat:hold_attack keys=() target=none attackable=21
+23:41:51.448 reason=combat:aoe_reposition keys=('left',) target=none attackable=19
+23:41:51.578 reason=combat:cast:群体治愈 keys=('a',) target=#291 大幽灵 dx=-70 dy=49 side=front facing=left attackable=True attackable_count=25
+23:41:51.591 reason=combat:cast_lock keys=() target=#291 大幽灵 dx=-70 dy=49 side=front facing=left attackable=True attackable_count=25
+23:41:52.193 reason=combat:cast:群体治愈 keys=('a',) target=#225 大幽灵 dx=76 dy=44 side=back facing=left attackable=True attackable_count=23
+23:41:52.205 reason=combat:cast_lock keys=() target=#225 大幽灵 dx=76 dy=44 side=back facing=left attackable=True attackable_count=23
+23:41:52.792 reason=combat:cast:群体治愈 keys=('a',) target=#299 小幽灵 dx=161 dy=30 side=back facing=left attackable=True attackable_count=16
+23:41:52.802 reason=combat:cast_lock keys=() target=#299 小幽灵 dx=154 dy=30 side=back facing=left attackable=True attackable_count=16
+23:41:53.383 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:53.877 reason=combat:cast:群体治愈 keys=('a',) target=#294 大幽灵 dx=-105 dy=-77 side=front facing=left attackable=True attackable_count=20
+23:41:53.894 reason=combat:cast_lock keys=() target=#294 大幽灵 dx=-105 dy=-77 side=front facing=left attackable=True attackable_count=20
+23:41:54.474 reason=combat:hold_attack keys=() target=none attackable=16
+23:41:54.552 reason=combat:aoe_reposition keys=('right',) target=none attackable=18
+23:41:54.766 reason=combat:cast:群体治愈 keys=('a',) target=#336 大幽灵 dx=105 dy=49 side=front facing=right attackable=True attackable_count=20
+23:41:54.776 reason=combat:cast_lock keys=() target=#336 大幽灵 dx=105 dy=49 side=front facing=right attackable=True attackable_count=20
+23:41:55.428 reason=combat:hold_attack keys=() target=none attackable=15
+23:41:55.605 reason=combat:aoe_reposition keys=('left',) target=none attackable=19
+23:41:56.098 reason=combat:cast:群体治愈 keys=('a',) target=#294 大幽灵 dx=87 dy=-78 side=front facing=right attackable=True attackable_count=21
+23:41:56.112 reason=combat:cast_lock keys=() target=#294 大幽灵 dx=87 dy=-78 side=front facing=right attackable=True attackable_count=21
+23:41:57.295 reason=combat:aoe_reposition keys=('right',) target=none attackable=22
+23:41:57.604 reason=combat:cast:群体治愈 keys=('a',) target=#294 大幽灵 dx=133 dy=-78 side=front facing=right attackable=True attackable_count=22
+23:41:57.614 reason=combat:cast_lock keys=() target=#294 大幽灵 dx=133 dy=-78 side=front facing=right attackable=True attackable_count=22
+23:41:58.524 reason=combat:cast:群体治愈 keys=('a',) target=#299 小幽灵 dx=46 dy=25 side=back facing=left attackable=True attackable_count=22
+23:41:58.534 reason=combat:cast_lock keys=() target=#299 小幽灵 dx=46 dy=25 side=back facing=left attackable=True attackable_count=22
+23:41:59.120 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:41:59.145 reason=combat:hold_attack keys=() target=none attackable=22
+23:42:05.574 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=9
+23:42:05.580 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=12
+23:42:05.602 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=12
+23:42:05.609 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=12
+23:42:05.672 reason=combat:teleport_eval keys=() target=none attackable=0
+23:42:05.758 reason=combat:cast:群体治愈 keys=('a',) target=#381 大幽灵 dx=74 dy=50 side=front facing=right attackable=True attackable_count=11
+23:42:05.767 reason=combat:cast_lock keys=() target=#381 大幽灵 dx=74 dy=50 side=front facing=right attackable=True attackable_count=11
+23:42:06.602 reason=combat:cast:群体治愈 keys=('a',) target=#399 大幽灵 dx=57 dy=48 side=back facing=left attackable=True attackable_count=18
+23:42:06.612 reason=combat:cast_lock keys=() target=#399 大幽灵 dx=57 dy=48 side=back facing=left attackable=True attackable_count=18
+23:42:07.203 reason=combat:cast:群体治愈 keys=('a',) target=#415 大幽灵 dx=36 dy=-77 side=back facing=left attackable=True attackable_count=20
+23:42:07.212 reason=combat:cast_lock keys=() target=#415 大幽灵 dx=36 dy=-77 side=back facing=left attackable=True attackable_count=20
+23:42:07.901 reason=combat:cast:群体治愈 keys=('a',) target=#415 大幽灵 dx=113 dy=-94 side=back facing=left attackable=True attackable_count=18
+23:42:07.912 reason=combat:cast_lock keys=() target=#415 大幽灵 dx=113 dy=-94 side=back facing=left attackable=True attackable_count=18
+23:42:08.494 reason=combat:hold_attack keys=() target=none attackable=15
+23:42:08.581 reason=combat:cast:群体治愈 keys=('a',) target=#415 大幽灵 dx=165 dy=-76 side=back facing=left attackable=True attackable_count=16
+23:42:08.591 reason=combat:cast_lock keys=() target=#415 大幽灵 dx=165 dy=-76 side=back facing=left attackable=True attackable_count=16
+23:42:09.188 reason=combat:hold_attack keys=() target=none attackable=14
+23:42:09.220 reason=combat:cast:群体治愈 keys=('a',) target=#415 大幽灵 dx=123 dy=-75 side=back facing=left attackable=True attackable_count=16
+23:42:09.234 reason=combat:cast_lock keys=() target=#415 大幽灵 dx=123 dy=-75 side=back facing=left attackable=True attackable_count=16
+23:42:09.832 reason=combat:cast:群体治愈 keys=('a',) target=#416 大幽灵 dx=135 dy=46 side=back facing=left attackable=True attackable_count=22
+23:42:09.844 reason=combat:cast_lock keys=() target=#416 大幽灵 dx=135 dy=46 side=back facing=left attackable=True attackable_count=22
+23:42:10.427 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:42:10.541 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=17
+23:42:10.548 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=17
+23:42:10.588 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=17
+23:42:10.595 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=17
+23:42:10.651 reason=combat:teleport_eval keys=() target=none attackable=20
+23:42:12.474 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=16
+23:42:12.500 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=16
+23:42:12.506 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=16
+23:42:12.569 reason=combat:teleport_eval keys=() target=none attackable=16
+23:42:12.747 reason=combat:cast:群体治愈 keys=('a',) target=#417 大幽灵 dx=210 dy=-77 side=back facing=left attackable=True attackable_count=15
+23:42:12.758 reason=combat:cast_lock keys=() target=#417 大幽灵 dx=210 dy=-77 side=back facing=left attackable=True attackable_count=15
+23:42:13.340 reason=combat:hold_attack keys=() target=none attackable=17
+23:42:13.375 reason=combat:cast:群体治愈 keys=('a',) target=#452 大幽灵 dx=-130 dy=48 side=back facing=right attackable=True attackable_count=17
+23:42:13.386 reason=combat:cast_lock keys=() target=#452 大幽灵 dx=-130 dy=48 side=back facing=right attackable=True attackable_count=17
+23:42:13.975 reason=combat:hold_attack keys=() target=none attackable=19
+23:42:14.507 reason=combat:cast:群体治愈 keys=('a',) target=#452 大幽灵 dx=48 dy=48 side=back facing=left attackable=True attackable_count=15
+23:42:14.516 reason=combat:cast_lock keys=() target=#452 大幽灵 dx=48 dy=48 side=back facing=left attackable=True attackable_count=15
+23:42:15.126 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=16
+23:42:15.134 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=17
+23:42:15.151 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=17
+23:42:15.159 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=17
+23:42:15.230 reason=combat:teleport_eval keys=() target=none attackable=14
+23:42:15.290 reason=combat:cast:群体治愈 keys=('a',) target=#388 大幽灵 dx=186 dy=31 side=back facing=left attackable=True attackable_count=16
+23:42:15.301 reason=combat:cast_lock keys=() target=#388 大幽灵 dx=186 dy=31 side=back facing=left attackable=True attackable_count=16
+23:42:15.884 reason=combat:hold_attack keys=() target=none attackable=14
+23:42:15.959 reason=combat:cast:群体治愈 keys=('a',) target=#452 大幽灵 dx=-77 dy=50 side=front facing=left attackable=True attackable_count=15
+23:42:15.968 reason=combat:cast_lock keys=() target=#452 大幽灵 dx=-77 dy=50 side=front facing=left attackable=True attackable_count=15
+23:42:16.550 reason=combat:hold_attack keys=() target=none attackable=15
+23:42:16.960 reason=combat:cast:群体治愈 keys=('a',) target=#388 大幽灵 dx=42 dy=38 side=back facing=left attackable=True attackable_count=23
+23:42:16.969 reason=combat:cast_lock keys=() target=#388 大幽灵 dx=42 dy=38 side=back facing=left attackable=True attackable_count=23
+23:42:17.553 reason=combat:hold_attack keys=() target=none attackable=21
+23:42:17.785 reason=combat:cast:群体治愈 keys=('a',) target=#513 小幽灵 dx=-21 dy=-95 side=front facing=left attackable=True attackable_count=25
+23:42:17.795 reason=combat:cast_lock keys=() target=none attackable=0
+23:42:18.375 reason=combat:hold_attack keys=() target=none attackable=22
+23:42:19.433 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=18
+23:42:19.444 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=18
+23:42:19.462 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=20
+23:42:19.470 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=20
+23:42:19.539 reason=combat:teleport_eval keys=() target=none attackable=0
+23:42:22.101 reason=combat:cast:群体治愈 keys=('a',) target=#513 小幽灵 dx=29 dy=-95 side=back facing=left attackable=True attackable_count=21
+23:42:22.111 reason=combat:cast_lock keys=() target=#513 小幽灵 dx=29 dy=-95 side=back facing=left attackable=True attackable_count=21
+23:42:22.716 reason=combat:hold_attack keys=() target=none attackable=18
+23:42:23.943 reason=combat:cast:群体治愈 keys=('a',) target=#292 大幽灵 dx=-84 dy=110 side=back facing=right attackable=True attackable_count=20
+23:42:23.954 reason=combat:cast_lock keys=() target=#292 大幽灵 dx=-84 dy=110 side=back facing=right attackable=True attackable_count=20
+23:42:24.552 reason=combat:hold_attack keys=() target=none attackable=15
+23:42:24.637 reason=combat:cast:群体治愈 keys=('a',) target=#502 小幽灵 dx=-129 dy=-96 side=back facing=right attackable=True attackable_count=17
+23:42:24.650 reason=combat:cast_lock keys=() target=#502 小幽灵 dx=-129 dy=-96 side=back facing=right attackable=True attackable_count=17
+23:42:25.253 reason=combat:hold_attack keys=() target=none attackable=18
+23:42:25.306 reason=combat:cast:群体治愈 keys=('a',) target=#292 大幽灵 dx=-106 dy=97 side=back facing=right attackable=True attackable_count=20
+23:42:25.317 reason=combat:cast_lock keys=() target=#292 大幽灵 dx=-106 dy=97 side=back facing=right attackable=True attackable_count=20
+23:42:25.910 reason=combat:hold_attack keys=() target=none attackable=16
+23:42:26.108 reason=combat:cast:群体治愈 keys=('a',) target=#292 大幽灵 dx=-131 dy=83 side=back facing=right attackable=True attackable_count=18
+23:42:26.118 reason=combat:cast_lock keys=() target=#292 大幽灵 dx=-131 dy=83 side=back facing=right attackable=True attackable_count=18
+23:42:26.698 reason=combat:hold_attack keys=() target=none attackable=18
+23:42:28.055 reason=combat:cast:群体治愈 keys=('a',) target=#293 大幽灵 dx=11 dy=-78 side=front facing=right attackable=True attackable_count=20
+23:42:28.065 reason=combat:cast_lock keys=() target=#293 大幽灵 dx=11 dy=-78 side=front facing=right attackable=True attackable_count=20
+23:42:28.668 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:42:28.919 reason=combat:cast:群体治愈 keys=('a',) target=#184 大幽灵 dx=192 dy=-31 side=front facing=right attackable=True attackable_count=24
+23:42:28.929 reason=combat:cast_lock keys=() target=#184 大幽灵 dx=192 dy=-31 side=front facing=right attackable=True attackable_count=24
+23:42:30.025 reason=combat:cast:群体治愈 keys=('a',) target=#573 大幽灵 dx=-106 dy=-72 side=front facing=left attackable=True attackable_count=21
+23:42:30.041 reason=combat:cast_lock keys=() target=#573 大幽灵 dx=-106 dy=-72 side=front facing=left attackable=True attackable_count=21
+23:42:30.629 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:42:31.724 reason=combat:cast:群体治愈 keys=('a',) target=#585 大幽灵 dx=-95 dy=108 side=back facing=right attackable=True attackable_count=20
+23:42:31.742 reason=combat:cast_lock keys=() target=#585 大幽灵 dx=-95 dy=108 side=back facing=right attackable=True attackable_count=20
+23:42:32.315 reason=combat:hold_attack keys=() target=none attackable=17
+23:42:32.544 reason=combat:cast:群体治愈 keys=('a',) target=#585 大幽灵 dx=-99 dy=109 side=back facing=right attackable=True attackable_count=20
+23:42:32.562 reason=combat:cast_lock keys=() target=#585 大幽灵 dx=-99 dy=109 side=back facing=right attackable=True attackable_count=20
+23:42:33.139 reason=combat:hold_attack keys=() target=none attackable=20
+23:42:33.293 reason=combat:cast:群体治愈 keys=('a',) target=#585 大幽灵 dx=-90 dy=110 side=back facing=right attackable=True attackable_count=22
+23:42:33.306 reason=combat:cast_lock keys=() target=#585 大幽灵 dx=-90 dy=110 side=back facing=right attackable=True attackable_count=22
+23:42:33.888 reason=combat:hold_attack keys=() target=none attackable=21
+23:42:36.101 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=22
+23:42:36.108 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=22
+23:42:36.144 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=22
+23:42:36.157 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=22
+23:42:36.231 reason=combat:aoe_reposition keys=('right',) target=none attackable=23
+23:42:36.242 reason=combat:teleport_eval keys=() target=none attackable=0
+23:42:36.478 reason=combat:cast:群体治愈 keys=('a',) target=#461 大幽灵 dx=75 dy=49 side=back facing=left attackable=True attackable_count=20
+23:42:36.496 reason=combat:cast_lock keys=() target=#461 大幽灵 dx=75 dy=49 side=back facing=left attackable=True attackable_count=20
+23:42:37.784 reason=combat:cast:群体治愈 keys=('a',) target=#630 大幽灵 dx=-94 dy=44 side=front facing=left attackable=True attackable_count=24
+23:42:37.794 reason=combat:cast_lock keys=() target=#630 大幽灵 dx=-94 dy=44 side=front facing=left attackable=True attackable_count=24
+23:42:38.371 reason=combat:hold_attack keys=() target=none attackable=24
+23:42:38.459 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:42:38.548 reason=combat:cast:群体治愈 keys=('a',) target=#630 大幽灵 dx=-95 dy=34 side=front facing=left attackable=True attackable_count=25
+23:42:38.558 reason=combat:cast_lock keys=() target=#630 大幽灵 dx=-95 dy=34 side=front facing=left attackable=True attackable_count=25
+23:42:39.139 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:42:39.634 reason=combat:cast:群体治愈 keys=('a',) target=#630 大幽灵 dx=39 dy=48 side=back facing=left attackable=True attackable_count=27
+23:42:39.644 reason=combat:cast_lock keys=() target=#630 大幽灵 dx=39 dy=48 side=back facing=left attackable=True attackable_count=27
+23:42:40.248 reason=combat:cast:群体治愈 keys=('a',) target=#616 小幽灵 dx=79 dy=-101 side=back facing=left attackable=True attackable_count=23
+23:42:40.258 reason=combat:cast_lock keys=() target=#616 小幽灵 dx=79 dy=-101 side=back facing=left attackable=True attackable_count=23
+23:42:40.995 reason=combat:aoe_reposition keys=('right',) target=none attackable=23
+23:42:41.087 reason=combat:cast:群体治愈 keys=('a',) target=#630 大幽灵 dx=47 dy=49 side=back facing=left attackable=True attackable_count=23
+23:42:41.096 reason=combat:cast_lock keys=() target=#630 大幽灵 dx=47 dy=49 side=back facing=left attackable=True attackable_count=23
+23:42:41.710 reason=combat:cast:群体治愈 keys=('a',) target=#639 大幽灵 dx=80 dy=48 side=front facing=right attackable=True attackable_count=21
+23:42:41.720 reason=combat:cast_lock keys=() target=#639 大幽灵 dx=72 dy=49 side=front facing=right attackable=True attackable_count=22
+23:42:42.543 reason=combat:cast:群体治愈 keys=('a',) target=#639 大幽灵 dx=-56 dy=48 side=back facing=right attackable=True attackable_count=21
+23:42:42.553 reason=combat:cast_lock keys=() target=#639 大幽灵 dx=-56 dy=48 side=back facing=right attackable=True attackable_count=21
+23:42:43.140 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:42:44.021 reason=combat:cast:群体治愈 keys=('a',) target=#669 小幽灵 dx=113 dy=-101 side=front facing=right attackable=True attackable_count=24
+23:42:44.037 reason=combat:cast_lock keys=() target=#669 小幽灵 dx=113 dy=-101 side=front facing=right attackable=True attackable_count=24
+23:42:44.633 reason=combat:hold_attack keys=() target=none attackable=20
+23:42:46.898 reason=combat:cast:群体治愈 keys=('a',) target=#582 大幽灵 dx=67 dy=-137 side=back facing=left attackable=True attackable_count=20
+23:42:46.910 reason=combat:cast_lock keys=() target=#582 大幽灵 dx=67 dy=-137 side=back facing=left attackable=True attackable_count=20
+23:42:47.494 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:42:47.754 reason=combat:cast:群体治愈 keys=('a',) target=#675 大幽灵 dx=112 dy=96 side=back facing=left attackable=True attackable_count=19
+23:42:47.764 reason=combat:cast_lock keys=() target=#675 大幽灵 dx=112 dy=96 side=back facing=left attackable=True attackable_count=19
+23:42:48.345 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:42:48.585 reason=combat:aoe_reposition keys=('right',) target=none attackable=22
+23:42:48.809 reason=combat:cast:群体治愈 keys=('a',) target=#654 大幽灵 dx=-73 dy=-137 side=back facing=right attackable=True attackable_count=19
+23:42:48.820 reason=combat:cast_lock keys=() target=#654 大幽灵 dx=-73 dy=-137 side=back facing=right attackable=True attackable_count=19
+23:42:49.398 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:42:49.691 reason=combat:cast:群体治愈 keys=('a',) target=#582 大幽灵 dx=172 dy=-135 side=front facing=right attackable=True attackable_count=24
+23:42:49.701 reason=combat:cast_lock keys=() target=#582 大幽灵 dx=172 dy=-135 side=front facing=right attackable=True attackable_count=24
+23:42:50.293 reason=combat:hold_attack keys=() target=none attackable=20
+23:42:50.322 reason=combat:cast:群体治愈 keys=('a',) target=#707 大幽灵 dx=46 dy=-136 side=front facing=right attackable=True attackable_count=20
+23:42:50.343 reason=combat:cast_lock keys=() target=#707 大幽灵 dx=46 dy=-136 side=front facing=right attackable=True attackable_count=20
+23:42:50.953 reason=combat:cast:群体治愈 keys=('a',) target=#582 大幽灵 dx=106 dy=-137 side=front facing=right attackable=True attackable_count=22
+23:42:50.963 reason=combat:cast_lock keys=() target=#582 大幽灵 dx=106 dy=-137 side=front facing=right attackable=True attackable_count=22
+23:42:51.554 reason=combat:hold_attack keys=() target=none attackable=19
+23:42:51.826 reason=combat:cast:群体治愈 keys=('a',) target=#707 大幽灵 dx=82 dy=-137 side=front facing=right attackable=True attackable_count=24
+23:42:51.835 reason=combat:cast_lock keys=() target=#707 大幽灵 dx=82 dy=-137 side=front facing=right attackable=True attackable_count=24
+23:42:52.413 reason=combat:hold_attack keys=() target=none attackable=18
+23:42:52.513 reason=combat:cast:群体治愈 keys=('a',) target=#615 大幽灵 dx=206 dy=109 side=front facing=right attackable=True attackable_count=19
+23:42:52.526 reason=combat:cast_lock keys=() target=#615 大幽灵 dx=206 dy=109 side=front facing=right attackable=True attackable_count=19
+23:42:53.116 reason=combat:hold_attack keys=() target=none attackable=18
+23:42:54.192 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=20
+23:42:54.207 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=20
+23:42:54.228 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=20
+23:42:54.236 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=20
+23:42:54.286 reason=combat:teleport_eval keys=() target=none attackable=19
+23:42:57.327 reason=combat:cast:群体治愈 keys=('a',) target=#758 大幽灵 dx=-89 dy=47 side=front facing=left attackable=True attackable_count=18
+23:42:57.338 reason=combat:cast_lock keys=() target=#758 大幽灵 dx=-89 dy=47 side=front facing=left attackable=True attackable_count=18
+23:42:57.920 reason=combat:hold_attack keys=() target=none attackable=18
+23:43:00.586 reason=combat:aoe_reposition keys=('left',) target=none attackable=16
+23:43:01.587 reason=combat:aoe_reposition keys=('right',) target=none attackable=20
+23:43:01.700 reason=combat:cast:群体治愈 keys=('a',) target=#615 大幽灵 dx=175 dy=-74 side=front facing=right attackable=True attackable_count=19
+23:43:01.709 reason=combat:cast_lock keys=() target=#615 大幽灵 dx=175 dy=-74 side=front facing=right attackable=True attackable_count=19
+23:43:02.289 reason=combat:hold_attack keys=() target=none attackable=20
+23:43:02.401 reason=combat:cast:群体治愈 keys=('a',) target=#784 大幽灵 dx=63 dy=-70 side=front facing=right attackable=True attackable_count=22
+23:43:02.411 reason=combat:cast_lock keys=() target=#784 大幽灵 dx=63 dy=-70 side=front facing=right attackable=True attackable_count=22
+23:43:03.000 reason=combat:hold_attack keys=() target=none attackable=16
+23:43:03.155 reason=combat:cast:群体治愈 keys=('a',) target=#784 大幽灵 dx=87 dy=-71 side=front facing=right attackable=True attackable_count=18
+23:43:03.168 reason=combat:cast_lock keys=() target=#784 大幽灵 dx=87 dy=-71 side=front facing=right attackable=True attackable_count=18
+23:43:03.751 reason=combat:hold_attack keys=() target=none attackable=17
+23:43:07.311 reason=combat:cast:群体治愈 keys=('a',) target=#621 大幽灵 dx=180 dy=-73 side=front facing=right attackable=True attackable_count=19
+23:43:07.322 reason=combat:cast_lock keys=() target=#621 大幽灵 dx=180 dy=-73 side=front facing=right attackable=True attackable_count=19
+23:43:07.920 reason=combat:hold_attack keys=() target=none attackable=20
+23:43:08.163 reason=combat:cast:群体治愈 keys=('a',) target=#758 大幽灵 dx=-160 dy=49 side=front facing=left attackable=True attackable_count=21
+23:43:08.173 reason=combat:cast_lock keys=() target=#758 大幽灵 dx=-160 dy=49 side=front facing=left attackable=True attackable_count=21
+23:43:08.949 reason=combat:cast:群体治愈 keys=('a',) target=#822 大幽灵 dx=82 dy=-75 side=back facing=left attackable=True attackable_count=22
+23:43:09.112 reason=combat:cast_lock keys=() target=#804 大幽灵 dx=46 dy=-199 side=front facing=right attackable=True attackable_count=17
+23:43:09.543 reason=combat:hold_attack keys=() target=none attackable=17
+23:43:09.700 reason=combat:cast:群体治愈 keys=('a',) target=#738 大幽灵 dx=152 dy=-71 side=front facing=right attackable=True attackable_count=20
+23:43:09.710 reason=combat:cast_lock keys=() target=#738 大幽灵 dx=152 dy=-71 side=front facing=right attackable=True attackable_count=20
+23:43:10.302 reason=combat:hold_attack keys=() target=none attackable=16
+23:43:10.483 reason=combat:cast:群体治愈 keys=('a',) target=#738 大幽灵 dx=142 dy=-71 side=front facing=right attackable=True attackable_count=18
+23:43:10.493 reason=combat:cast_lock keys=() target=#738 大幽灵 dx=142 dy=-71 side=front facing=right attackable=True attackable_count=18
+23:43:11.063 reason=combat:hold_attack keys=() target=none attackable=13
+23:43:13.108 reason=combat:aoe_reposition keys=('right',) target=none attackable=17
+23:43:13.269 reason=combat:cast:群体治愈 keys=('a',) target=#824 大幽灵 dx=-145 dy=-77 side=back facing=right attackable=True attackable_count=17
+23:43:13.278 reason=combat:cast_lock keys=() target=#824 大幽灵 dx=-145 dy=-77 side=back facing=right attackable=True attackable_count=17
+23:43:13.858 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:43:14.144 reason=combat:cast:群体治愈 keys=('a',) target=#844 大幽灵 dx=-110 dy=-76 side=back facing=right attackable=True attackable_count=15
+23:43:14.159 reason=combat:cast_lock keys=() target=none attackable=0
+23:43:14.756 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:43:14.942 reason=combat:cast:群体治愈 keys=('a',) target=#856 小幽灵 dx=137 dy=-95 side=front facing=right attackable=True attackable_count=15
+23:43:14.960 reason=combat:cast_lock keys=() target=#856 小幽灵 dx=137 dy=-95 side=front facing=right attackable=True attackable_count=15
+23:43:15.538 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:43:15.728 reason=combat:cast:群体治愈 keys=('a',) target=#863 大幽灵 dx=-51 dy=-76 side=back facing=right attackable=True attackable_count=12
+23:43:15.737 reason=combat:cast_lock keys=() target=#863 大幽灵 dx=-51 dy=-76 side=back facing=right attackable=True attackable_count=12
+23:43:17.186 reason=combat:aoe_reposition keys=('right',) target=none attackable=14
+23:43:17.284 reason=combat:cast:群体治愈 keys=('a',) target=#877 大幽灵 dx=-109 dy=46 side=back facing=right attackable=True attackable_count=16
+23:43:17.295 reason=combat:cast_lock keys=() target=#877 大幽灵 dx=-109 dy=46 side=back facing=right attackable=True attackable_count=16
+23:43:17.869 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:43:18.231 reason=combat:cast:群体治愈 keys=('a',) target=#876 大幽灵 dx=99 dy=45 side=front facing=right attackable=True attackable_count=17
+23:43:18.248 reason=combat:cast_lock keys=() target=#876 大幽灵 dx=99 dy=45 side=front facing=right attackable=True attackable_count=17
+23:43:18.819 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:43:20.998 reason=combat:cast:群体治愈 keys=('a',) target=#853 大幽灵 dx=114 dy=44 side=front facing=right attackable=True attackable_count=16
+23:43:21.016 reason=combat:cast_lock keys=() target=#853 大幽灵 dx=114 dy=44 side=front facing=right attackable=True attackable_count=16
+23:43:21.600 reason=combat:hold_attack keys=() target=none attackable=12
+23:43:21.772 reason=combat:cast:群体治愈 keys=('a',) target=#899 大幽灵 dx=-69 dy=50 side=back facing=right attackable=True attackable_count=16
+23:43:21.788 reason=combat:cast_lock keys=() target=#899 大幽灵 dx=-69 dy=50 side=back facing=right attackable=True attackable_count=16
+23:43:22.383 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:43:22.606 reason=combat:cast:群体治愈 keys=('a',) target=#894 小幽灵 dx=41 dy=33 side=back facing=left attackable=True attackable_count=14
+23:43:22.617 reason=combat:cast_lock keys=() target=#894 小幽灵 dx=41 dy=33 side=back facing=left attackable=True attackable_count=14
+23:43:23.216 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=13
+23:43:23.247 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=13
+23:43:23.254 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=13
+23:43:23.326 reason=combat:teleport_eval keys=() target=none attackable=0
+23:43:23.725 reason=combat:cast:群体治愈 keys=('a',) target=#905 小幽灵 dx=86 dy=31 side=front facing=right attackable=True attackable_count=14
+23:43:23.736 reason=combat:cast_lock keys=() target=#905 小幽灵 dx=86 dy=31 side=front facing=right attackable=True attackable_count=14
+23:43:24.318 reason=combat:hold_attack keys=() target=none attackable=15
+23:43:24.405 reason=combat:cast:群体治愈 keys=('a',) target=#862 小幽灵 dx=179 dy=29 side=back facing=left attackable=True attackable_count=16
+23:43:24.414 reason=combat:cast_lock keys=() target=#862 小幽灵 dx=179 dy=29 side=back facing=left attackable=True attackable_count=16
+23:43:25.104 reason=combat:cast:群体治愈 keys=('a',) target=#853 大幽灵 dx=206 dy=37 side=back facing=left attackable=True attackable_count=14
+23:43:25.119 reason=combat:cast_lock keys=() target=#853 大幽灵 dx=206 dy=37 side=back facing=left attackable=True attackable_count=14
+23:43:25.706 reason=combat:hold_attack keys=() target=none attackable=12
+23:43:26.085 reason=combat:cast:群体治愈 keys=('a',) target=#917 大幽灵 dx=-118 dy=49 side=back facing=right attackable=True attackable_count=19
+23:43:26.095 reason=combat:cast_lock keys=() target=#917 大幽灵 dx=-118 dy=49 side=back facing=right attackable=True attackable_count=19
+23:43:26.674 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:43:36.912 reason=combat:cast:群体治愈 keys=('a',) target=#933 小幽灵 dx=151 dy=31 side=back facing=left attackable=True attackable_count=13
+23:43:36.921 reason=combat:cast_lock keys=() target=#933 小幽灵 dx=151 dy=31 side=back facing=left attackable=True attackable_count=13
+23:43:37.502 reason=combat:hold_attack keys=() target=none attackable=11
+23:43:50.350 reason=combat:cast:群体治愈 keys=('a',) target=#967 大幽灵 dx=61 dy=48 side=back facing=left attackable=True attackable_count=13
+23:43:50.361 reason=combat:cast_lock keys=() target=#967 大幽灵 dx=61 dy=48 side=back facing=left attackable=True attackable_count=13
+23:43:50.955 reason=combat:hold_attack keys=() target=none attackable=0
+23:43:51.299 reason=combat:cast:群体治愈 keys=('a',) target=#995 小幽灵 dx=152 dy=-97 side=back facing=left attackable=True attackable_count=9
+23:43:51.309 reason=combat:cast_lock keys=() target=#995 小幽灵 dx=152 dy=-97 side=back facing=left attackable=True attackable_count=9
+23:43:51.898 reason=combat:hold_attack keys=() target=none attackable=0
+23:43:52.344 reason=combat:cast:群体治愈 keys=('a',) target=#967 大幽灵 dx=84 dy=49 side=back facing=left attackable=True attackable_count=10
+23:43:52.353 reason=combat:cast_lock keys=() target=#967 大幽灵 dx=84 dy=49 side=back facing=left attackable=True attackable_count=10
+23:43:52.938 reason=combat:hold_attack keys=() target=none attackable=11
+23:43:53.203 reason=combat:cast:群体治愈 keys=('a',) target=#1024 大幽灵 dx=-44 dy=50 side=back facing=right attackable=True attackable_count=11
+23:43:53.214 reason=combat:cast_lock keys=() target=#1024 大幽灵 dx=-44 dy=50 side=back facing=right attackable=True attackable_count=11
+23:43:53.796 reason=combat:hold_attack keys=() target=none attackable=8
+23:43:53.876 reason=combat:cast:群体治愈 keys=('a',) target=#1024 大幽灵 dx=-50 dy=50 side=front facing=left attackable=True attackable_count=9
+23:43:53.886 reason=combat:cast_lock keys=() target=#1024 大幽灵 dx=-50 dy=50 side=front facing=left attackable=True attackable_count=9
+23:43:54.480 reason=combat:hold_attack keys=() target=none attackable=8
+23:43:54.517 reason=combat:aoe_reposition keys=('left',) target=none attackable=9
+23:43:54.685 reason=combat:cast:群体治愈 keys=('a',) target=#934 小幽灵 dx=-92 dy=-95 side=front facing=left attackable=True attackable_count=11
+23:43:54.694 reason=combat:cast_lock keys=() target=#934 小幽灵 dx=-92 dy=-95 side=front facing=left attackable=True attackable_count=11
+23:43:55.285 reason=combat:hold_attack keys=() target=none attackable=0
+23:43:55.613 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=10
+23:43:55.620 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=10
+23:43:55.657 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=10
+23:43:55.665 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=9
+23:43:55.720 reason=combat:teleport_eval keys=() target=none attackable=9
+23:43:57.477 reason=combat:cast:群体治愈 keys=('a',) target=#1048 大幽灵 dx=-50 dy=48 side=back facing=right attackable=True attackable_count=9
+23:43:57.488 reason=combat:cast_lock keys=() target=#1048 大幽灵 dx=-50 dy=48 side=back facing=right attackable=True attackable_count=9
+23:43:58.086 reason=combat:hold_attack keys=() target=none attackable=9
+23:43:58.185 reason=combat:cast:群体治愈 keys=('a',) target=#987 大幽灵 dx=-187 dy=47 side=front facing=left attackable=True attackable_count=11
+23:43:58.195 reason=combat:cast_lock keys=() target=#987 大幽灵 dx=-187 dy=47 side=front facing=left attackable=True attackable_count=11
+23:43:58.779 reason=combat:hold_attack keys=() target=none attackable=10
+23:43:59.036 reason=combat:cast:群体治愈 keys=('a',) target=#1047 小幽灵 dx=-204 dy=29 side=front facing=left attackable=True attackable_count=13
+23:43:59.045 reason=combat:cast_lock keys=() target=#1047 小幽灵 dx=-204 dy=29 side=front facing=left attackable=True attackable_count=13
+23:43:59.630 reason=combat:cast:群体治愈 keys=('a',) target=#1046 小幽灵 dx=152 dy=30 side=back facing=left attackable=True attackable_count=13
+23:43:59.640 reason=combat:cast_lock keys=() target=#1046 小幽灵 dx=143 dy=30 side=back facing=left attackable=True attackable_count=12
+23:44:00.361 reason=combat:cast:群体治愈 keys=('a',) target=#1060 大幽灵 dx=-79 dy=51 side=front facing=left attackable=True attackable_count=9
+23:44:00.371 reason=combat:cast_lock keys=() target=#1060 大幽灵 dx=-79 dy=51 side=front facing=left attackable=True attackable_count=9
+23:44:00.965 reason=combat:hold_attack keys=() target=none attackable=8
+23:44:01.144 reason=combat:cast:群体治愈 keys=('a',) target=#987 大幽灵 dx=-115 dy=47 side=front facing=left attackable=True attackable_count=8
+23:44:01.155 reason=combat:cast_lock keys=() target=#987 大幽灵 dx=-115 dy=47 side=front facing=left attackable=True attackable_count=8
+23:44:01.752 reason=combat:cast:群体治愈 keys=('a',) target=#1008 大幽灵 dx=-101 dy=45 side=back facing=right attackable=True attackable_count=6
+23:44:01.761 reason=combat:cast_lock keys=() target=#1008 大幽灵 dx=-101 dy=45 side=back facing=right attackable=True attackable_count=6
+23:44:02.346 reason=combat:hold_attack keys=() target=none attackable=6
+23:44:02.817 reason=combat:cast:群体治愈 keys=('a',) target=#921 大幽灵 dx=94 dy=43 side=front facing=right attackable=True attackable_count=11
+23:44:02.830 reason=combat:cast_lock keys=() target=#921 大幽灵 dx=94 dy=43 side=front facing=right attackable=True attackable_count=11
+23:44:03.407 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:03.657 reason=combat:cast:群体治愈 keys=('a',) target=#921 大幽灵 dx=118 dy=49 side=back facing=left attackable=True attackable_count=11
+23:44:03.668 reason=combat:cast_lock keys=() target=#921 大幽灵 dx=118 dy=49 side=back facing=left attackable=True attackable_count=11
+23:44:04.264 reason=combat:hold_attack keys=() target=none attackable=11
+23:44:04.414 reason=combat:cast:群体治愈 keys=('a',) target=#921 大幽灵 dx=83 dy=50 side=back facing=left attackable=True attackable_count=13
+23:44:04.427 reason=combat:cast_lock keys=() target=#921 大幽灵 dx=83 dy=50 side=back facing=left attackable=True attackable_count=13
+23:44:05.007 reason=combat:hold_attack keys=() target=none attackable=10
+23:44:05.212 reason=combat:cast:群体治愈 keys=('a',) target=#877 大幽灵 dx=-74 dy=50 side=front facing=left attackable=True attackable_count=14
+23:44:05.222 reason=combat:cast_lock keys=() target=#877 大幽灵 dx=-74 dy=50 side=front facing=left attackable=True attackable_count=14
+23:44:05.808 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:06.596 reason=combat:cast:群体治愈 keys=('a',) target=#877 大幽灵 dx=65 dy=49 side=back facing=left attackable=True attackable_count=11
+23:44:06.606 reason=combat:cast_lock keys=() target=#877 大幽灵 dx=65 dy=49 side=back facing=left attackable=True attackable_count=11
+23:44:07.194 reason=combat:hold_attack keys=() target=none attackable=11
+23:44:07.293 reason=combat:cast:群体治愈 keys=('a',) target=#1092 大幽灵 dx=-180 dy=-79 side=front facing=left attackable=True attackable_count=13
+23:44:07.304 reason=combat:cast_lock keys=() target=#1092 大幽灵 dx=-180 dy=-79 side=front facing=left attackable=True attackable_count=13
+23:44:07.892 reason=combat:hold_attack keys=() target=none attackable=13
+23:44:08.136 reason=combat:cast:群体治愈 keys=('a',) target=#921 大幽灵 dx=145 dy=47 side=back facing=left attackable=True attackable_count=16
+23:44:08.146 reason=combat:cast_lock keys=() target=#921 大幽灵 dx=145 dy=47 side=back facing=left attackable=True attackable_count=16
+23:44:08.747 reason=combat:cast:群体治愈 keys=('a',) target=#921 大幽灵 dx=76 dy=47 side=back facing=left attackable=True attackable_count=13
+23:44:08.758 reason=combat:cast_lock keys=() target=#921 大幽灵 dx=67 dy=48 side=back facing=left attackable=True attackable_count=15
+23:44:09.342 reason=combat:hold_attack keys=() target=none attackable=14
+23:44:10.534 reason=combat:cast:群体治愈 keys=('a',) target=#1029 大幽灵 dx=-59 dy=47 side=back facing=right attackable=True attackable_count=15
+23:44:10.545 reason=combat:cast_lock keys=() target=#1029 大幽灵 dx=-59 dy=47 side=back facing=right attackable=True attackable_count=15
+23:44:11.130 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:11.543 reason=combat:cast:群体治愈 keys=('a',) target=#1066 大幽灵 dx=184 dy=47 side=front facing=right attackable=True attackable_count=15
+23:44:11.560 reason=combat:cast_lock keys=() target=#1066 大幽灵 dx=184 dy=47 side=front facing=right attackable=True attackable_count=15
+23:44:12.145 reason=combat:hold_attack keys=() target=none attackable=7
+23:44:12.192 reason=combat:cast:群体治愈 keys=('a',) target=#1029 大幽灵 dx=-171 dy=48 side=back facing=right attackable=True attackable_count=9
+23:44:12.201 reason=combat:cast_lock keys=() target=#1029 大幽灵 dx=-171 dy=48 side=back facing=right attackable=True attackable_count=9
+23:44:13.475 reason=combat:aoe_reposition keys=('left',) target=none attackable=14
+23:44:13.617 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=12
+23:44:13.639 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=12
+23:44:13.660 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=12
+23:44:13.668 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=12
+23:44:13.717 reason=combat:aoe_reposition keys=('left',) target=none attackable=11
+23:44:13.767 reason=combat:teleport_eval keys=() target=none attackable=0
+23:44:13.932 reason=combat:aoe_reposition keys=('right',) target=none attackable=12
+23:44:14.908 reason=combat:cast:群体治愈 keys=('a',) target=#1098 大幽灵 dx=-84 dy=48 side=front facing=left attackable=True attackable_count=16
+23:44:14.929 reason=combat:cast_lock keys=() target=#1098 大幽灵 dx=-84 dy=48 side=front facing=left attackable=True attackable_count=16
+23:44:15.511 reason=combat:hold_attack keys=() target=none attackable=13
+23:44:15.586 reason=combat:cast:群体治愈 keys=('a',) target=#1101 大幽灵 dx=199 dy=49 side=back facing=left attackable=True attackable_count=12
+23:44:15.595 reason=combat:cast_lock keys=() target=#1101 大幽灵 dx=199 dy=49 side=back facing=left attackable=True attackable_count=12
+23:44:16.185 reason=combat:hold_attack keys=() target=none attackable=11
+23:44:16.344 reason=combat:cast:群体治愈 keys=('a',) target=#1101 大幽灵 dx=206 dy=49 side=back facing=left attackable=True attackable_count=11
+23:44:16.354 reason=combat:cast_lock keys=() target=#1101 大幽灵 dx=206 dy=49 side=back facing=left attackable=True attackable_count=11
+23:44:16.951 reason=combat:hold_attack keys=() target=none attackable=14
+23:44:17.094 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=15
+23:44:17.101 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=15
+23:44:17.141 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=15
+23:44:17.156 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=15
+23:44:17.215 reason=combat:teleport_eval keys=() target=none attackable=15
+23:44:17.392 reason=combat:cast:群体治愈 keys=('a',) target=#1098 大幽灵 dx=96 dy=48 side=back facing=left attackable=True attackable_count=18
+23:44:17.404 reason=combat:cast_lock keys=() target=#1098 大幽灵 dx=96 dy=48 side=back facing=left attackable=True attackable_count=18
+23:44:17.983 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:18.680 reason=combat:cast:群体治愈 keys=('a',) target=#1069 大幽灵 dx=-106 dy=48 side=front facing=left attackable=True attackable_count=12
+23:44:18.690 reason=combat:cast_lock keys=() target=#1069 大幽灵 dx=-106 dy=48 side=front facing=left attackable=True attackable_count=12
+23:44:19.286 reason=combat:hold_attack keys=() target=none attackable=8
+23:44:20.196 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=12
+23:44:20.202 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=12
+23:44:20.250 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=12
+23:44:20.263 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=12
+23:44:20.315 reason=combat:teleport_eval keys=() target=none attackable=12
+23:44:20.590 reason=combat:cast:群体治愈 keys=('a',) target=#1101 大幽灵 dx=140 dy=50 side=back facing=left attackable=True attackable_count=15
+23:44:20.599 reason=combat:cast_lock keys=() target=#1101 大幽灵 dx=140 dy=50 side=back facing=left attackable=True attackable_count=15
+23:44:21.194 reason=combat:hold_attack keys=() target=none attackable=15
+23:44:21.355 reason=combat:cast:群体治愈 keys=('a',) target=#1069 大幽灵 dx=106 dy=49 side=front facing=right attackable=True attackable_count=17
+23:44:21.368 reason=combat:cast_lock keys=() target=#1069 大幽灵 dx=106 dy=49 side=front facing=right attackable=True attackable_count=17
+23:44:21.941 reason=combat:hold_attack keys=() target=none attackable=11
+23:44:22.195 reason=combat:cast:群体治愈 keys=('a',) target=#1069 大幽灵 dx=55 dy=48 side=front facing=right attackable=True attackable_count=14
+23:44:22.205 reason=combat:cast_lock keys=() target=#1069 大幽灵 dx=55 dy=48 side=front facing=right attackable=True attackable_count=14
+23:44:22.790 reason=combat:hold_attack keys=() target=none attackable=8
+23:44:22.888 reason=combat:cast:群体治愈 keys=('a',) target=#1155 大幽灵 dx=-46 dy=48 side=front facing=left attackable=True attackable_count=11
+23:44:22.897 reason=combat:cast_lock keys=() target=#1155 大幽灵 dx=-46 dy=48 side=front facing=left attackable=True attackable_count=11
+23:44:23.498 reason=combat:hold_attack keys=() target=none attackable=14
+23:44:23.583 reason=combat:cast:群体治愈 keys=('a',) target=#1155 大幽灵 dx=-72 dy=50 side=front facing=left attackable=True attackable_count=16
+23:44:23.608 reason=combat:cast_lock keys=() target=#1155 大幽灵 dx=-72 dy=50 side=front facing=left attackable=True attackable_count=16
+23:44:24.175 reason=combat:hold_attack keys=() target=none attackable=10
+23:44:26.496 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=15
+23:44:26.504 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=15
+23:44:26.523 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=15
+23:44:26.530 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=15
+23:44:26.595 reason=combat:teleport_eval keys=() target=none attackable=10
+23:44:26.787 reason=combat:cast:群体治愈 keys=('a',) target=#1079 大幽灵 dx=193 dy=-78 side=front facing=right attackable=True attackable_count=13
+23:44:26.801 reason=combat:cast_lock keys=() target=#1079 大幽灵 dx=193 dy=-78 side=front facing=right attackable=True attackable_count=13
+23:44:27.375 reason=combat:hold_attack keys=() target=none attackable=11
+23:44:27.651 reason=combat:cast:群体治愈 keys=('a',) target=#1079 大幽灵 dx=201 dy=-74 side=front facing=right attackable=True attackable_count=17
+23:44:27.662 reason=combat:cast_lock keys=() target=#1079 大幽灵 dx=201 dy=-74 side=front facing=right attackable=True attackable_count=17
+23:44:28.257 reason=combat:cast:群体治愈 keys=('a',) target=#1139 大幽灵 dx=-209 dy=-78 side=back facing=right attackable=True attackable_count=12
+23:44:28.268 reason=combat:cast_lock keys=() target=#1139 大幽灵 dx=-209 dy=-78 side=back facing=right attackable=True attackable_count=12
+23:44:28.857 reason=combat:aoe_reposition keys=('right',) target=none attackable=11
+23:44:28.868 reason=combat:hold_attack keys=() target=none attackable=9
+23:44:29.405 reason=combat:aoe_reposition keys=('right',) target=none attackable=15
+23:44:29.708 reason=combat:cast:群体治愈 keys=('a',) target=#1079 大幽灵 dx=-97 dy=-78 side=back facing=right attackable=True attackable_count=13
+23:44:29.718 reason=combat:cast_lock keys=() target=#1079 大幽灵 dx=-97 dy=-78 side=back facing=right attackable=True attackable_count=13
+23:44:30.310 reason=combat:hold_attack keys=() target=none attackable=10
+23:44:30.328 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:30.722 reason=combat:cast:群体治愈 keys=('a',) target=#1189 小幽灵 dx=-78 dy=-96 side=front facing=left attackable=True attackable_count=10
+23:44:30.732 reason=combat:cast_lock keys=() target=#1189 小幽灵 dx=-78 dy=-96 side=front facing=left attackable=True attackable_count=10
+23:44:31.331 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:31.713 reason=combat:cast:群体治愈 keys=('a',) target=#1192 小幽灵 dx=-148 dy=-95 side=front facing=left attackable=True attackable_count=9
+23:44:31.727 reason=combat:cast_lock keys=() target=#1192 小幽灵 dx=-148 dy=-95 side=front facing=left attackable=True attackable_count=9
+23:44:32.315 reason=combat:hold_attack keys=() target=none attackable=8
+23:44:32.388 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:32.539 reason=combat:cast:群体治愈 keys=('a',) target=#1195 大幽灵 dx=173 dy=-74 side=back facing=left attackable=True attackable_count=11
+23:44:32.551 reason=combat:cast_lock keys=() target=#1195 大幽灵 dx=173 dy=-74 side=back facing=left attackable=True attackable_count=11
+23:44:33.149 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:35.375 reason=combat:combat:teleport_pre keys=('right',) target=none attackable=13
+23:44:35.402 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=13
+23:44:35.409 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=13
+23:44:35.470 reason=combat:teleport_eval keys=() target=none attackable=0
+23:44:35.782 reason=combat:aoe_reposition keys=('right',) target=none attackable=13
+23:44:36.426 reason=combat:cast:群体治愈 keys=('a',) target=#1209 大幽灵 dx=-112 dy=-80 side=front facing=left attackable=True attackable_count=11
+23:44:36.436 reason=combat:cast_lock keys=() target=#1209 大幽灵 dx=-112 dy=-80 side=front facing=left attackable=True attackable_count=11
+23:44:37.047 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:37.427 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=13
+23:44:37.434 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=13
+23:44:37.478 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=13
+23:44:37.492 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=13
+23:44:37.572 reason=combat:cast:群体治愈 keys=('a',) target=#1209 大幽灵 dx=-182 dy=-77 side=front facing=left attackable=True attackable_count=14
+23:44:37.581 reason=combat:cast_lock keys=() target=none attackable=0
+23:44:38.168 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:38.893 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=16
+23:44:38.900 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=16
+23:44:38.917 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=16
+23:44:38.924 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=16
+23:44:38.998 reason=combat:teleport_eval keys=() target=none attackable=0
+23:44:39.126 reason=combat:cast:群体治愈 keys=('a',) target=#1211 小幽灵 dx=-193 dy=-95 side=front facing=left attackable=True attackable_count=16
+23:44:39.136 reason=combat:cast_lock keys=() target=#1211 小幽灵 dx=-193 dy=-95 side=front facing=left attackable=True attackable_count=16
+23:44:39.719 reason=combat:hold_attack keys=() target=none attackable=12
+23:44:39.888 reason=combat:cast:群体治愈 keys=('a',) target=#1223 小幽灵 dx=110 dy=30 side=back facing=left attackable=True attackable_count=15
+23:44:39.898 reason=combat:cast_lock keys=() target=#1223 小幽灵 dx=110 dy=30 side=back facing=left attackable=True attackable_count=15
+23:44:40.493 reason=combat:cast:群体治愈 keys=('a',) target=#1209 大幽灵 dx=176 dy=-77 side=front facing=right attackable=True attackable_count=12
+23:44:40.503 reason=combat:cast_lock keys=() target=none attackable=0
+23:44:41.088 reason=combat:hold_attack keys=() target=none attackable=13
+23:44:41.317 reason=combat:cast:群体治愈 keys=('a',) target=#1244 小幽灵 dx=-61 dy=-96 side=back facing=right attackable=True attackable_count=15
+23:44:41.326 reason=combat:cast_lock keys=() target=none attackable=0
+23:44:41.912 reason=combat:hold_attack keys=() target=none attackable=10
+23:44:42.793 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=12
+23:44:42.800 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=12
+23:44:42.850 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=12
+23:44:42.856 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=12
+23:44:42.907 reason=combat:teleport_eval keys=() target=none attackable=12
+23:44:43.293 reason=combat:aoe_reposition keys=('left',) target=none attackable=11
+23:44:45.878 reason=combat:cast:群体治愈 keys=('a',) target=#1209 大幽灵 dx=-8 dy=-83 side=back facing=right attackable=True attackable_count=11
+23:44:45.887 reason=combat:cast_lock keys=() target=#1209 大幽灵 dx=-8 dy=-83 side=back facing=right attackable=True attackable_count=11
+23:44:46.477 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:46.790 reason=combat:aoe_reposition keys=('right',) target=none attackable=12
+23:44:47.353 reason=combat:cast:群体治愈 keys=('a',) target=#1270 大幽灵 dx=-196 dy=42 side=front facing=left attackable=True attackable_count=17
+23:44:47.370 reason=combat:cast_lock keys=() target=#1270 大幽灵 dx=-196 dy=42 side=front facing=left attackable=True attackable_count=17
+23:44:47.943 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:44:51.567 reason=combat:cast:群体治愈 keys=('a',) target=#1296 小幽灵 dx=-129 dy=30 side=back facing=right attackable=True attackable_count=12
+23:44:51.577 reason=combat:cast_lock keys=() target=#1296 小幽灵 dx=-129 dy=30 side=back facing=right attackable=True attackable_count=12
+23:44:52.161 reason=combat:hold_attack keys=() target=none attackable=8
+23:44:55.572 reason=combat:cast:群体治愈 keys=('a',) target=#1270 大幽灵 dx=-148 dy=48 side=front facing=left attackable=True attackable_count=5
+23:44:55.582 reason=combat:cast_lock keys=() target=#1270 大幽灵 dx=-148 dy=48 side=front facing=left attackable=True attackable_count=5
+23:44:56.158 reason=combat:hold_attack keys=() target=none attackable=5
+23:44:56.352 reason=combat:cast:群体治愈 keys=('a',) target=#1166 大幽灵 dx=-203 dy=50 side=front facing=left attackable=True attackable_count=7
+23:44:56.361 reason=combat:cast_lock keys=() target=#1166 大幽灵 dx=-203 dy=50 side=front facing=left attackable=True attackable_count=7
+23:44:56.956 reason=combat:hold_attack keys=() target=none attackable=4
+23:44:57.140 reason=combat:cast:群体治愈 keys=('a',) target=#1166 大幽灵 dx=-197 dy=50 side=front facing=left attackable=True attackable_count=8
+23:44:57.150 reason=combat:cast_lock keys=() target=#1166 大幽灵 dx=-197 dy=50 side=front facing=left attackable=True attackable_count=8
+23:44:57.734 reason=combat:hold_attack keys=() target=none attackable=0
+23:44:57.975 reason=combat:cast:群体治愈 keys=('a',) target=#1320 大幽灵 dx=76 dy=-76 side=back facing=left attackable=True attackable_count=11
+23:44:57.987 reason=combat:cast_lock keys=() target=#1320 大幽灵 dx=76 dy=-76 side=back facing=left attackable=True attackable_count=11
+23:44:58.587 reason=combat:hold_attack keys=() target=none attackable=0
+23:44:58.929 reason=combat:cast:群体治愈 keys=('a',) target=#1320 大幽灵 dx=-18 dy=-97 side=front facing=left attackable=True attackable_count=10
+23:44:58.939 reason=combat:cast_lock keys=() target=#1320 大幽灵 dx=-18 dy=-97 side=front facing=left attackable=True attackable_count=10
+23:44:59.525 reason=combat:hold_attack keys=() target=none attackable=7
+23:44:59.864 reason=combat:cast:群体治愈 keys=('a',) target=#1320 大幽灵 dx=-57 dy=-78 side=front facing=left attackable=True attackable_count=9
+23:44:59.879 reason=combat:cast_lock keys=() target=#1320 大幽灵 dx=-57 dy=-78 side=front facing=left attackable=True attackable_count=9
+23:45:01.547 reason=combat:cast:群体治愈 keys=('a',) target=#1320 大幽灵 dx=147 dy=-76 side=front facing=right attackable=True attackable_count=9
+23:45:01.557 reason=combat:cast_lock keys=() target=#1320 大幽灵 dx=147 dy=-76 side=front facing=right attackable=True attackable_count=9
+23:45:02.138 reason=combat:hold_attack keys=() target=none attackable=6
+23:45:02.217 reason=combat:cast:群体治愈 keys=('a',) target=#1331 大幽灵 dx=108 dy=48 side=front facing=right attackable=True attackable_count=8
+23:45:02.237 reason=combat:cast_lock keys=() target=#1331 大幽灵 dx=108 dy=48 side=front facing=right attackable=True attackable_count=8
+23:45:02.807 reason=combat:hold_attack keys=() target=none attackable=8
+23:45:07.502 reason=combat:cast:群体治愈 keys=('a',) target=#1348 大幽灵 dx=186 dy=49 side=front facing=right attackable=True attackable_count=9
+23:45:07.511 reason=combat:cast_lock keys=() target=#1348 大幽灵 dx=186 dy=49 side=front facing=right attackable=True attackable_count=9
+23:45:08.090 reason=combat:hold_attack keys=() target=none attackable=6
+23:45:08.230 reason=combat:cast:群体治愈 keys=('a',) target=#1348 大幽灵 dx=162 dy=50 side=front facing=right attackable=True attackable_count=9
+23:45:08.240 reason=combat:cast_lock keys=() target=#1348 大幽灵 dx=162 dy=50 side=front facing=right attackable=True attackable_count=9
+23:45:09.008 reason=combat:cast:群体治愈 keys=('a',) target=#1348 大幽灵 dx=62 dy=49 side=front facing=right attackable=True attackable_count=13
+23:45:09.016 reason=combat:cast_lock keys=() target=#1348 大幽灵 dx=62 dy=49 side=front facing=right attackable=True attackable_count=13
+23:45:09.600 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:45:09.798 reason=combat:cast:群体治愈 keys=('a',) target=#1347 大幽灵 dx=-139 dy=47 side=front facing=left attackable=True attackable_count=8
+23:45:09.808 reason=combat:cast_lock keys=() target=#1347 大幽灵 dx=-139 dy=47 side=front facing=left attackable=True attackable_count=8
+23:45:10.394 reason=combat:hold_attack keys=() target=none attackable=9
+23:45:10.547 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=12
+23:45:10.554 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=12
+23:45:10.591 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=12
+23:45:10.602 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=12
+23:45:10.649 reason=combat:teleport_eval keys=() target=none attackable=12
+23:45:11.687 reason=combat:cast:群体治愈 keys=('a',) target=#1376 小幽灵 dx=-195 dy=-89 side=back facing=right attackable=True attackable_count=11
+23:45:11.696 reason=combat:cast_lock keys=() target=#1376 小幽灵 dx=-195 dy=-89 side=back facing=right attackable=True attackable_count=11
+23:45:12.279 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:45:15.250 reason=combat:cast:群体治愈 keys=('a',) target=#1356 大幽灵 dx=70 dy=-74 side=back facing=left attackable=True attackable_count=12
+23:45:15.260 reason=combat:cast_lock keys=() target=#1356 大幽灵 dx=70 dy=-74 side=back facing=left attackable=True attackable_count=12
+23:45:15.849 reason=combat:hold_attack keys=() target=none attackable=8
+23:45:15.978 reason=combat:cast:群体治愈 keys=('a',) target=#1356 大幽灵 dx=77 dy=-71 side=back facing=left attackable=True attackable_count=10
+23:45:15.992 reason=combat:cast_lock keys=() target=#1356 大幽灵 dx=77 dy=-71 side=back facing=left attackable=True attackable_count=10
+23:45:16.589 reason=combat:hold_attack keys=() target=none attackable=9
+23:45:16.745 reason=combat:cast:群体治愈 keys=('a',) target=#1340 大幽灵 dx=-172 dy=49 side=front facing=left attackable=True attackable_count=9
+23:45:16.755 reason=combat:cast_lock keys=() target=#1340 大幽灵 dx=-172 dy=49 side=front facing=left attackable=True attackable_count=9
+23:45:17.349 reason=combat:hold_attack keys=() target=none attackable=10
+23:45:17.550 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=12
+23:45:17.566 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=12
+23:45:17.600 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=12
+23:45:17.606 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=12
+23:45:17.654 reason=combat:teleport_eval keys=() target=none attackable=11
+23:45:18.187 reason=combat:cast:群体治愈 keys=('a',) target=#1356 大幽灵 dx=98 dy=-71 side=front facing=right attackable=True attackable_count=12
+23:45:18.196 reason=combat:cast_lock keys=() target=#1356 大幽灵 dx=98 dy=-71 side=front facing=right attackable=True attackable_count=12
+23:45:18.785 reason=combat:hold_attack keys=() target=none attackable=11
+23:45:18.907 reason=combat:cast:群体治愈 keys=('a',) target=#1340 大幽灵 dx=57 dy=49 side=back facing=left attackable=True attackable_count=16
+23:45:18.916 reason=combat:cast_lock keys=() target=#1340 大幽灵 dx=57 dy=49 side=back facing=left attackable=True attackable_count=16
+23:45:19.510 reason=combat:hold_attack keys=() target=none attackable=14
+23:45:22.138 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=13
+23:45:22.144 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=13
+23:45:22.168 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=13
+23:45:22.175 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=11
+23:45:22.225 reason=combat:teleport_eval keys=() target=none attackable=11
+23:45:26.010 reason=combat:potion_hold keys=() target=none attackable=12
+23:45:29.625 reason=combat:potion_hold keys=() target=none attackable=12
+23:45:35.436 reason=combat:potion_hold keys=() target=none attackable=9
+23:45:42.035 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=8
+23:45:42.041 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=8
+23:45:42.062 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=8
+23:45:42.082 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=8
+23:45:42.273 reason=combat:cast:群体治愈 keys=('a',) target=#1475 大幽灵 dx=-199 dy=48 side=front facing=left attackable=True attackable_count=10
+23:45:42.286 reason=combat:cast_lock keys=() target=#1475 大幽灵 dx=-199 dy=48 side=front facing=left attackable=True attackable_count=10
+23:45:42.878 reason=combat:hold_attack keys=() target=none attackable=0
+23:45:43.730 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=11
+23:45:43.739 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=11
+23:45:43.765 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=11
+23:45:43.779 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=11
+23:45:43.843 reason=combat:cast:群体治愈 keys=('a',) target=#1476 大幽灵 dx=-170 dy=-78 side=back facing=right attackable=True attackable_count=10
+23:45:43.853 reason=combat:cast_lock keys=() target=#1476 大幽灵 dx=-170 dy=-78 side=back facing=right attackable=True attackable_count=10
+23:45:44.441 reason=combat:hold_attack keys=() target=none attackable=0
+23:45:44.804 reason=combat:cast:群体治愈 keys=('a',) target=#1476 大幽灵 dx=-107 dy=-78 side=front facing=left attackable=True attackable_count=12
+23:45:44.819 reason=combat:cast_lock keys=() target=#1476 大幽灵 dx=-107 dy=-78 side=front facing=left attackable=True attackable_count=12
+23:45:45.411 reason=combat:cast:群体治愈 keys=('a',) target=#1460 小幽灵 dx=-180 dy=30 side=front facing=left attackable=True attackable_count=9
+23:45:45.420 reason=combat:cast_lock keys=() target=#1460 小幽灵 dx=-173 dy=30 side=front facing=left attackable=True attackable_count=9
+23:45:46.006 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:45:46.277 reason=combat:cast:群体治愈 keys=('a',) target=#1374 大幽灵 dx=118 dy=47 side=front facing=right attackable=True attackable_count=11
+23:45:46.289 reason=combat:cast_lock keys=() target=#1374 大幽灵 dx=118 dy=47 side=front facing=right attackable=True attackable_count=11
+23:45:46.891 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:45:52.109 reason=combat:potion_hold keys=() target=none attackable=8
+23:45:57.177 reason=combat:cast:群体治愈 keys=('a',) target=#1493 大幽灵 dx=-58 dy=47 side=front facing=left attackable=True attackable_count=6
+23:45:57.192 reason=combat:cast_lock keys=() target=#1493 大幽灵 dx=-58 dy=47 side=front facing=left attackable=True attackable_count=6
+23:45:57.774 reason=combat:hold_attack keys=() target=none attackable=5
+23:45:57.852 reason=combat:cast:群体治愈 keys=('a',) target=#1374 大幽灵 dx=140 dy=59 side=back facing=left attackable=True attackable_count=4
+23:45:57.861 reason=combat:cast_lock keys=() target=#1374 大幽灵 dx=140 dy=59 side=back facing=left attackable=True attackable_count=4
+23:45:58.453 reason=combat:hold_attack keys=() target=none attackable=3
+23:45:58.618 reason=combat:cast:群体治愈 keys=('a',) target=#1493 大幽灵 dx=-125 dy=49 side=front facing=left attackable=True attackable_count=5
+23:45:58.628 reason=combat:cast_lock keys=() target=#1493 大幽灵 dx=-125 dy=49 side=front facing=left attackable=True attackable_count=5
+23:45:59.210 reason=combat:hold_attack keys=() target=none attackable=5
+23:45:59.360 reason=combat:cast:群体治愈 keys=('a',) target=#1493 大幽灵 dx=-139 dy=48 side=front facing=left attackable=True attackable_count=6
+23:45:59.370 reason=combat:cast_lock keys=() target=#1493 大幽灵 dx=-139 dy=48 side=front facing=left attackable=True attackable_count=6
+23:45:59.955 reason=combat:hold_attack keys=() target=none attackable=2
+23:46:19.470 reason=combat:cast:群体治愈 keys=('a',) target=#1562 小幽灵 dx=61 dy=-95 side=front facing=right attackable=True attackable_count=13
+23:46:19.480 reason=combat:cast_lock keys=() target=#1562 小幽灵 dx=61 dy=-95 side=front facing=right attackable=True attackable_count=13
+23:46:20.069 reason=combat:hold_attack keys=() target=none attackable=8
+23:46:20.178 reason=combat:cast:群体治愈 keys=('a',) target=#1537 小幽灵 dx=-71 dy=-95 side=back facing=right attackable=True attackable_count=9
+23:46:20.187 reason=combat:cast_lock keys=() target=#1537 小幽灵 dx=-71 dy=-95 side=back facing=right attackable=True attackable_count=9
+23:46:20.768 reason=combat:hold_attack keys=() target=none attackable=9
+23:46:21.043 reason=combat:cast:群体治愈 keys=('a',) target=#1537 小幽灵 dx=-41 dy=-95 side=back facing=right attackable=True attackable_count=12
+23:46:21.053 reason=combat:cast_lock keys=() target=#1537 小幽灵 dx=-41 dy=-95 side=back facing=right attackable=True attackable_count=12
+23:46:21.628 reason=combat:hold_attack keys=() target=none attackable=9
+23:46:27.880 reason=combat:cast:群体治愈 keys=('a',) target=#1597 小幽灵 dx=-122 dy=30 side=back facing=right attackable=True attackable_count=3
+23:46:27.890 reason=combat:cast_lock keys=() target=#1597 小幽灵 dx=-122 dy=30 side=back facing=right attackable=True attackable_count=3
+23:46:28.474 reason=combat:hold_attack_empty keys=() target=none attackable=0
+23:46:29.074 reason=combat:cast:群体治愈 keys=('a',) target=#1593 小幽灵 dx=-83 dy=26 side=back facing=right attackable=True attackable_count=4
+23:46:29.083 reason=combat:cast_lock keys=() target=#1593 小幽灵 dx=-83 dy=26 side=back facing=right attackable=True attackable_count=4
+23:46:29.662 reason=combat:hold_attack keys=() target=none attackable=4
+23:46:29.756 reason=combat:cast:群体治愈 keys=('a',) target=#1601 小幽灵 dx=-181 dy=30 side=back facing=right attackable=True attackable_count=5
+23:46:29.766 reason=combat:cast_lock keys=() target=#1601 小幽灵 dx=-181 dy=30 side=back facing=right attackable=True attackable_count=5
+23:46:30.356 reason=combat:hold_attack keys=() target=none attackable=2
+23:46:32.326 reason=combat:cast:群体治愈 keys=('a',) target=#1609 大幽灵 dx=4 dy=40 side=center facing=right attackable=True attackable_count=4
+23:46:32.336 reason=combat:cast_lock keys=() target=#1609 大幽灵 dx=4 dy=40 side=center facing=right attackable=True attackable_count=4
+23:46:32.930 reason=combat:hold_attack keys=() target=none attackable=2
+23:46:34.278 reason=combat:potion_hold keys=() target=none attackable=4
+23:46:35.444 reason=combat:potion_hold keys=() target=none attackable=2
+23:46:41.330 reason=combat:cast:群体治愈 keys=('a',) target=#1618 大幽灵 dx=74 dy=52 side=back facing=left attackable=True attackable_count=9
+23:46:41.339 reason=combat:cast_lock keys=() target=#1618 大幽灵 dx=74 dy=52 side=back facing=left attackable=True attackable_count=9
+23:46:41.946 reason=combat:hold_attack keys=() target=none attackable=7
+23:46:50.848 reason=combat:potion_hold keys=() target=none attackable=14
+23:47:04.173 reason=combat:potion_hold keys=() target=none attackable=16
+23:47:05.067 reason=combat:cast:群体治愈 keys=('a',) target=#1610 大幽灵 dx=4 dy=-76 side=center facing=right attackable=True attackable_count=19
+23:47:05.077 reason=combat:cast_lock keys=() target=#1610 大幽灵 dx=4 dy=-76 side=center facing=right attackable=True attackable_count=19
+23:47:05.657 reason=combat:hold_attack_empty keys=() target=none attackable=0

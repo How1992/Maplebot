@@ -978,16 +978,35 @@ def combat_teleport() -> str:
     aoe.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
     aoe.set_teleport_config(tp_cfg)
     aoe.set_teleport_available(True)
+    # 落点后能让 3 只目标全部入框的站位才允许瞬移。
     targets = [
-        _monster(250.0, track_id=1),
+        _monster(260.0, track_id=1),
         _monster(300.0, track_id=2),
-        _monster(350.0, track_id=3),
+        _monster(325.0, track_id=3),
     ]
     aoe_res = aoe.update(_world(targets), 1.0)
     if aoe_res.reason != "combat:teleport" or aoe_res.skill != "aoe":
         raise AssertionError(f"AoE 聚怪走位应优先触发瞬移: {aoe_res}")
     if aoe_res.aoe_stand_x is None:
         raise AssertionError("AoE 瞬移应携带目标站位")
+    # 落点后无法覆盖足够目标的 AoE 瞬移（原 250/300/350 跳后仅 2 只入框）必须拒绝，
+    # 回退普通走路，避免「瞬移完成后立刻 out_of_range 交还」的无收益空跳。
+    bad_aoe = _combat()
+    bad_aoe.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
+    bad_aoe.set_teleport_config(tp_cfg)
+    bad_aoe.set_teleport_available(True)
+    bad_targets = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    bad_res = bad_aoe.update(_world(bad_targets), 1.0)
+    if bad_res.reason.startswith("combat:teleport") or (
+        bad_res.request is not None and "e" in bad_res.request.keys
+    ):
+        raise AssertionError(f"落点后目标未入框的无收益瞬移应被拒绝: {bad_res}")
+    if bad_res.reason != "aoe_reposition" or bad_res.request is None:
+        raise AssertionError(f"拒绝无收益瞬移后应回退 AoE 走位: {bad_res}")
 
     # 攻击后摇内不得瞬移（按键会被吞、白耗冷却）
     recovery = _combat()
@@ -1151,8 +1170,8 @@ def skill_modes_generic() -> str:
 
 
 def travel_flash_hold_policy() -> str:
-    """行进途中策略：默认允许停下清单个目标；关闭开关时按最小目标数停步；
-    刚出招后的闪白等待（flash_hold）在 traveling=True 时也不被截断。"""
+    """行进途中策略：默认不为零散单怪停步；显式开启才停；
+    闪白等待（flash_hold）仅按已知伤害估算触发、与前摇并行计时、traveling 不截断。"""
     def profile(**overrides) -> dict:
         data = _profile()
         data["combat"]["flash_hold_sec"] = 0.5
@@ -1161,23 +1180,37 @@ def travel_flash_hold_policy() -> str:
         return data
 
     one = [_monster(60.0, track_id=1)]
-    # 1) 默认 travel_allow_single_attack=True：移动途中 1 怪也停下出招
-    c1 = _combat(profile=profile())
+    # 1) 显式开启 travel_allow_single_attack=True：移动途中 1 怪也停下出招
+    c1 = _combat(profile=profile(travel_allow_single_attack=True))
     c1.set_traveling(True)
     r1 = c1.update(_world(one), 1.0)
     if r1.skill != "normal" or not r1.reason.startswith("cast:"):
-        raise AssertionError(f"默认移动途中应允许停下清单个目标: {r1}")
+        raise AssertionError(f"显式开启单目标停步后移动途中应停下清单个目标: {r1}")
 
-    # 2) travel_allow_single_attack=False：1 怪不停步交还 Patrol
-    c2 = _combat(profile=profile(travel_allow_single_attack=False, travel_stop_min_targets=2))
+    # 2) 默认/关闭 travel_allow_single_attack：即使 travel_stop_min_targets=1，
+    #    1 只零散目标也不停步交还 Patrol。
+    prof_off = profile(travel_allow_single_attack=False, travel_stop_min_targets=1)
+    c2 = _combat(profile=prof_off)
+    if c2._travel_allow_single:  # noqa: SLF001
+        raise AssertionError("travel_allow_single_attack=false 应关闭单目标停步")
     c2.set_traveling(True)
     r2 = c2.update(_world(one), 1.0)
     if r2.reason != "out_of_range" or r2.active:
         raise AssertionError(f"关闭单目标停步时 1 怪应继续行进: {r2}")
 
-    # 3) traveling=True 刚出招后怪闪白漏检：flash_hold 窗口内保持掌权等待恢复，
-    #    不得被 traveling 早退截断。
-    c3 = _combat(profile=profile())
+    # 3) 已配置逐技能伤害估算 + 刚出招后闪白漏检：flash_hold 窗口内保持掌权等待恢复，
+    #    不得被 traveling 早退截断；窗口到期后必须交还。
+    known = profile(
+        travel_allow_single_attack=True,
+        blind_recast={
+            "enabled": False,
+            "window_sec": 1.2,
+            "max_casts": 3,
+            "move_tolerance_px": 20.0,
+            "skill_damage_pct": {"normal": 40.0},
+        },
+    )
+    c3 = _combat(profile=known)
     c3.set_traveling(True)
     cast = c3.update(_world(one), 1.0)
     if cast.skill != "normal":
@@ -1185,8 +1218,87 @@ def travel_flash_hold_policy() -> str:
     flashed = _monster(60.0, attackable=False, track_id=1)
     hold = c3.update(_world([flashed]), 1.45)
     if not hold.active or hold.reason != "hold_attack":
-        raise AssertionError(f"traveling 刚出招后的闪白等待不得被截断: {hold}")
-    return "traveling 默认允许清单怪/可配置最小目标数/闪白等待不被提前截断"
+        raise AssertionError(f"已知伤害估算下的闪白等待不得被截断: {hold}")
+    expired = c3.update(_world([flashed]), 1.51)
+    if expired.active:
+        raise AssertionError(f"flash_hold（与前摇取 max）到期后不得继续原地等待: {expired}")
+
+    # 4) 未知 skill_damage_pct：不得把命中目标无条件当存活，没目标时不得 hold_attack_empty；
+    #    即使目标闪白漏检，也不得被 flash_hold 拖住离台。
+    c4 = _combat(profile=profile(travel_allow_single_attack=True))
+    c4.set_traveling(True)
+    if not c4.update(_world(one), 1.0).reason.startswith("cast:"):
+        raise AssertionError("未知伤害用例应先出招")
+    gone = c4.update(_world([]), 1.45)
+    if gone.active or gone.reason in ("hold_attack_empty", "hold_attack", "teleport_eval"):
+        raise AssertionError(f"未知伤害击杀后不得无条件保留目标原地罚站: {gone}")
+
+    c5 = _combat(profile=profile(travel_allow_single_attack=True))
+    c5.set_traveling(True)
+    c5.update(_world(one), 1.0)
+    flashed_gone = c5.update(_world([flashed]), 1.45)
+    if flashed_gone.active:
+        raise AssertionError(f"未知伤害不得靠 flash_hold 拖住已无攻击目标的离台: {flashed_gone}")
+    return "默认不停零散单怪/已知伤害闪白等待不截断且与前摇并行到期/未知伤害不罚站"
+
+
+def combat_teleport_landing_and_eval() -> str:
+    """瞬移落点校验 + 落地短期评估窗；赶路瞬移不触发 recently_engaged。"""
+    tp_cfg = {
+        "enabled": True,
+        "key": "e",
+        "horizontal_dist_px": 130.0,
+        "min_confirm_dist_px": 40.0,
+        "press_sec": 0.05,
+        "press_min_sec": 0.05,
+        "press_max_sec": 0.05,
+        "confirm_sec": 0.25,
+        "cooldown_sec": 0.6,
+        "cooldown_min_sec": 0.6,
+        "cooldown_max_sec": 0.6,
+        "walk_edge_margin_px": 30.0,
+        "walk_min_dist_px": 260.0,
+        "walk_speed_scale_min": 0.8,
+        "walk_prefer_margin_px": 8.0,
+        "guard_sec": 0.35,
+        "direction_pre_hold_sec": 0.0,
+        "up_pre_hold_sec": 0.0,
+        "up_post_hold_sec": 0.0,
+    }
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_teleport_config(tp_cfg)
+    combat.set_teleport_available(True)
+    far = _monster(300.0, track_id=9)
+    tp = combat.update(_world([far]), 1.0)
+    if tp.reason != "combat:teleport":
+        raise AssertionError(f"应触发追怪瞬移: {tp}")
+    if combat.recently_engaged(1.05):
+        raise AssertionError("仅瞬移（未出招）不得算作 recently_engaged，避免赶路被离台冻结")
+    # 按键 0.05s 结束；1.06 进入短期评估窗，目标暂失也不立刻交还。
+    ended = combat.update(_world([]), 1.06)
+    if not ended.active or ended.reason != "teleport_eval":
+        raise AssertionError(f"落地后目标暂失应先进入短期有效出招评估窗: {ended}")
+    # 评估窗内即使 traveling 关闭单目标停步，框内目标也应完成一次有效出招。
+    combat.set_traveling(True)
+    cast = combat.update(_world([_monster(60.0, track_id=3)]), 1.12)
+    if cast.skill != "normal" or not cast.reason.startswith("cast:"):
+        raise AssertionError(f"评估窗内 traveling 也应完成有效出招评估: {cast}")
+    # 评估窗与攻击宽限都过期且无目标后交还。
+    after = combat.update(_world([]), 1.6)
+    if after.active:
+        raise AssertionError(f"评估窗到期后仍无目标应交还 Patrol: {after}")
+
+    # 真实出招才触发 recently_engaged，窗口按 departure_quiet_sec 到期。
+    prof = _profile()
+    prof["combat"]["departure_quiet_sec"] = 0.6
+    atk = _combat(profile=prof)
+    atk.update(_world([_monster(60.0, track_id=1)]), 1.0)
+    if not atk.recently_engaged(1.1):
+        raise AssertionError("真实出招后 departure_quiet_sec 内 recently_engaged 应为 True")
+    if atk.recently_engaged(1.61):
+        raise AssertionError("超过 departure_quiet_sec 后 recently_engaged 应为 False")
+    return "落点校验拒绝无收益瞬移；落地评估窗防瞬移-交还乒乓；recently_engaged 仅认真实出招"
 
 
 def combat_teleport_guard() -> str:
@@ -1691,6 +1803,7 @@ def blind_recast_bridges_flash() -> str:
 
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
+    ("combat_teleport_landing_eval", combat_teleport_landing_and_eval),
     ("combat_teleport_job_gate", combat_teleport_job_gate),
     ("skill_modes", skill_modes_generic),
     ("travel_flash", travel_flash_hold_policy),

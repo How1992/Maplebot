@@ -226,6 +226,9 @@ class Combat:
         # 瞬移位移识别窗截止时刻：发键时覆盖按键序列，结束后额外保留 guard_sec 宽限，
         # 防止感知滞后把一次瞬移的大位移拆成多帧到位时误触发击退守卫。
         self._teleport_guard_until = 0.0
+        # 瞬移按键序列结束后的短期有效出招评估窗：落地后目标短暂离开微调区时
+        # 先完成一次出招评估，不立刻交还 Patrol 造成「瞬移-交还」乒乓。
+        self._teleport_eval_until = 0.0
         self._last_teleport_at = float("-inf")
         self._last_teleport_direction = ""
         self._teleport_landing_safe = None
@@ -262,6 +265,8 @@ class Combat:
         self._blind_plat: int | None = None
         self._blind_until = 0.0
         self._blind_count = 0
+        # 闪白延长等待的绝对截止时刻：与前摇锁并行计时（取 max），绝不串行叠加。
+        self._flash_hold_until = 0.0
         # 闪白漏检辅助选技：单体可选但群攻框内还有近期闪白漏检目标时改选群攻，
         # 不新增空放（仍需 ≥1 个可攻击目标）也不改变单次施法节奏。
         self._flash_assist_enabled = bool(self._params.get("flash_assist_enabled", False))
@@ -271,13 +276,12 @@ class Combat:
         self._flash_assist_max_misses = max(
             0, int(self._params.get("flash_assist_max_misses", 8))
         )
-        # 闪白延长等待：刚出招且按估算仍有存活目标时，原地等闪白恢复再续招（不盲放），
-        # 避免 hold_attack_sec 到期就把还站在框里的受伤怪交给 Patrol 走掉。
+        # 闪白延长等待：仅当技能配置了逐技能估算伤害且累计伤害 < 100% 时才延长等待，
+        # 未知伤害不无条件保留命中目标（否则每次出招都会无差别罚站，拖慢离台）。
         self._flash_hold_sec = max(0.0, float(self._params.get("flash_hold_sec", 0.0)))
-        # 行进途中的战斗策略（配置化）：默认不强行一刀切屏蔽所有非群攻目标，
-        # 允许停下清掉框内目标（避免为赶回上层路线而无视脚下怪物挨打）；
-        # 若把 travel_allow_single_attack 设为 false，则仅当框内目标数 ≥ travel_stop_min_targets 才停步。
-        self._travel_allow_single = bool(self._params.get("travel_allow_single_attack", True))
+        # 行进途中的战斗策略（配置化）：默认不停步清单个零散目标（优先清有价值怪簇），
+        # 避免移动途中被单怪反复拽停打断助跑；需要时可显式开启 travel_allow_single_attack。
+        self._travel_allow_single = bool(self._params.get("travel_allow_single_attack", False))
         self._travel_stop_min = max(1, int(self._params.get("travel_stop_min_targets", 1)))
 
     # ---- 只读状态 -------------------------------------------------------
@@ -311,16 +315,17 @@ class Combat:
     def set_traveling(self, active: bool) -> None:
         """寻路移动途中（Navigator 正在执行路线）：是否愿意停步出招由配置决定。
 
-        ``travel_allow_single_attack``（默认 True）为真时框内有目标就停下清掉；
-        为假时仅当框内目标数 ≥ ``travel_stop_min_targets`` 才停步（保持群攻/清扫节奏）。
+        ``travel_allow_single_attack``（默认 False）为真时框内有目标就停下清掉；
+        为假时至少需要 ``max(2, travel_stop_min_targets)`` 只目标（有价值的怪簇）才停步，
+        避免移动途中被零散单怪反复拽停打断助跑。
         """
         self._traveling = bool(active)
 
     def _travel_allows(self, choice: SkillChoice) -> bool:
         """行进途中是否允许为当前选技停下出招。"""
-        if len(choice.targets) >= self._travel_stop_min:
-            return True
-        return bool(self._travel_allow_single)
+        if self._travel_allow_single:
+            return len(choice.targets) >= self._travel_stop_min
+        return len(choice.targets) >= max(2, self._travel_stop_min)
 
     def set_teleport_landing_check(self, provider) -> None:
         """注入水平瞬移落点安全检查 ``provider(plat_id, target_x) -> bool``。
@@ -436,24 +441,22 @@ class Combat:
         return now < self._teleport_guard_until
 
     def recently_engaged(self, now: float) -> bool:
-        """近期是否刚出招或刚瞬移：供组合根在目标闪白/落地抖动时暂缓离台。
+        """近期是否真实出过招：供组合根在目标闪白时暂缓离台。
 
-        窗口 = ``hold_attack_sec + attack_recovery_sec``，全部来自 combat_profile：
-        群体治愈等 AoE 命中后怪物会短暂闪白/漏检、瞬移后估计器也会有 1~2 帧抖动，
-        这段窗口内即使 Combat 暂时交还，也不应让 Patrol 立刻规划去下一平台。
+        只基于真实出招时间 ``_last_attack_at``（窗口取 ``departure_quiet_sec``），
+        常规赶路/走位瞬移不得触发离台冻结，否则跑图节奏会被 ``combat_hold_wait`` 拖死。
         """
         if "departure_quiet_sec" in self._p:
             quiet = max(0.0, float(self._p["departure_quiet_sec"]))
         else:
             quiet = max(
                 0.0,
-                float(self._p["hold_attack_sec"]) + float(self._p["attack_recovery_sec"]),
+                float(self._p.get("hold_attack_sec", 0.0)) + float(self.attack_recovery_sec),
             )
         last_attack = float(self._last_attack_at)
         if last_attack != last_attack or last_attack < -1e12:  # NaN 或初始 -inf
             last_attack = -1e18
-        last = max(last_attack, float(self._last_teleport_at))
-        return (float(now) - last) <= quiet
+        return (float(now) - last_attack) <= quiet
 
     def teleport_cooldown_remaining(self, now: float) -> float:
         """瞬移物理冷却剩余秒数（供组合根与 Navigator 同步，避免交还后白按）。"""
@@ -592,6 +595,7 @@ class Combat:
         self._blind_plat = None
         self._blind_until = 0.0
         self._blind_count = 0
+        self._flash_hold_until = 0.0
 
     def release_control(self) -> None:
         """正常交还 Patrol：只清瞬态，保留技能冷却、前摇锁与防抖截止时刻。
@@ -663,6 +667,10 @@ class Combat:
             # 没有任何融合目标：在 hold-attack 宽限内继续掌权原地等受击闪白恢复。
             if self._in_hold_attack(now) or self._flash_hold_active(world, now):
                 return self._decision(True, None, "hold_attack_empty")
+            if self._in_teleport_eval(now):
+                # 瞬移按键刚结束：给感知/目标位置一个短期有效出招评估窗，
+                # 不因落地瞬间目标暂离视野就立刻交还 Patrol。
+                return self._decision(True, None, "teleport_eval")
             self._clear_target()
             return self._decision(False, None, "no_target")
 
@@ -690,7 +698,12 @@ class Combat:
                 if pref_choice is not None:
                     choice = pref_choice
                     aoe_stand = pref_stand
-            if self._traveling and choice is not None and not self._travel_allows(choice):
+            if (
+                self._traveling
+                and choice is not None
+                and not self._travel_allows(choice)
+                and not self._in_teleport_eval(now)
+            ):
                 # 移动途中配置为不停步时：交还 Patrol 继续沿路线推进。
                 return self._decision(False, None, "out_of_range")
         if choice is None:
@@ -699,7 +712,9 @@ class Combat:
             # 若先判 traveling 会直接把刚打完/闪白中的怪交给 Patrol 走掉。
             if self._flash_hold_active(world, now):
                 return self._decision(True, None, "hold_attack")
-            if self._traveling:
+            # 瞬移落地后的短期评估窗内继续走常规评估（追怪/微调/出招），不提前交还；
+            # 窗口结束后仍移动途中才按 traveling 策略退出。
+            if self._traveling and not self._in_teleport_eval(now):
                 # 移动途中刚出招后的 hold-attack 宽限/补刀窗口同样不得被截断（保留原地续打）。
                 if self._in_hold_attack(now):
                     return self._decision(True, None, "hold_attack")
@@ -733,6 +748,8 @@ class Combat:
                 return chase
             if self._in_hold_attack(now):
                 return self._decision(True, None, "hold_attack")
+            if self._in_teleport_eval(now):
+                return self._decision(True, None, "teleport_eval")
             self._clear_target()
             return self._decision(False, None, "out_of_range")
 
@@ -841,11 +858,19 @@ class Combat:
             self._damage.pop(tid, None)
             self._damage_at.pop(tid, None)
 
+    def _in_teleport_eval(self, now: float) -> bool:
+        """瞬移按键结束后的短期出招评估窗是否仍生效。"""
+        return float(now) < self._teleport_eval_until
+
     def _flash_hold_active(self, world: WorldState, now: float) -> bool:
-        """闪白延长等待是否生效：仅原地、刚出招、且按估算仍有存活目标。"""
+        """闪白延长等待是否生效：仅原地、刚出招、且按已配置伤害估算仍有存活目标。
+
+        有效截止时刻与前摇锁并行（``max(cast_lock_sec, flash_hold_sec)``），
+        不在前摇结束后再串行叠一段原地空等。
+        """
         if self._flash_hold_sec <= 0.0 or not self._blind_ids:
             return False
-        if now - self._last_attack_at > self._flash_hold_sec:
+        if self._flash_hold_until <= 0.0 or now > self._flash_hold_until:
             self._clear_blind()
             return False
         if self._blind_plat is None or world.plat_id != self._blind_plat:
@@ -866,7 +891,11 @@ class Combat:
         world: WorldState,
         now: float,
     ) -> None:
-        """正常出招后记录各目标累计估算伤害，供闪白/遮挡时判断能否盲续放/延长等待。"""
+        """正常出招后记录各目标累计估算伤害，供闪白/遮挡时判断能否盲续放/延长等待。
+
+        未知伤害（未配置 ``skill_damage_pct``）不写入必存活目标：无法判断是否已击杀时
+        不能无条件保留全部命中目标，否则每次出招都会无差别原地罚站、拖慢离台与巡逻。
+        """
         if not (self._blind_enabled or self._flash_hold_sec > 0.0):
             return
         self._prune_damage(now)
@@ -883,10 +912,7 @@ class Combat:
                 self._damage_at[tid] = now
                 if total < 100.0:
                     survivors.append(tid)
-            elif self._flash_hold_sec > 0.0:
-                # 未配置逐技能伤害估算：保守认为刚打到的目标仍可能存活，仅在 flash_hold
-                # 窗口内保持掌权等待闪白恢复/补刀（不参与盲续放的伤害累计）。
-                survivors.append(tid)
+            # detail_known=False：不把未知是否存活的目标写入 _blind_ids。
         self._blind_ids = tuple(survivors)
         self._blind_skill_name = skill.name if survivors else ""
         self._blind_x = float(world.wx)
@@ -894,6 +920,11 @@ class Combat:
         self._blind_plat = world.plat_id
         self._blind_until = now + self._blind_window
         self._blind_count = 0
+        # 闪白等待与前摇锁并行计时：取两者较大值作为绝对截止时刻，绝不串行叠加。
+        if survivors and self._flash_hold_sec > 0.0:
+            self._flash_hold_until = now + max(skill.cast_lock_sec, self._flash_hold_sec)
+        else:
+            self._flash_hold_until = 0.0
 
     def _try_blind_recast(
         self, world: WorldState, targets: list[MonsterTarget], now: float
@@ -1338,6 +1369,8 @@ class Combat:
             aoe_stand_x=stand.x,
             prefer_teleport=True,
             tolerance=max(1.0, float(self._p["aoe_scan_step_px"])),
+            targets=targets,
+            min_targets=required,
         )
         if tp is not None:
             return tp, stand
@@ -1368,6 +1401,7 @@ class Combat:
         self._teleport_press_sec = 0.0
         self._teleport_x0 = 0.0
         self._teleport_dir = 0
+        self._teleport_eval_until = 0.0
 
     def _teleport_toward(
         self,
@@ -1380,6 +1414,8 @@ class Combat:
         aoe_stand_x: float | None = None,
         prefer_teleport: bool = False,
         tolerance: float = 0.0,
+        targets: list[MonsterTarget] | None = None,
+        min_targets: int = 0,
     ) -> CombatDecision | None:
         """追怪 / AoE 走位距离足够远时，用一次同平台水平瞬移替代逐帧走路。
 
@@ -1388,7 +1424,8 @@ class Combat:
         - 聚怪/AoE（``prefer_teleport=True``）：放宽到
           ``horizontal_dist_px + max(walk_prefer_margin_px, tolerance)``，
           且预测落点不得越过目标超过 ``tolerance``。
-        任一条件不满足（或拿不到平台边界）返回 None，回退原来的方向键走路。
+        发起前还会校验落点处目标（或目标簇）仍处于技能射程/追击可达预期内，
+        不可收益的瞬移直接返回 None 回退走路，避免「瞬移后立刻 out_of_range 交还」。
         """
         if self._nav_rooted:
             return None
@@ -1420,9 +1457,19 @@ class Combat:
         )
         if direction == 0:
             return None
+        distance = float(cfg["horizontal_dist_px"])
+        if not self._teleport_landing_worthwhile(
+            direction,
+            distance,
+            target=target,
+            skill_name=skill,
+            targets=targets,
+            min_targets=min_targets,
+        ):
+            return None
         if self._teleport_landing_safe is not None:
             # 与 horizontal_teleport_direction() 同一坐标基准：用已校验有限值的 eff_x（cur_x）。
-            land_x = cur_x + direction * float(cfg["horizontal_dist_px"])
+            land_x = cur_x + direction * distance
             try:
                 if not bool(self._teleport_landing_safe(int(world.plat_id), land_x)):
                     return None
@@ -1468,6 +1515,67 @@ class Combat:
             aoe_stand_x=aoe_stand_x,
         )
 
+    def _teleport_landing_worthwhile(
+        self,
+        direction: int,
+        distance: float,
+        *,
+        target: MonsterTarget | None = None,
+        skill_name: str = "",
+        targets: list[MonsterTarget] | None = None,
+        min_targets: int = 0,
+    ) -> bool:
+        """校验瞬移落点是否值得发起：目标/目标簇在落点附近仍处于射程或可达预期内。
+
+        - 追击目标：落点后必须更靠近目标，且目标落入任一技能框或仍在追击可达范围内；
+        - AoE/聚怪：按落点重算技能框内可攻击目标数，必须达到所需门槛（否则跳完就丢目标）。
+        """
+        if target is not None:
+            try:
+                old_dx = float(target.dx)
+                dy = float(target.dy)
+                facing = str(target.facing)
+            except (TypeError, ValueError):
+                return True
+            new_dx = old_dx - float(direction) * float(distance)
+            if abs(new_dx) >= abs(old_dx) - 1e-6:
+                return False
+            for spec in self._skills.skills:
+                if spec.allows(target) and _offset_in_box(spec.box, new_dx, dy, facing):
+                    return True
+            chase_range = float(self._p.get("chase_range_px", 0.0) or 0.0)
+            return chase_range > 0.0 and abs(new_dx) <= chase_range + 1e-6
+        spec = self._skills.get(skill_name) if skill_name else None
+        if spec is None or not targets:
+            return True
+        player_cx = _player_cx(targets)
+        if player_cx is None:
+            return True
+        landing_x = float(player_cx) + float(direction) * float(distance)
+        required = int(min_targets)
+        if required <= 0:
+            required = (
+                max(1, int(spec.aoe_min_targets))
+                if spec.mode in (MODE_AOE, MODE_COEXIST)
+                else 1
+            )
+        box = spec.box
+        count = 0
+        for item in targets:
+            if not item.attackable:
+                continue
+            dy = float(item.dy)
+            if dy > box.reach_y_up or dy < -box.reach_y_down:
+                continue
+            dx = float(item.cx) - landing_x
+            right_ok = dx <= box.reach_x and dx >= -box.behind_x
+            left_ok = (-dx) <= box.reach_x and (-dx) >= -box.behind_x
+            if right_ok or left_ok:
+                count += 1
+                if count >= required:
+                    return True
+        return count >= required
+
     def _tick_teleport_confirm(
         self, world: WorldState, now: float
     ) -> CombatDecision | None:
@@ -1503,8 +1611,12 @@ class Combat:
             )
             return self._decision(True, request, "combat:teleport_hold")
         # 按键序列结束：直接交回常规追怪/攻击决策，不再等待位移确认窗；
-        # 冷却 + 位移识别窗防止连按和击退误判。
+        # 冷却 + 位移识别窗防止连按和击退误判。同时开启短期有效出招评估窗：
+        # 落地后目标短暂离开微调区时先完成一次出招评估，不立刻交还造成瞬移-交还乒乓。
         self._clear_teleport_active()
+        confirm_sec = max(0.0, float(cfg.get("confirm_sec", 0.0)))
+        if confirm_sec > 0.0:
+            self._teleport_eval_until = max(self._teleport_eval_until, now + confirm_sec)
         return None
 
     # ---- 同平台一维聚怪定位（Clustering / Cluster Lure） ----------------
@@ -1611,13 +1723,25 @@ class Combat:
             self._cluster_abort_until = now + float(params.lure_cooldown_sec)
             return None
         if params.use_teleport:
+            tp_skill = next(
+                (
+                    skill.name
+                    for skill in self._skills.skills
+                    if skill.mode in (MODE_AOE, MODE_COEXIST)
+                    and now >= self._cooldowns.get(skill.name, 0.0)
+                ),
+                "",
+            )
             tp = self._teleport_toward(
                 world,
                 delta,
                 now,
+                skill=tp_skill,
                 aoe_stand_x=float(plan.stand_x),
                 prefer_teleport=True,
                 tolerance=arrive_tol,
+                targets=targets,
+                min_targets=1,
             )
             if tp is not None:
                 return tp
@@ -1663,3 +1787,14 @@ def _player_cx(targets: list[MonsterTarget]) -> float | None:
     for target in targets:
         return target.cx - target.dx
     return None
+
+
+def _offset_in_box(box, dx: float, dy: float, facing: str) -> bool:
+    """给定相对偏移与朝向判断是否落在技能判定框内（与 ``in_skill_box`` 同口径）。"""
+    forward = dx if facing == "right" else (-dx if facing == "left" else abs(dx))
+    if facing in ("right", "left"):
+        if forward > box.reach_x or forward < -box.behind_x:
+            return False
+    elif abs(dx) > box.reach_x:
+        return False
+    return -box.reach_y_down <= dy <= box.reach_y_up

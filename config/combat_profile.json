@@ -53,11 +53,11 @@
     "stand_max_vy_px": 40.0,
     "min_targets": 1,
     "hold_attack_sec": 0.7,
-    "departure_quiet_sec": 1.1,
+    "departure_quiet_sec": 0.6,
     "flash_assist_enabled": true,
     "flash_assist_max_obs_age_sec": 0.75,
     "flash_assist_max_misses": 8,
-    "flash_hold_sec": 0.5,
+    "flash_hold_sec": 0.0,
     "blind_recast": {
       "enabled": false,
       "window_sec": 1.4,
@@ -203,7 +203,7 @@
         "aoe_min_targets": 1
       }
     ],
-    "travel_allow_single_attack": true,
+    "travel_allow_single_attack": false,
     "travel_stop_min_targets": 1
   }
 }
