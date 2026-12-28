@@ -300,6 +300,19 @@ def gate_extrapolated() -> str:
     return "extrapolated=True -> attackable=False / is_fresh=False"
 
 
+def gate_dying_not_fresh() -> str:
+    """dying / dead 框即使其余字段新鲜，is_fresh 也必须为 False。"""
+    for state in ("dying", "dead"):
+        item = _monster(700.0, 400.0)
+        item["state"] = state
+        target = _fusion().resolve(_world(), _packet([item])).monsters[0]
+        if target["is_fresh"]:
+            raise AssertionError(f"state={state} 不得判 is_fresh=True: {target}")
+        if target["attackable"] or target["gate_reason"] != "dying":
+            raise AssertionError(f"state={state} 必须禁攻并标记 dying: {target}")
+    return "dying/dead -> is_fresh=False / attackable=False"
+
+
 def gate_misses() -> str:
     """misses 超过阈值即禁攻（防打尸体 / 空挥）。"""
     ok = _monster(700.0, 400.0)
@@ -518,6 +531,7 @@ _OFFLINE_TESTS = (
     ("gate_ok", gate_usable_frame),
     ("gate_bridged", gate_bridged_frame),
     ("gate_extrapolated", gate_extrapolated),
+    ("gate_dying", gate_dying_not_fresh),
     ("gate_misses", gate_misses),
     ("gate_stale", gate_stale_observation),
     ("gate_no_vision", gate_without_vision),

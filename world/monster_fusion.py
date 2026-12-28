@@ -373,8 +373,14 @@ class MonsterFusion:
         misses = int(item.get("misses", 0))
         extrapolated = bool(item.get("extrapolated", False))
         state = str(item.get("state", "live")).strip().lower()
-        # is_fresh 只认真实模型命中：外推帧不刷新 obs_ts，自然在时效门禁上过期。
-        is_fresh = (not extrapolated) and obs_age <= self._max_age and misses <= self._max_misses
+        # is_fresh 只认真实模型命中：外推帧不刷新 obs_ts，自然在时效门禁上过期；
+        # dying/dead 尸体框永远不判新鲜，不能对外继续表现为活怪。
+        is_fresh = (
+            state not in ("dying", "dead")
+            and (not extrapolated)
+            and obs_age <= self._max_age
+            and misses <= self._max_misses
+        )
 
         if anchor is None:
             # 没有角色锚点：用画面坐标占位，dx/dy 记为 0 并显式标记不可攻击。

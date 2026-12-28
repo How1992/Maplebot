@@ -258,6 +258,7 @@ class YoloDetector:
     def __init__(self, profile: dict, *, session=None) -> None:
         self._conf = float(profile["conf_threshold"])
         self._iou = float(profile["nms_iou"])
+        self._cross_iou = float(profile.get("cross_class_nms_iou", self._iou))
         self._max_det = max(1, int(profile["max_det"]))
         self._model_path = resolve_model_file(Path(str(profile["model_path"])))
         self._imgsz_fallback = int(profile["imgsz"])
@@ -275,6 +276,10 @@ class YoloDetector:
         self._tensor: np.ndarray | None = None
         self._canvas_geometry: tuple[int, int, int, int] | None = None
         self._class_names = self._load_class_names(str(profile.get("meta_path") or ""))
+        meta_nc = self._load_meta_nc(str(profile.get("meta_path") or ""))
+        if meta_nc is None and self._class_names:
+            meta_nc = len(self._class_names)
+        self._expected_channels = 4 + int(meta_nc) if meta_nc and int(meta_nc) > 0 else None
         self.active_providers: tuple[str, ...] = tuple(
             str(name) for name in (getattr(self._session, "get_providers", lambda: ())() or ())
         )
@@ -403,18 +408,40 @@ class YoloDetector:
             return {index: str(value) for index, value in enumerate(names)}
         return {}
 
-    def _load_class_names(self, meta_path: str) -> dict[int, str]:
-        """类别名来源：显式 meta_path → 模型旁 model_meta.json → ONNX 内嵌 metadata。"""
+    def _meta_candidates(self, meta_path: str) -> list[Path]:
         candidates: list[Path] = []
         if meta_path:
             candidates.append(Path(meta_path))
         candidates.append(self._model_path.with_name("model_meta.json"))
         seen: set[str] = set()
+        unique: list[Path] = []
         for target in candidates:
             key = str(target)
             if key in seen:
                 continue
             seen.add(key)
+            unique.append(target)
+        return unique
+
+    def _load_meta_nc(self, meta_path: str) -> int | None:
+        """从模型元数据读取类别总数 ``nc``（orientation 判定优先于锚点数）。"""
+        for target in self._meta_candidates(meta_path):
+            try:
+                payload = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(payload, dict):
+                try:
+                    nc = int(payload.get("nc", 0))
+                except (TypeError, ValueError):
+                    nc = 0
+                if nc > 0:
+                    return nc
+        return None
+
+    def _load_class_names(self, meta_path: str) -> dict[int, str]:
+        """类别名来源：显式 meta_path → 模型旁 model_meta.json → ONNX 内嵌 metadata。"""
+        for target in self._meta_candidates(meta_path):
             try:
                 payload = json.loads(target.read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -513,10 +540,22 @@ class YoloDetector:
         if rows < 5 and cols < 5:
             return ()
         # 兼容两种导出版式：[4+nc, anchors]（Ultralytics 默认）与 [anchors, 4+nc]。
-        if cols < 5 <= rows:
-            raw = raw.T
-        elif rows < cols and not (rows < 5 <= cols):
-            raw = raw.T
+        # 有模型类别数 nc 时按 4+nc 精确判轴，避免 anchors < 4+nc 时被大小关系误导转置。
+        expected = self._expected_channels
+        if expected is not None and expected >= 5:
+            if rows == expected and cols != expected:
+                raw = raw.T
+            elif cols == expected:
+                pass
+            elif cols < 5 <= rows:
+                raw = raw.T
+            elif rows < cols:
+                raw = raw.T
+        else:
+            if cols < 5 <= rows:
+                raw = raw.T
+            elif rows < cols:
+                raw = raw.T
         if raw.shape[0] == 0 or raw.shape[1] < 5:
             return ()
         boxes = raw[:, :4]
@@ -557,7 +596,7 @@ class YoloDetector:
         )
 
     def _nms(self, xyxy: np.ndarray, conf: np.ndarray, cls: np.ndarray) -> list[int]:
-        """按类贪心 NMS；返回按置信度降序、截断到 ``max_det`` 的下标。"""
+        """按类贪心 NMS + 可选跨类高重叠抑制；返回置信度降序、截断 ``max_det`` 的下标。"""
         keep: list[int] = []
         for value in np.unique(cls):
             index = np.nonzero(cls == value)[0]
@@ -571,7 +610,18 @@ class YoloDetector:
                 ious = _iou(xyxy[current], xyxy[rest])
                 index = rest[ious <= self._iou]
         keep.sort(key=lambda item: -float(conf[item]))
-        return keep[: self._max_det]
+        if self._cross_iou <= 0.0 or len(keep) <= 1:
+            return keep[: self._max_det]
+        final: list[int] = []
+        for current in keep:
+            if final:
+                ious = _iou(xyxy[current], xyxy[np.asarray(final, dtype=np.intp)])
+                if bool(np.any(ious >= self._cross_iou)):
+                    continue
+            final.append(current)
+            if len(final) >= self._max_det:
+                break
+        return final
 
 
 def _iou(box: np.ndarray, others: np.ndarray) -> np.ndarray:

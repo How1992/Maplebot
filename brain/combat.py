@@ -754,7 +754,8 @@ class Combat:
             return self._decision(False, None, "not_grounded")
 
         targets = self._targets(world)
-        if targets:
+        if any(self._alive_target_clue(target) for target in targets):
+            # 只认真实存活线索；dying/dead/过期/漏检超限框不得刷新目标时间与评估窗。
             self._last_target_seen_at = float(now)
             self._teleport_eval_empty_since = 0.0
 
@@ -1138,6 +1139,21 @@ class Combat:
         if world.rope_id is not None:
             return False
         return abs(float(world.vy)) <= self._p["stand_max_vy_px"]
+
+    def _alive_target_clue(self, target: MonsterTarget) -> bool:
+        """是否构成有效存活目标线索（供 hold_attack / 瞬移空落点评估窗刷新）。"""
+        if str(target.state or "live").strip().lower() in ("dying", "dead"):
+            return False
+        if target.obs_age > self._flash_assist_max_age:
+            return False
+        if target.misses > self._flash_assist_max_misses:
+            return False
+        if target.attackable:
+            return True
+        if target.gate_reason == "extrapolated":
+            clue_window = min(self._flash_assist_max_age, self._teleport_eval_flash_sec)
+            return target.obs_age <= clue_window + 1e-9
+        return False
 
     def _targets(self, world: WorldState) -> list[MonsterTarget]:
         """索敌不按当前平台横向边界过滤：隔壁/上下层小平台（P13/P14/P15 等）的怪

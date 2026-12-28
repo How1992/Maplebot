@@ -2000,8 +2000,56 @@ def blind_recast_bridges_flash() -> str:
     return "闪白盲续放 1 次后按估算击杀停止 / 位移后不续放"
 
 
+def dying_or_stale_does_not_refresh_clues() -> str:
+    """dying/dead 与过期框不得刷新 _last_target_seen_at/评估窗，也不得阻塞空落点确认。"""
+    c = _combat()
+    c._teleport_eval_until = 3.0  # noqa: SLF001
+    dying = _monster(60.0, track_id=1)
+    dying.update(
+        state="dying",
+        attackable=False,
+        is_fresh=False,
+        gate_reason="dying",
+        extrapolated=False,
+        misses=0,
+        obs_age=0.0,
+    )
+    c.update(_world([dying]), 1.0)
+    if c._last_target_seen_at > -1e12:  # noqa: SLF001
+        raise AssertionError("dying 框不得刷新 _last_target_seen_at")
+    if c._teleport_eval_empty_since != 0.0:  # noqa: SLF001
+        raise AssertionError("dying 框不得清零评估窗空确认起点")
+    confirm = 2.0 * float(c._p.get("cast_lock_poll_sec", 0.05))
+    if c._teleport_eval_confirmed_empty(1.0):  # noqa: SLF001
+        raise AssertionError("空落点首次确认应只记录起点")
+    if not c._teleport_eval_confirmed_empty(1.0 + confirm + 0.02):  # noqa: SLF001
+        raise AssertionError("dying 框不得阻塞瞬移空落点评估确认")
+
+    c2 = _combat()
+    c2._teleport_eval_until = 3.0  # noqa: SLF001
+    stale = _monster(60.0, track_id=2)
+    stale.update(
+        attackable=False,
+        gate_reason="extrapolated",
+        extrapolated=True,
+        is_fresh=False,
+        misses=2,
+        obs_age=0.9,
+    )
+    c2.update(_world([stale]), 1.0)
+    if c2._last_target_seen_at > -1e12:  # noqa: SLF001
+        raise AssertionError("过期 extrapolated 框不得刷新目标线索时间")
+
+    c3 = _combat()
+    c3.update(_world([_monster(60.0, track_id=3)]), 1.0)
+    if abs(c3._last_target_seen_at - 1.0) > 1e-9:  # noqa: SLF001
+        raise AssertionError("有效 attackable 存活目标应刷新目标线索时间")
+    return "dying/dead 与过期框不刷新线索、不阻塞空落点确认；存活目标正常刷新"
+
+
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
+    ("dying_clue", dying_or_stale_does_not_refresh_clues),
     ("combat_teleport_landing_eval", combat_teleport_landing_and_eval),
     ("combat_teleport_job_gate", combat_teleport_job_gate),
     ("skill_modes", skill_modes_generic),

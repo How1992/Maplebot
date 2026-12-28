@@ -342,6 +342,61 @@ def fusion_blocks_stale() -> str:
     return f"obs_age={item['obs_age']:.2f}s -> stale_observation"
 
 
+def live_to_dying_cross_class() -> str:
+    """live→dying 跨类应续原 track_id，死亡态不复活且缩短回收。"""
+    tracker = MonsterTracker(params=_mot_params(), dying_ids={9})
+    first = tracker.update(_packet([_monster(700.0, cls=0)], 1.0))
+    if len(first) != 1:
+        raise AssertionError(f"首帧应建 1 条活怪轨迹: {first}")
+    dying_det = _monster(700.0, cls=9)  # state=live 但 cls 属于 dying_ids
+    second = tracker.update(_packet([dying_det], 1.0 + _FRAME))
+    if len(second) != 1 or second[0]["track_id"] != first[0]["track_id"]:
+        raise AssertionError(f"dying 类应关联旧 live 轨迹而不是裂轨: {second}")
+    if second[0]["state"] != "dying" or tracker.created != 1:
+        raise AssertionError(f"跨类关联后应单向转 dying 且不新建轨迹: {second} created={tracker.created}")
+    # 闪帧又识别为 live：死亡态单向收敛，不得复活
+    back_live = _monster(700.0, cls=0)
+    third = tracker.update(_packet([back_live], 1.0 + 2 * _FRAME))
+    if third[0]["state"] != "dying":
+        raise AssertionError(f"dying 轨迹不得复活为 live: {third}")
+    # 另一个不带 dying_ids 的 tracker：item state=dying 也应能跨类关联
+    plain = _tracker()
+    plain.update(_packet([_monster(700.0, cls=0)], 1.0))
+    item_dying = _monster(700.0, cls=9)
+    item_dying["state"] = "dying"
+    linked = plain.update(_packet([item_dying], 1.0 + _FRAME))
+    if len(linked) != 1 or linked[0]["track_id"] != 1 or linked[0]["state"] != "dying":
+        raise AssertionError(f"item.state=dying 应跨类关联旧轨迹: {linked}")
+    # dying_recycle_sec 默认取 recycle_buffer 一半(测试参数 0.2s)，早于活怪 0.4s 回收
+    aged = tracker.update(_packet([], 1.0 + 2 * _FRAME + 0.21))
+    if aged or tracker.recycled != 1:
+        raise AssertionError(f"dying 轨迹应按更短保留窗回收: aged={aged} recycled={tracker.recycled}")
+    return "live→dying 续 track_id、死亡态不复活、dying 轨迹缩短回收"
+
+
+def rebased_batch_does_not_refresh() -> str:
+    """batch_rebased/未推进 frame_id 的旧框不得给 MOT 轨迹重置 misses。"""
+    tracker = _tracker()
+    first = tracker.update(_packet([_monster(700.0)], 1.0))
+    if first[0]["hits"] != 1 or first[0]["misses"] != 0:
+        raise AssertionError(f"首帧命中计数错误: {first}")
+    rebased = _packet([_monster(700.0)], 1.0 + _FRAME)
+    rebased.vision.reset_reason = "batch_rebased"
+    second = tracker.update(rebased)
+    if second[0]["misses"] != 1 or second[0]["hits"] != 1:
+        raise AssertionError(f"batch_rebased 旧框不得刷新命中: {second}")
+    fresh = _packet([_monster(700.0)], 1.0 + 2 * _FRAME)
+    third = tracker.update(fresh)
+    if third[0]["misses"] != 0 or third[0]["hits"] != 2:
+        raise AssertionError(f"新批次应正常恢复命中: {third}")
+    repeated = _packet([_monster(700.0)], 1.0 + 3 * _FRAME)
+    repeated.vision.batch_frame_id = fresh.vision.batch_frame_id
+    fourth = tracker.update(repeated)
+    if fourth[0]["misses"] != 1 or fourth[0]["hits"] != 2:
+        raise AssertionError(f"frame_id 未推进的旧批次不得刷新命中: {fourth}")
+    return "batch_rebased 与重复 frame_id 批次只增 misses，不刷新 hits/last_ts"
+
+
 def reset_clears() -> str:
     tracker = _tracker()
     tracker.update(_packet([_monster(700.0)], 1.0))
@@ -409,6 +464,8 @@ _OFFLINE_TESTS = (
     ("recycle_new", recycle_new_track),
     ("recycle_time", recycle_confirmed_by_time),
     ("death", death_disappears),
+    ("dying_cross", live_to_dying_cross_class),
+    ("rebased_batch", rebased_batch_does_not_refresh),
     ("fusion_ok", fusion_consumes_tracks),
     ("fusion_extrapolated", fusion_blocks_extrapolated),
     ("fusion_stale", fusion_blocks_stale),

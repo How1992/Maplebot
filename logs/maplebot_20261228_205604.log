@@ -1,0 +1,92 @@
+12-28 20:56:04.700 [INFO ] [runtime] 进程启动 argv=['--hud']
+12-28 20:56:04.702 [INFO ] [runtime] OpenCV 线程数 = 1（MAPLEBOT_CV_THREADS 可覆盖）
+12-28 20:56:04.724 [INFO ] [stdout] [ScreenCapture] GPU 独立捕获不可用，回退 GDI: capture client geometry unavailable
+12-28 20:56:05.728 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 51x72, 特征: 29x22
+12-28 20:56:05.731 [INFO ] [stdout] [run] YOLO 推理执行器: DmlExecutionProvider+CPUExecutionProvider
+12-28 20:56:05.731 [INFO ] [stdout] [run] 状态栏读取: HSV 10Hz 快通道已启用（OCR 未接时自动降级）
+12-28 20:56:05.731 [INFO ] [stdout] [info] 测谎/掉线弹窗模板缺失（降级）: []
+12-28 20:56:05.731 [INFO ] [stdout] [info] 小地图符文模板缺失（降级）: template_missing:rune_minimap.png
+12-28 20:56:05.740 [INFO ] [stdout] [run] 异常看门狗已启用: {'enabled': True, 'reason': 'init', 'escapes': 0, 'stopped': False, 'replans_in_window': 0, 'samples': 0, 'zero_kill': True, 'heartbeat': {'enabled': True, 'fired': False, 'seen_tick': False, 'tick_stall_sec': 6.0}}
+12-28 20:56:05.740 [INFO ] [stdout] [run] 断线重连: 8 步 auto=False
+12-28 20:56:05.740 [INFO ] [runtime] 主循环启动
+12-28 20:56:05.741 [INFO ] [stdout] [run] LKVM 共享内存输出: name='LocalKVM_Frame_v1' pid=7748 slot=6221824B @ 30fps
+12-28 20:56:05.748 [INFO ] [mcp] MCP 诊断服务已启动 http://127.0.0.1:8765/mcp
+12-28 20:56:05.748 [INFO ] [stdout] [run] MCP 诊断服务: http://127.0.0.1:8765/mcp （只读快照/日志/画面 + 白名单指令）
+12-28 20:56:05.748 [INFO ] [stdout] [run] 已进入待命状态：采集/共享内存/外部接管已启动；点控制面板“恢复运行”开始巡逻/打怪（或下次加 --autostart）
+12-28 20:56:05.898 [INFO ] [stdout] [run] 急停热键 = Ctrl+F12
+12-28 20:56:05.898 [INFO ] [stdout] [run] OverrideGuard 监听 127.0.0.1:47653 (NDJSON, OVERRIDE=90 租约)
+12-28 20:56:05.898 [INFO ] [stdout] [run] 采集源协商: wgc:gdi-fallback 1366x768@60（实测取帧见 MCP capture_status.pump_fps）
+12-28 20:56:05.899 [INFO ] [stdout] [run] mode=single source=wgc transport=sendinput obs_lag=-0.002 dry=False hud=True 航点=0 个
+12-28 20:56:05.899 [INFO ] [stdout] [run] 单机标定文件: P:\trae\Maplebot\config\mode_profiles\single.json（生效 profile: active_single.json）
+12-28 20:56:05.899 [WARN ] [stdout] [warn] 当前地图没有配置航点（config/waypoints.json）；识别到地图后将优先按 spawn_profile 从 data/spawns 自动生成，仍无数据则按 no_waypoint 停手
+12-28 20:56:13.510 [INFO ] [stdout] [状态OCR] 独立进程已启动 pid=912，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-28 20:56:13.565 [INFO ] [stdout] [地图OCR] 独立进程已启动 pid=17620，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-28 20:56:14.685 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:56:14.685 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 20:56:15.576 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 20:56:15.576 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 20:56:15.594 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'地铁一号线<第4地区>' -> 103000105
+12-28 20:56:16.786 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:56:16.786 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 20:56:17.360 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 20:56:17.360 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 20:56:27.824 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:56:27.824 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 20:56:28.399 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 20:56:28.399 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 20:56:38.894 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:56:38.895 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 20:57:01.121 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 20:57:01.122 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 20:57:11.571 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:57:11.571 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 20:57:33.883 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 20:57:33.883 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 20:57:44.318 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:57:44.318 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 20:58:06.687 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 20:58:06.687 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 20:58:17.148 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:58:17.148 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 20:58:39.558 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 20:58:39.558 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 20:58:50.028 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:58:50.028 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 20:59:12.325 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 20:59:12.325 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 20:59:22.791 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:59:22.791 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 20:59:45.052 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 20:59:45.052 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 20:59:55.534 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 20:59:55.535 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 21:00:17.771 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 21:00:17.771 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 21:00:28.233 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 21:00:28.234 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 21:00:51.193 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 21:00:51.194 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 21:01:01.752 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 21:01:01.753 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 21:01:24.147 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 21:01:24.147 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 21:01:34.611 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 21:01:34.611 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 21:01:56.900 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 21:01:56.901 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 21:02:07.353 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 21:02:07.354 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 21:02:29.591 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 21:02:29.591 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 21:02:40.091 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 21:02:40.092 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 21:03:02.373 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-28 21:03:02.374 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-28 21:03:12.869 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-28 21:03:12.869 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-28 21:03:27.848 [ERROR] [runtime] 急停 reason=hud_closed
+12-28 21:03:28.351 [INFO ] [mcp] MCP 诊断服务已停止
+12-28 21:03:28.351 [INFO ] [runtime] 主循环停止
+12-28 21:03:29.276 [INFO ] [stdout] [replay] 已保存 0 帧 -> logs\replays\unknown_20261228_210329_hud_closed.jsonl
+12-28 21:03:29.276 [INFO ] [stdout] [replay] 已清理 1 个旧现场（最多保留 20 个）
+12-28 21:03:29.277 [INFO ] [stdout] [exit] tag=hud_closed plans=0 ticks=0

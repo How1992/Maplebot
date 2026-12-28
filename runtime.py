@@ -2199,6 +2199,7 @@ class BotRuntime:
         self._sync_teleport_cooldown(now)
         self._check_stand_threshold_consistency()
         self._warn_unrestricted_skill_targets()
+        self._warn_aoe_single_lockout()
 
         # T6.3 击退检测：突变且不在合法跳跃/爬绳/瞬移步骤中 → 进入恢复守卫。
         step = self._navigator.current_step()
@@ -3588,6 +3589,40 @@ class BotRuntime:
             "combat",
             "当前技能无 target_names 限制（适配所有目标；若技能只对特定怪物生效请配置白名单，否则无效目标会计入 aoe_min_targets）",
             skills=joined,
+        )
+
+    def _warn_aoe_single_lockout(self) -> None:
+        """启动诊断：高优先级 aoe_only 门槛=1 时提示低优先级单体可能无法收尾。"""
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        book = getattr(combat, "skills", None) if combat is not None else None
+        skills = tuple(getattr(book, "skills", ()) or ())
+        if not skills:
+            return
+        aoe_ones = [
+            skill
+            for skill in skills
+            if str(getattr(skill, "mode", "")) == "aoe_only"
+            and int(getattr(skill, "aoe_min_targets", 0)) <= 1
+        ]
+        if not aoe_ones:
+            return
+        locked = [
+            str(skill.name)
+            for skill in skills
+            if str(getattr(skill, "mode", "")) == "single_only"
+            and any(int(skill.priority) < int(aoe.priority) for aoe in aoe_ones)
+        ]
+        if not locked:
+            return
+        detail = f"aoe_only门槛=1：{'、'.join(str(s.name) for s in aoe_ones)}；低优先级单体：{'、'.join(locked)}"
+        self._log_once(
+            "skill_aoe_single_lockout",
+            detail,
+            WARN,
+            "combat",
+            "启动诊断：高优先级 aoe_only 将 aoe_min_targets 设为 1，低优先级单体技能可能无法收尾，请确认优先级/门槛配置",
+            detail=detail,
         )
 
     def _apply_teleport_to_combat(self) -> None:

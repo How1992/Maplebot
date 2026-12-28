@@ -100,6 +100,9 @@ class VisionAdapter:
         self._attack_tolerance = max(0.0, float(self._profile["attack_bridge_tolerance_px"]))
         self._hud_rect = tuple(float(value) for value in self._profile["hud_exclusion_rect"])
         self._exclude_minimap = bool(self._profile["exclude_minimap"])
+        self._exclusion_overlap_ratio = max(
+            0.0, min(1.0, float(self._profile.get("exclusion_overlap_ratio", 0.35)))
+        )
         # 类角色自动解析：类别名来自模型旁边的 model_meta.json，换新模型不用手改 id。
         roles = resolve_class_roles(self._profile, getattr(self._detector, "class_names", None))
         self._monster_ids = frozenset(roles["monsters"])
@@ -228,7 +231,7 @@ class VisionAdapter:
         if batch is None:
             view.reset_reason = view.reset_reason or "no_batch"
             return
-        if self._is_stale(batch):
+        if self._is_stale(batch, float(packet.ts)):
             self._drop_batch(view)
             return
         if not bridge_valid:
@@ -243,7 +246,7 @@ class VisionAdapter:
         # 等下一批 YOLO 结果重新对齐——避免整帧清空怪物框造成“红框/空框”交替闪烁。
         resolved = self._bridge.offset_for(batch.frame_id)
         if resolved is None:
-            if self._is_stale(batch):
+            if self._is_stale(batch, float(packet.ts)):
                 self._drop_batch(view)
                 return
             view.batch_ts = batch.ts
@@ -268,10 +271,12 @@ class VisionAdapter:
         self.dropped += 1
         view.reset_reason = "stale_batch"
 
-    def _is_stale(self, batch: _Batch) -> bool:
+    def _is_stale(self, batch: _Batch, packet_ts: float | None = None) -> bool:
         if self._frame_id - batch.frame_id > self._max_bridge_frames:
             return True
-        return (self._clock() - batch.ts) > self._max_age
+        # 与批次取帧时刻同一时间基（packet.ts），不能用墙钟时钟与采集时间相减。
+        now = float(packet_ts) if packet_ts is not None else float(self._clock())
+        return (now - batch.ts) > self._max_age
 
     def _write(
         self,
@@ -293,8 +298,12 @@ class VisionAdapter:
             )
             if box.width <= 0.0 or box.height <= 0.0:
                 continue
-            if _inside(box.cx, box.cy, exclusions):
-                # 五-2：小地图与底部 HUD 矩形必须从怪物推理区域排除。
+            if _inside(box.cx, box.cy, exclusions) or (
+                self._exclusion_overlap_ratio > 0.0
+                and _overlap_ratio(box, exclusions) >= self._exclusion_overlap_ratio
+            ):
+                # 五-2：小地图与底部 HUD 矩形必须从怪物推理区域排除；
+                # 中心点不在排除区但大面积框体落入时同样排除，防止 UI 元素漏进 MOT。
                 continue
             item = {
                 "cls": int(box.cls),
@@ -445,3 +454,19 @@ def _inside(x: float, y: float, rects: tuple[tuple[int, int, int, int], ...]) ->
         if rect_x <= x < rect_x + rect_w and rect_y <= y < rect_y + rect_h:
             return True
     return False
+
+
+def _overlap_ratio(box, rects: tuple[tuple[int, int, int, int], ...]) -> float:
+    """框体落入任一排除区的最大面积占比（同一次并行排除多个矩形时取最大）。"""
+    area = max(0.0, float(box.x2 - box.x1)) * max(0.0, float(box.y2 - box.y1))
+    if area <= 1e-6:
+        return 0.0
+    best = 0.0
+    for rect_x, rect_y, rect_w, rect_h in rects:
+        ix1 = max(float(box.x1), float(rect_x))
+        iy1 = max(float(box.y1), float(rect_y))
+        ix2 = min(float(box.x2), float(rect_x + rect_w))
+        iy2 = min(float(box.y2), float(rect_y + rect_h))
+        inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+        best = max(best, inter / area)
+    return best

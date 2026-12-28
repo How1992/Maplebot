@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -20,17 +21,60 @@ from world.exp_tracker import ExpState, ExpTracker
 
 
 class ExpTrendChart(QtWidgets.QWidget):
-    """迷你每小时获取经验趋势折线图（EXP/h）。"""
+    """经验曲线（每分钟·左右滚动）：横轴时间，纵轴每分钟获得的经验（EXP/m）。"""
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._values: list[float] = []
-        self.setMinimumHeight(110)
+        self._end_wall = time.time()
+        self.setMinimumHeight(160)
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
 
-    def set_values(self, values: list[float]) -> None:
-        self._values = list(values)[-180:]
+    def set_values(self, values: list[float], end_wall: float | None = None) -> None:
+        self._values = [float(value) for value in values][-60:]
+        self._end_wall = time.time() if end_wall is None else float(end_wall)
         self.update()
+
+    @staticmethod
+    def _nice_step(raw: float) -> float:
+        if raw <= 0.0:
+            return 1.0
+        exponent = math.floor(math.log10(raw))
+        base = 10.0 ** exponent
+        fraction = raw / base
+        for nice in (1.0, 2.0, 2.5, 5.0, 10.0):
+            if fraction <= nice + 1e-9:
+                return nice * base
+        return 10.0 * base
+
+    @staticmethod
+    def _fmt_exp_axis(value: float) -> str:
+        if value >= 1e6:
+            text = f"{value / 1e6:.1f}M"
+        elif value >= 1e3:
+            text = f"{value / 1e3:.1f}k"
+        else:
+            text = f"{value:.0f}"
+        return text.replace(".0M", "M").replace(".0k", "k")
+
+    def _time_ticks(self, span: int, plot_width: int) -> list[float]:
+        """按整分钟刻度返回横轴时间点，避免标签随数据起点杂乱偏移。"""
+        if span <= 0:
+            return []
+        max_labels = max(2, int(plot_width // 70))
+        interval_min = 60
+        for candidate in (1, 2, 5, 10, 15, 20, 30, 60):
+            if span / candidate + 1 <= max_labels:
+                interval_min = candidate
+                break
+        interval_sec = interval_min * 60.0
+        first_epoch = self._end_wall - span * 60.0
+        tick = math.ceil(first_epoch / interval_sec) * interval_sec
+        ticks: list[float] = []
+        while tick < self._end_wall - interval_sec * 0.35:
+            ticks.append(tick)
+            tick += interval_sec
+        return ticks
 
     def paintEvent(self, event) -> None:  # noqa: N802
         del event
@@ -40,48 +84,125 @@ class ExpTrendChart(QtWidgets.QWidget):
         painter.setBrush(QtGui.QColor(T.CARD))
         painter.setPen(QtGui.QPen(QtGui.QColor(T.BORDER_SUBTLE), 1))
         painter.drawRoundedRect(rect, T.RADIUS_MD, T.RADIUS_MD)
-        inner = rect.adjusted(14, 14, -14, -14)
-        if len(self._values) < 2:
+        inner = rect.adjusted(14, 12, -14, -10)
+        values = self._values
+        if not values:
             painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
-            painter.drawText(inner, QtCore.Qt.AlignCenter, "暂无趋势数据，开始获得经验后自动绘制")
+            painter.drawText(
+                inner,
+                QtCore.Qt.AlignCenter,
+                "暂无经验曲线数据，开始获得经验后自动绘制",
+            )
             return
-        # 网格
-        grid_pen = QtGui.QPen(QtGui.QColor(T.BORDER_SUBTLE), 1)
-        painter.setPen(grid_pen)
-        for ratio in (0.25, 0.5, 0.75):
-            y = inner.top() + int(inner.height() * ratio)
-            painter.drawLine(inner.left(), y, inner.right(), y)
-        lo = 0.0
-        hi = max(1.0, max(self._values))
-        span = hi - lo
+        label_font = QtGui.QFont(T.FONT_FAMILY_UI, 9)
+        metrics = QtGui.QFontMetrics(label_font)
+        max_value = max(values)
+        step = self._nice_step(max(1.0, max_value / 3.0))
+        upper = step * 3.0
+        tick_labels = [self._fmt_exp_axis(step * i) for i in range(4)]
+        left_width = max(metrics.horizontalAdvance(text) for text in tick_labels) + 10
+        plot = inner.adjusted(left_width, 8, -4, -18)
+        if plot.width() <= 4 or plot.height() <= 4:
+            return
+        painter.setFont(label_font)
+        # 横向网格 + 纵轴经验刻度
+        for i, tick_text in enumerate(tick_labels):
+            y = plot.bottom() - plot.height() * (i / 3.0)
+            grid_color = QtGui.QColor(T.BORDER if i == 0 else T.BORDER_SUBTLE)
+            painter.setPen(QtGui.QPen(grid_color, 1))
+            painter.drawLine(
+                QtCore.QPointF(plot.left(), y), QtCore.QPointF(plot.right(), y)
+            )
+            painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
+            painter.drawText(
+                QtCore.QRectF(inner.left(), y - 8, left_width - 8, 16),
+                int(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter),
+                tick_text,
+            )
+        count = len(values)
+        span = max(1, count - 1)
         points: list[QtCore.QPointF] = []
-        count = len(self._values)
-        for index, value in enumerate(self._values):
-            x = inner.left() + inner.width() * index / max(1, count - 1)
-            y = inner.bottom() - inner.height() * (value - lo) / span
+        for index, value in enumerate(values):
+            if count == 1:
+                x = float(plot.right())
+            else:
+                x = plot.left() + plot.width() * index / span
+            ratio = max(0.0, min(1.0, value / upper))
+            y = plot.bottom() - plot.height() * ratio
             points.append(QtCore.QPointF(x, y))
-        # 面积
-        path = QtGui.QPainterPath()
-        path.moveTo(points[0].x(), float(inner.bottom()))
-        for point in points:
-            path.lineTo(point)
-        path.lineTo(points[-1].x(), float(inner.bottom()))
-        path.closeSubpath()
-        fill = QtGui.QColor(T.ACCENT)
-        fill.setAlpha(42)
-        painter.fillPath(path, fill)
-        # 折线
-        line_path = QtGui.QPainterPath()
-        line_path.moveTo(points[0])
-        for point in points[1:]:
-            line_path.lineTo(point)
-        painter.setPen(QtGui.QPen(QtGui.QColor(T.ACCENT), 2))
-        painter.setBrush(QtCore.Qt.NoBrush)
-        painter.drawPath(line_path)
-        # 末端点
-        painter.setBrush(QtGui.QBrush(QtGui.QColor(T.TEXT_STRONG)))
-        painter.setPen(QtGui.QPen(QtGui.QColor(T.ACCENT), 1))
-        painter.drawEllipse(points[-1], 3.5, 3.5)
+        # 均值虚线
+        mean_value = sum(values) / count
+        if mean_value > 0.0:
+            mean_y = plot.bottom() - plot.height() * max(0.0, min(1.0, mean_value / upper))
+            mean_pen = QtGui.QPen(QtGui.QColor(T.MUTED), 1, QtCore.Qt.DashLine)
+            mean_color = mean_pen.color()
+            mean_color.setAlpha(150)
+            mean_pen.setColor(mean_color)
+            painter.setPen(mean_pen)
+            painter.drawLine(
+                QtCore.QPointF(plot.left(), mean_y),
+                QtCore.QPointF(plot.right(), mean_y),
+            )
+        # 平滑曲线 + 渐变面积
+        if count >= 2:
+            curve = QtGui.QPainterPath()
+            curve.moveTo(points[0])
+            for i in range(count - 1):
+                p0 = points[i - 1] if i > 0 else points[i]
+                p1 = points[i]
+                p2 = points[i + 1]
+                p3 = points[i + 2] if i + 2 < count else p2
+                c1 = QtCore.QPointF(
+                    p1.x() + (p2.x() - p0.x()) / 6.0,
+                    min(
+                        max(p1.y() + (p2.y() - p0.y()) / 6.0, plot.top()),
+                        plot.bottom(),
+                    ),
+                )
+                c2 = QtCore.QPointF(
+                    p2.x() - (p3.x() - p1.x()) / 6.0,
+                    min(
+                        max(p2.y() - (p3.y() - p1.y()) / 6.0, plot.top()),
+                        plot.bottom(),
+                    ),
+                )
+                curve.cubicTo(c1, c2, p2)
+            area = QtGui.QPainterPath(curve)
+            area.lineTo(points[-1].x(), float(plot.bottom()))
+            area.lineTo(points[0].x(), float(plot.bottom()))
+            area.closeSubpath()
+            gradient = QtGui.QLinearGradient(0, plot.top(), 0, plot.bottom())
+            top_color = QtGui.QColor(T.WARNING)
+            top_color.setAlpha(92)
+            bottom_color = QtGui.QColor(T.WARNING)
+            bottom_color.setAlpha(6)
+            gradient.setColorAt(0.0, top_color)
+            gradient.setColorAt(1.0, bottom_color)
+            painter.fillPath(area, gradient)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(QtGui.QPen(QtGui.QColor(T.WARNING), 2))
+            painter.drawPath(curve)
+        else:
+            painter.setBrush(QtGui.QBrush(QtGui.QColor(T.WARNING)))
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.drawEllipse(points[0], 3.5, 3.5)
+        # 横轴时间刻度（整分钟 + 现在）
+        painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
+        for tick_epoch in self._time_ticks(count - 1, plot.width()):
+            offset_min = (tick_epoch - (self._end_wall - (count - 1) * 60.0)) / 60.0
+            x = plot.left() + plot.width() * offset_min / span
+            if x > plot.right() - 44:
+                break
+            painter.drawText(
+                QtCore.QRectF(x - 35, plot.bottom() + 3, 70, 14),
+                int(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop),
+                time.strftime("%H:%M", time.localtime(tick_epoch)),
+            )
+        painter.drawText(
+            QtCore.QRectF(plot.right() - 48, plot.bottom() + 3, 48, 14),
+            int(QtCore.Qt.AlignRight | QtCore.Qt.AlignTop),
+            "现在",
+        )
 
 
 class ExpPanel(QtWidgets.QWidget):
@@ -162,7 +283,7 @@ class ExpPanel(QtWidgets.QWidget):
         header.addWidget(self._pause_button)
         self._reset_button = QtWidgets.QPushButton("重置统计")
         self._reset_button.setObjectName("ghost")
-        self._reset_button.setToolTip("清空本次会话累计、分时效率与每小时经验趋势图（需再次点击确认）")
+        self._reset_button.setToolTip("清空本次会话累计、分时效率与经验曲线（需再次点击确认）")
         self._reset_button.clicked.connect(self._on_reset_clicked)
         header.addWidget(self._reset_button)
         root.addLayout(header)
@@ -210,17 +331,17 @@ class ExpPanel(QtWidgets.QWidget):
         root.addWidget(efficiency)
 
         trend_header = QtWidgets.QHBoxLayout()
-        trend_title = QtWidgets.QLabel("每小时获取经验趋势")
+        trend_title = QtWidgets.QLabel("经验曲线（每分钟·左右滚动）")
         trend_title.setProperty("muted", True)
         trend_header.addWidget(trend_title)
         trend_header.addStretch(1)
-        trend_unit = QtWidgets.QLabel("单位：EXP/h")
-        trend_unit.setProperty("muted", True)
-        trend_header.addWidget(trend_unit)
+        self._trend_avg_label = QtWidgets.QLabel("近60m均 —/m")
+        self._trend_avg_label.setToolTip("最近 60 分钟平均每分钟获得的经验")
+        trend_header.addWidget(self._trend_avg_label)
         root.addLayout(trend_header)
         self._trend = ExpTrendChart()
         self._trend.setToolTip(
-            "按滚动 1 小时窗口统计的每小时经验获取量（EXP/h）；会话不足 1 小时时按会话至今折算"
+            "横轴为最近 60 分钟的实际时间（右端为现在），纵轴为每分钟获得的经验（EXP/m）；虚线为区间均值"
         )
         root.addWidget(self._trend, 1)
 
@@ -381,4 +502,9 @@ class ExpPanel(QtWidgets.QWidget):
         self._metric_labels["avg"].setText(self._fmt_exp_rate(state.avg_rate_exp))
         for label in self._metric_labels.values():
             label.setToolTip(label.text())
-        self._trend.set_values(self.tracker.hourly_trend())
+        values = self.tracker.minute_gains()
+        self._trend.set_values(values, time.time())
+        if values:
+            self._trend_avg_label.setText(f"近60m均 {sum(values) / len(values):,.0f}/m")
+        else:
+            self._trend_avg_label.setText("近60m均 —/m")

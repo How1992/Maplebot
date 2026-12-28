@@ -1893,11 +1893,13 @@ def exp_panel_ui() -> str:
             if "%" in text:
                 raise AssertionError(f"{key} 不应显示百分比: {text}")
         if not panel._trend._values:
-            raise AssertionError("趋势图应已有每小时经验样本点")
-        if abs(panel._trend._values[-1] - 2000.0 * 3600.0) > 1e-6:
+            raise AssertionError("经验曲线应已有每分钟样本点")
+        if abs(panel._trend._values[-1] - 2000.0) > 1e-6:
             raise AssertionError(
-                f"趋势图应为每小时经验（EXP/h）而不是累计值: {panel._trend._values[-1]}"
+                f"经验曲线纵轴应为每分钟获得的经验（EXP）: {panel._trend._values[-1]}"
             )
+        if "近60m均" not in panel._trend_avg_label.text():
+            raise AssertionError(f"曲线右上角应显示近60m均值: {panel._trend_avg_label.text()}")
         # 暂停统计：切换按钮并冻结收益
         panel.toggle_suspended()
         if panel._pause_button.text() != "恢复统计":

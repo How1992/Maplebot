@@ -114,6 +114,7 @@ class ExpTracker:
         self._max_exp: float | None = None
         self._exp_pct: float | None = None
         self._kills = 0
+        self._minute_buckets: dict[int, float] = {}
         self._last_point_sec: float | None = None
         # 必须保留覆盖最长窗口（1 小时）的历史样本，否则 1h 滑动窗口永远缺参考点。
         needed = int(math.ceil(self.window_long_sec / self.point_interval_sec))
@@ -379,6 +380,15 @@ class ExpTracker:
             self._total_pct is None and sample.exp_percent is not None
         ):
             self._total_pct = (self._total_pct or 0.0) + max(0.0, pct_gain or 0.0)
+        if exp_gain is not None and exp_gain > 0.0:
+            bucket_index = int(max(0.0, self._active_sec - 1e-9) // 60.0)
+            self._minute_buckets[bucket_index] = (
+                self._minute_buckets.get(bucket_index, 0.0) + exp_gain
+            )
+            cutoff = bucket_index - 240
+            if cutoff > 0:
+                for key in [k for k in self._minute_buckets if k < cutoff]:
+                    del self._minute_buckets[key]
         if (
             self._last_point_sec is None
             or self._active_sec - self._last_point_sec >= self.point_interval_sec - 1e-9
@@ -494,33 +504,11 @@ class ExpTracker:
                 values.append(float(value))
         return values
 
-    def hourly_trend(self, limit: int = 180) -> list[float]:
-        """返回最近「每小时获取经验」趋势点（EXP/h，精确 EXP 数值）。
-
-        每个历史点按滚动 1 小时窗口计算 ``增量 / 时间跨度 * 3600``；
-        会话不足 1 小时时以最早的有效样本为起点按会话至今折算，
-        避免前 1 小时没有趋势数据。
-        """
-        points = [
-            (float(t), float(total_exp))
-            for t, total_exp, _ in self._points
-            if total_exp is not None
-        ]
-        if len(points) < 2:
+    def minute_gains(self, window: int = 60) -> list[float]:
+        """返回最近 window 分钟内每分钟获得的经验（EXP），含当前未满 1 分钟的部分。"""
+        if not self._minute_buckets:
             return []
-        window_sec = self.window_long_sec
-        left = 0
-        values: list[float] = []
-        for index in range(1, len(points)):
-            now, total = points[index]
-            target = now - window_sec
-            while left + 1 < index and points[left + 1][0] <= target + 1e-6:
-                left += 1
-            ref_t, ref_total = points[left]
-            span = now - ref_t
-            if span <= 0.0:
-                continue
-            values.append(max(0.0, (total - ref_total) / span * 3600.0))
-        if limit > 0:
-            values = values[-int(limit):]
-        return values
+        window = max(1, int(window))
+        current = int(max(0.0, self._active_sec - 1e-9) // 60.0)
+        start = max(0, current - window + 1)
+        return [self._minute_buckets.get(index, 0.0) for index in range(start, current + 1)]

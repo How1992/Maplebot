@@ -223,28 +223,40 @@ def high_freq_point_sampling() -> str:
     return f"3s 内 30 次 update 仅采样 {point_count} 点，1h 容量={tracker._points.maxlen}"
 
 
-def hourly_trend_rates() -> str:
-    """每小时获取经验趋势：前 1 小时按会话至今折算，满 1 小时后滚动 1 小时窗口。"""
+def minute_gain_buckets() -> str:
+    """每分钟经验曲线：按会话分钟分桶累加 EXP，含当前未满 1 分钟的部分。"""
     tracker = ExpTracker(confirm_frames=1)
     tracker.update(exp_value=0.0, now=0.0)
-    # 前 1 小时稳定 1 EXP/s = 3600 EXP/h
-    for second in range(600, 3601, 600):
-        tracker.update(exp_value=float(second), now=float(second))
-    early = tracker.hourly_trend()
-    if not early or any(abs(value - 3600.0) > 1e-6 for value in early):
-        raise AssertionError(f"不足 1 小时应按会话至今折算为 3600 EXP/h: {early}")
-    # 1 小时后提速到 2 EXP/s，滚动 1 小时窗口应逐步抬升到约 4200+ EXP/h
-    for second, total in ((3900.0, 4200.0), (4200.0, 4800.0)):
-        tracker.update(exp_value=total, now=second)
-    late = tracker.hourly_trend()
-    if abs(late[-1] - 4200.0) > 1e-6:
-        raise AssertionError(f"滚动 1 小时窗口末点应约为 4200 EXP/h: {late[-1]}")
-    if abs(late[-1] - 4800.0) < 1.0:
-        raise AssertionError("趋势点不应再是累计收益总量")
-    limited = tracker.hourly_trend(limit=2)
-    if len(limited) != 2 or abs(limited[-1] - late[-1]) > 1e-6:
-        raise AssertionError(f"趋势 limit 未按最近点截取: {limited}")
-    return "每小时经验趋势：不足1h按会话折算、满1h滚动窗口、limit截取正确"
+    # 第 1 分钟获得 60 EXP
+    for second in (10.0, 20.0, 30.0, 40.0, 50.0, 60.0):
+        tracker.update(exp_value=second, now=second)
+    first = tracker.minute_gains()
+    if len(first) != 1 or abs(first[0] - 60.0) > 1e-6:
+        raise AssertionError(f"第 1 分钟应统计 60 EXP: {first}")
+    # 第 2 分钟提速到 2 EXP/s，共获得 120 EXP
+    for second in (70.0, 80.0, 90.0, 100.0, 110.0, 120.0):
+        tracker.update(exp_value=60.0 + (second - 60.0) * 2.0, now=second)
+    two = tracker.minute_gains()
+    if len(two) != 2 or abs(two[0] - 60.0) > 1e-6 or abs(two[1] - 120.0) > 1e-6:
+        raise AssertionError(f"第 2 分钟应单独统计 120 EXP: {two}")
+    # 第 3 分钟仅过去一半、获得 60 EXP，也应计入当前分钟
+    tracker.update(exp_value=240.0, now=150.0)
+    three = tracker.minute_gains()
+    if len(three) != 3 or abs(three[2] - 60.0) > 1e-6:
+        raise AssertionError(f"当前未满 1 分钟应计入当前分钟: {three}")
+    recent = tracker.minute_gains(window=2)
+    if (
+        len(recent) != 2
+        or abs(recent[0] - 120.0) > 1e-6
+        or abs(recent[1] - 60.0) > 1e-6
+    ):
+        raise AssertionError(f"每分钟统计 window 未按最近分钟截取: {recent}")
+    # 长时间无收益后应滚动为最近 60 分钟窗口（缺失分钟补 0）
+    tracker.update(exp_value=240.0, now=3960.0)
+    rolled = tracker.minute_gains()
+    if len(rolled) != 60 or any(value != 0.0 for value in rolled):
+        raise AssertionError(f"60 分钟滚动窗口未正确补零/滑出旧数据: {len(rolled)} {rolled[:4]}")
+    return "每分钟经验曲线：按会话分钟分桶、跨分钟不串桶、当前分钟与 60m 滚动窗口正确"
 
 
 TESTS = (
@@ -255,7 +267,7 @@ TESTS = (
     ("cross_level_no_max", cross_level_without_max_exp),
     ("slow_ocr_levelup", slow_ocr_levelup_race),
     ("high_freq_sampling", high_freq_point_sampling),
-    ("hourly_trend", hourly_trend_rates),
+    ("minute_gains", minute_gain_buckets),
 )
 
 

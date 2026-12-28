@@ -251,8 +251,8 @@ def decode_and_nms() -> str:
         boxes = [
             (0, 0.90, 400, 400, 100, 100),
             (0, 0.80, 405, 402, 100, 100),
-            (1, 0.85, 400, 400, 100, 100),
-            (2, 0.10, 100, 100, 50, 50),
+            (1, 0.85, 100, 100, 60, 60),
+            (2, 0.10, 300, 300, 50, 50),
         ]
         detector = _detector_with_meta(profile, folder, _make_output(boxes))
         batch = detector.detect(frame)
@@ -263,6 +263,45 @@ def decode_and_nms() -> str:
     if scores != sorted(scores, reverse=True):
         raise AssertionError(f"结果必须按置信度降序: {scores}")
     return f"保留 {classes}，低置信与同类重叠框已剔除"
+
+
+def cross_class_nms_and_anchor_orientation() -> str:
+    """跨类高重叠抑制（live+dying）与 anchors<4+nc 的稳健版式判断。"""
+    import tempfile
+    from pathlib import Path
+    frame = _texture(640, 360)
+    with tempfile.TemporaryDirectory() as folder:
+        meta = Path(folder) / "model_meta.json"
+        meta.write_text(
+            json.dumps({"imgsz": [800, 800], "nc": 18, "names": {"0": "活怪", "17": "死亡怪物"}}),
+            encoding="utf-8",
+        )
+        profile = _profile()
+        profile["model_path"] = str(Path(folder) / "best.onnx")
+        profile["meta_path"] = str(meta)
+        output = np.zeros((1, 4 + 18, 6), np.float32)
+        detector = YoloDetector(profile, session=_FakeSession(output))
+        geometry = detector.letterbox(640, 360)
+        # 1) live(0) 与 dying(17) 高度重叠：跨类抑制保留高置信活怪框。
+        xyxy = np.array(
+            [[100.0, 100.0, 200.0, 200.0], [102.0, 101.0, 202.0, 201.0], [300.0, 100.0, 350.0, 150.0]],
+            np.float32,
+        )
+        conf = np.array([0.90, 0.85, 0.70], np.float32)
+        cls = np.array([0, 17, 1], np.int64)
+        keep = detector._nms(xyxy, conf, cls)  # noqa: SLF001
+        if keep != [0, 2]:
+            raise AssertionError(f"live+dying 高重叠跨类抑制错误: keep={keep}")
+        # 2) anchors=6 < 4+nc=22：必须按 4+nc 判轴，仍能解出 1 个框。
+        output[0, 0, 0] = 400.0
+        output[0, 1, 0] = 400.0
+        output[0, 2, 0] = 100.0
+        output[0, 3, 0] = 100.0
+        output[0, 4 + 0, 0] = 0.90
+        dets = detector._postprocess(output, geometry, 640, 360)  # noqa: SLF001
+        if len(dets) != 1 or dets[0].cls != 0:
+            raise AssertionError(f"anchors<4+nc 版式解码错误: {dets}")
+    return "live+dying 跨类 NMS 保留高分框；anchors=6<4+nc 仍正确解码"
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +326,7 @@ def role_mapping_and_exclusions() -> str:
     detections = (
         Detection(0, 0.9, 90, 90, 110, 130),      # 正常怪：保留
         Detection(1, 0.9, 90, 330, 110, 350),      # 底部 HUD：排除
+        Detection(0, 0.9, 100, 250, 300, 355),     # 中心在 HUD 外、43% 框体落入 HUD：排除
         Detection(2, 0.9, 40, 40, 60, 60),         # 小地图内：排除
         Detection(15, 0.6, 290, 100, 310, 160),    # 玩家（右）
         Detection(14, 0.95, 500, 100, 520, 160),   # 玩家（左，分更高）
@@ -440,6 +480,25 @@ def async_latest_wins() -> str:
     if not packet.monsters:
         raise AssertionError("批次应已写入 packet.monsters")
     return f"视觉线程未阻塞，latest-wins 生效（挂载批次帧={view.batch_frame_id}）"
+
+
+def stale_batch_timebase() -> str:
+    """_is_stale 必须用 packet.ts 与 batch.ts 比较，而非墙钟/自由时钟。"""
+    profile = _profile(max_batch_age_sec=0.5)
+    clock = _FakeClock(2000.0)
+    adapter = VisionAdapter(
+        profile,
+        detector=_StubDetector(()),
+        bridge=InterframeBridge(profile["flow"], history_frames=int(profile["max_bridge_frames"])),
+        clock=clock,
+    )
+    adapter._frame_id = 2  # noqa: SLF001
+    batch = SimpleNamespace(frame_id=1, ts=1000.0)
+    if adapter._is_stale(batch, packet_ts=1000.2):  # noqa: SLF001
+        raise AssertionError("wall-clock 与 packet.ts 不同基时不得误判过期")
+    if not adapter._is_stale(batch, packet_ts=1000.8):  # noqa: SLF001
+        raise AssertionError("packet.ts - batch.ts 超 max_batch_age 应判过期")
+    return "stale 判定统一使用 packet.ts 时间基"
 
 
 def stale_batch_discarded() -> str:
@@ -711,11 +770,13 @@ _OFFLINE_TESTS = (
     ("contract", contract_defaults),
     ("letterbox", letterbox_roundtrip),
     ("decode_nms", decode_and_nms),
+    ("cross_nms_orientation", cross_class_nms_and_anchor_orientation),
     ("roles", role_mapping_and_exclusions),
     ("class_roles", class_roles_from_model_meta),
     ("player_gate", player_gate_nearest),
     ("drops", drops_partition_and_exclusions),
     ("async", async_latest_wins),
+    ("stale_timebase", stale_batch_timebase),
     ("stale", stale_batch_discarded),
     ("bridge_rebased_keep", bridge_rebase_keeps_recent_batch),
     ("map_reset", map_change_drops_inflight),

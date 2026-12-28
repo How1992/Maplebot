@@ -77,5 +77,10 @@
     "min_inlier_ratio": 0.35,
     "camera_jump_px": 60.0,
     "max_offset_px": 400.0
-  }
+  },
+  "dying_class_ids": [
+    17
+  ],
+  "cross_class_nms_iou": 0.6,
+  "exclusion_overlap_ratio": 0.35
 }

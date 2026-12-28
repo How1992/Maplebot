@@ -58,6 +58,10 @@ def load_mot_params(path: Path | str | None = None) -> dict:
         raise ValueError("mot.recycle_misses 必须 ≥ 1")
     if params["recycle_buffer_sec"] <= 0:
         raise ValueError("mot.recycle_buffer_sec 必须为正")
+    params["dying_recycle_sec"] = max(
+        0.0,
+        float(section.get("dying_recycle_sec", min(params["recycle_buffer_sec"] * 0.5, 0.5))),
+    )
     return params
 
 
@@ -117,7 +121,13 @@ class MobTrack:
 class MonsterTracker:
     """贪心关联 + 阻尼外推 + 双条件回收。``params`` 可注入（离线单测）。"""
 
-    def __init__(self, params: dict | None = None, profile_path: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        params: dict | None = None,
+        profile_path: Path | str | None = None,
+        *,
+        dying_ids=None,
+    ) -> None:
         self._p = dict(params) if params is not None else load_mot_params(profile_path)
         missing = [key for key in _REQUIRED_KEYS if key not in self._p]
         if missing:
@@ -131,8 +141,15 @@ class MonsterTracker:
         self._buffer = float(self._p["recycle_buffer_sec"])
         self._recycle_misses = int(self._p["recycle_misses"])
         self._grace = float(self._p["new_track_grace_sec"])
+        self._dying_buffer = max(
+            0.0,
+            float(self._p.get("dying_recycle_sec", min(self._buffer * 0.5, 0.5))),
+        )
+        self._dying_ids = frozenset(int(value) for value in (dying_ids or ()))
         self._tracks: list[MobTrack] = []
         self._next_id = 1
+        self._last_batch_frame_id: int | None = None
+        self._last_batch_ts: float | None = None
         self.recycled = 0
         self.created = 0
 
@@ -152,6 +169,16 @@ class MonsterTracker:
         """吃一帧检测结果，返回全部存活轨迹（含外推框）的字典快照。"""
         ts = float(packet.ts)
         detections = [item for item in (packet.monsters or ()) if _valid(item)]
+        stale_batch = self._is_rebased_or_stale_batch(packet)
+        if stale_batch:
+            # 光流重基准/旧批次：零位移旧框不是新命中，只外推拖延 misses，不得续命。
+            for track in self._tracks:
+                self._predict(track, ts)
+                track.misses += 1
+                track._now = ts
+            self._recycle(ts)
+            return [track.to_dict() for track in self._tracks]
+        self._remember_batch(packet)
         for track in self._tracks:
             self._predict(track, ts)
 
@@ -176,6 +203,50 @@ class MonsterTracker:
 
         self._recycle(ts)
         return [track.to_dict() for track in self._tracks]
+
+    def _is_rebased_or_stale_batch(self, packet: ObservationPacket) -> bool:
+        """判断本帧挂载的视觉批次是否不可作为真实新命中（重基准/重复旧批次）。"""
+        vision = packet.vision
+        if vision is None:
+            return False
+        reason = str(getattr(vision, "reset_reason", "") or "")
+        if reason:
+            # 任何非空 reset_reason（batch_rebased/flow 重置/切图/过期/无帧等）都代表
+            # 本帧挂载的是零位移或无效旧框，不得作为真实新命中给 MOT 续命。
+            return True
+        batch_fid = getattr(vision, "batch_frame_id", None)
+        if batch_fid is not None and self._last_batch_frame_id is not None:
+            if int(batch_fid) <= self._last_batch_frame_id:
+                return True
+        batch_ts = getattr(vision, "batch_ts", None)
+        if batch_ts is not None and self._last_batch_ts is not None:
+            if float(batch_ts) <= self._last_batch_ts + 1e-9:
+                return True
+        # vision 元数据缺失时，再退回检测框 obs_ts 是否相对上一批推进判断。
+        detections = [item for item in (packet.monsters or ()) if _valid(item)]
+        if (
+            detections
+            and self._last_batch_ts is not None
+            and (vision is None or getattr(vision, "batch_ts", None) is None)
+        ):
+            obs_list = [float(item.get("obs_ts", packet.ts)) for item in detections]
+            if max(obs_list) <= self._last_batch_ts + 1e-9:
+                return True
+        return False
+
+    def _remember_batch(self, packet: ObservationPacket) -> None:
+        vision = packet.vision
+        if vision is not None:
+            batch_fid = getattr(vision, "batch_frame_id", None)
+            batch_ts = getattr(vision, "batch_ts", None)
+            if batch_fid is not None:
+                self._last_batch_frame_id = int(batch_fid)
+            if batch_ts is not None:
+                self._last_batch_ts = float(batch_ts)
+            return
+        detections = [item for item in (packet.monsters or ()) if _valid(item)]
+        if detections:
+            self._last_batch_ts = max(float(item.get("obs_ts", packet.ts)) for item in detections)
 
     # ---- 预测 / 更新 ----------------------------------------------------
 
@@ -212,10 +283,20 @@ class MonsterTracker:
         track.w = float(item.get("w", track.w))
         track.h = float(item.get("h", track.h))
         track.score = float(item.get("score", track.score))
-        track.cls = int(item.get("cls", track.cls))
-        track.name = str(item.get("name", track.name))
+        incoming_cls = int(item.get("cls", track.cls))
+        incoming_state = self._item_state(item)
+        # 跨类死亡框关联时保留原活怪类别身份，后续闪帧同类别 live 仍归入该 dying 轨迹，
+        # 不会另建一条可攻击的新 live 轨迹。
+        if incoming_state == "live" or incoming_cls == track.cls:
+            track.cls = incoming_cls
+            track.name = str(item.get("name", track.name))
         track.bridged = bool(item.get("bridged", False))
-        track.state = str(item.get("state", "live"))
+        # 死亡态单向收敛：已经 dying/dead 的轨迹不得因闪帧/误检 live 复活。
+        rank = {"live": 0, "dying": 1, "dead": 2}
+        if rank.get(incoming_state, 0) > rank.get(track.state, 0):
+            track.state = incoming_state
+        elif track.state not in ("dying", "dead"):
+            track.state = incoming_state
         # 铁律 1：obs_ts 只认真实模型命中；外推帧绝不刷新。
         track.obs_ts = float(item.get("obs_ts", ts))
         track.frame_id = int(item.get("frame_id", 0))
@@ -242,11 +323,23 @@ class MonsterTracker:
             misses=0,
             last_ts=ts,
             bridged=bool(item.get("bridged", False)),
-            state=str(item.get("state", "live")),
+            state=self._item_state(item),
             _now=ts,
         )
         self._next_id += 1
         return track
+
+    def _item_state(self, item: dict) -> str:
+        state = str(item.get("state", "live") or "live").strip().lower()
+        if state not in ("live", "dying", "dead"):
+            state = "live"
+        if state == "live":
+            try:
+                if int(item.get("cls", -1)) in self._dying_ids:
+                    return "dying"
+            except (TypeError, ValueError):
+                pass
+        return state
 
     # ---- 关联 -----------------------------------------------------------
 
@@ -255,7 +348,15 @@ class MonsterTracker:
         candidates: list[tuple[float, int, int]] = []
         for track_index, track in enumerate(self._tracks):
             for det_index, item in enumerate(detections):
-                if track.cls != int(item["cls"]):
+                item_cls = int(item["cls"])
+                same_cls = track.cls == item_cls
+                item_state = self._item_state(item)
+                cross_dying = (
+                    not same_cls
+                    and item_state in ("dying", "dead")
+                    and track.state not in ("dying", "dead")
+                )
+                if not same_cls and not cross_dying:
                     # 类别不同不关联：不同怪种贴在一起时也不串轨。
                     continue
                 distance = _distance(track.cx, track.cy, float(item["cx"]), float(item["cy"]))
@@ -263,6 +364,9 @@ class MonsterTracker:
                     continue
                 iou = _iou(track.bbox, tuple(float(value) for value in item["bbox"]))
                 if iou < self._min_iou and distance > self._close:
+                    continue
+                # 跨类死亡框只接受高 IoU 或贴脸重叠，避免把旁边不同种类误并。
+                if cross_dying and iou < self._min_iou and distance > self._close:
                     continue
                 candidates.append((distance, track_index, det_index))
         candidates.sort()
@@ -291,6 +395,13 @@ class MonsterTracker:
         alive: list[MobTrack] = []
         for track in self._tracks:
             age = ts - track.last_ts
+            if track.state in ("dying", "dead"):
+                # 死亡态不等同活怪，缩短保留时间并绝不允许继续被攻击。
+                if age > self._dying_buffer:
+                    self.recycled += 1
+                    continue
+                alive.append(track)
+                continue
             if track.hits >= 2:
                 if age > self._buffer:
                     self.recycled += 1

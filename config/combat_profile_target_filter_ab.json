@@ -181,7 +181,7 @@
         "behind_x_px": 50.0,
         "reach_y_up_px": 120.0,
         "reach_y_down_px": 40.0,
-        "cast_lock_ms": 920.0,
+        "cast_lock_ms": 500.0,
         "cooldown_ms": 0.0,
         "priority": 10,
         "aoe_min_targets": 1
@@ -215,5 +215,5 @@
     "travel_stop_min_targets": 1,
     "teleport_eval_flash_window_sec": 0.25
   },
-  "_comment_thresholds": "聚类与群攻门槛提示：默认 clustering.min_cluster_size=3 大于 群体治愈.aoe_min_targets=2（倒挂），原地 2 只怪就会直接出招导致聚怪很少触发；想启用聚怪请把 aoe_min_targets 调到 >=3 或把 min_cluster_size 调到 <=2，两者保持一致。target_names 留空表示群体治愈会把 YOLO 识别的所有怪物（含不受神圣伤害的目标）计入 aoe_min_targets 并可能空放；可按地图/技能配置 target_names 白名单，A/B 对照用 --combat-profile config/combat_profile_target_filter_ab.json，核心代码不硬编码怪名。"
+  "_comment_thresholds": "A/B 专用目标过滤配置（非全局默认）：基于 combat_profile.json，仅将群体治愈/聚怪的 target_names 配置为旧地图有效目标（大幽灵/小幽灵），用于验证无效目标不凑 aoe_min_targets；换地图请勿全局使用。群体治愈 aoe_min_targets=2，聚怪 min_cluster_size=1（无倒挂）。魔法双击 cast_lock_ms=500 与默认配置一致（经 WZ 320ms/实测接受间隔约 0.49s 校验），不属于 A/B 变量。"
 }

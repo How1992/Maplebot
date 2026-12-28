@@ -19,7 +19,8 @@
     "decay_floor": 0.2,
     "recycle_buffer_sec": 1.0,
     "recycle_misses": 4,
-    "new_track_grace_sec": 0.1
+    "new_track_grace_sec": 0.1,
+    "dying_recycle_sec": 0.35
   },
   "phantom_filter": {
     "enabled": true,
@@ -154,7 +155,7 @@
         "cast_lock_ms": 600.0,
         "cooldown_ms": 0.0,
         "priority": 10,
-        "aoe_min_targets": 1
+        "aoe_min_targets": 2
       },
       {
         "skill_id": 2001005,
@@ -163,7 +164,7 @@
         "kind": "attack",
         "range_source": "manual",
         "calibrated": true,
-        "cast_lock_source": "wz_effect_1.1_plus_measured_accept",
+        "cast_lock_source": "effect",
         "source_node": "Skill/200/skill/2001005/level/20",
         "source": "wz",
         "mob_count": 0,
@@ -209,5 +210,5 @@
     "travel_stop_min_targets": 1,
     "teleport_eval_flash_window_sec": 0.25
   },
-  "_comment_thresholds": "聚类与群攻门槛提示：默认 clustering.min_cluster_size=3 大于 群体治愈.aoe_min_targets=2（倒挂），原地 2 只怪就会直接出招导致聚怪很少触发；想启用聚怪请把 aoe_min_targets 调到 >=3 或把 min_cluster_size 调到 <=2，两者保持一致。target_names 留空表示群体治愈会把 YOLO 识别的所有怪物（含不受神圣伤害的目标）计入 aoe_min_targets 并可能空放；可按地图/技能配置 target_names 白名单，A/B 对照用 --combat-profile config/combat_profile_target_filter_ab.json，核心代码不硬编码怪名。"
+  "_comment_thresholds": "当前默认口径：群体治愈 mode=aoe_only, aoe_min_targets=1, target_names=[]；聚怪 min_cluster_size=1（与 aoe_min_targets 保持一致，未倒挂）；低优先级魔法双击 mode=single_only 用于收尾。aoe_min_targets=1 会让框内任意 1 只目标即触发高优先级群攻，低优先级单体理论上很少有机会收尾，启动诊断会输出 WARN；如需单体收尾请提高 aoe_min_targets 或调整优先级/目标白名单。target_names=[] 表示适配所有地图目标；按地图专用白名单只应放在独立 --combat-profile 文件，不得写进全局默认配置。"
 }
