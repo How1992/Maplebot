@@ -1936,6 +1936,45 @@ class BotRuntime:
             except Exception as stop_exc:  # 急停本身出错也不能让异常逃出感知线程
                 print(f"[error] emergency_stop failed: {type(stop_exc).__name__}: {stop_exc}")
 
+    def _monster_first_preempt_allowed(self, world: WorldState | None, now: float) -> bool:
+        """打怪优先于寻路：站稳且范围内有立即可出招目标时允许抢占地面路线步骤。"""
+        if world is None or world.plat_id is None or world.rope_id is not None:
+            return False
+        navigator = self._navigator
+        launch_fn = getattr(navigator, "launch_in_progress", None)
+        try:
+            if callable(launch_fn) and launch_fn():
+                return False
+        except Exception:
+            return False
+        result_fn = getattr(navigator, "result", None)
+        nav_reason = ""
+        if callable(result_fn):
+            try:
+                nav_reason = str(getattr(result_fn(), "reason", "") or "")
+            except Exception:
+                nav_reason = ""
+        if nav_reason in _AIRBORNE_ACTION_REASONS:
+            return False
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        try:
+            stand_max_vy = float(getattr(combat, "stand_max_vy_px", 40.0))
+        except (TypeError, ValueError):
+            stand_max_vy = 40.0
+        try:
+            if abs(float(world.vy)) > stand_max_vy:
+                return False
+        except (TypeError, ValueError):
+            return False
+        ready_fn = getattr(combat, "has_ready_attack", None)
+        if not callable(ready_fn):
+            return False
+        try:
+            return bool(ready_fn(world, now))
+        except Exception:
+            return False
+
     def _combat_may_preempt_runup(self, step, world: WorldState) -> bool:
         """起跳/抓绳/下跳/攀爬步骤是否允许 Combat 抢权。
 
@@ -2205,45 +2244,67 @@ class BotRuntime:
         nav_busy = _nav_busy_for(
             "" if step is None else step.action, self._navigator.state
         )
-        # 爬绳/跳跃/瞬移/下跳/走边等关键寻路动作进行中：允许 Combat 原地出招清怪，
-        # 但禁止其追击/走位/瞬移把角色带离路线（否则抓绳助跑会被战斗瞬移打断重来）。
+        # 打怪优先于寻路：只要站在平台上且当前技能范围内有立即可出招的怪，
+        # 就允许 Combat 抢占对齐/助跑/抓绳/攀爬/下跳等一切未真正起跳的地面阶段，
+        # 避免掉落到有怪平台后只顾着爬回旧航点而不清怪。
+        nav_state_text = str(self._navigator.state)
         step_action = "" if step is None else str(getattr(step, "action", "") or "")
+        nav_result_reason = nav_reason
+        try:
+            stand_max_vy = float(getattr(combat, "stand_max_vy_px", 40.0))
+        except (TypeError, ValueError):
+            stand_max_vy = 40.0
+        launch_fn = getattr(self._navigator, "launch_in_progress", None)
+        launching = bool(callable(launch_fn) and launch_fn())
+        grounded_now = (
+            world.plat_id is not None
+            and world.rope_id is None
+            and abs(float(world.vy)) <= stand_max_vy
+            and nav_result_reason not in _AIRBORNE_ACTION_REASONS
+            and not launching
+        )
+        monster_priority = False
+        if grounded_now:
+            monster_priority = self._monster_first_preempt_allowed(world, now)
+        # 爬绳/跳跃/瞬移/下跳/走边等关键寻路动作进行中：真正发射/空中/挂绳阶段禁止
+        # Combat 追击/走位/瞬移带离路线；但仍站在平台上且尚未发射时，打怪优先。
         nav_rooted = (
             step_action
             in ("ROPE_GRAB", "ROPE_CHAIN", "JUMP", "DOWN_JUMP", "CLIMB", "CLIMB_DOWN", "TELEPORT", "DROP")
-            and str(self._navigator.state) in ("ALIGN", "EXEC", "CRESTING")
+            and nav_state_text in ("ALIGN", "EXEC", "CRESTING")
+            and (
+                launching
+                or nav_state_text == CRESTING
+                or world.plat_id is None
+                or world.rope_id is not None
+                or not grounded_now
+            )
         )
         rooted_setter = getattr(combat, "set_nav_rooted", None)
         if callable(rooted_setter):
             rooted_setter(nav_rooted)
-        # 移动途中（路线步骤 ALIGN/EXEC）：Combat 只停步打可群攻的目标簇（≥2），
-        # 不为单个零散目标停步/追击/聚怪走位，保证路线推进与群攻目标密度。
-        traveling = step is not None and str(self._navigator.state) in ("ALIGN", "EXEC")
+        # 移动途中（路线步骤 ALIGN/EXEC）：是否允许停步清怪由 Combat 配置决定；
+        # 默认已改为打怪优先（travel_allow_single_attack=True）。
+        traveling = step is not None and nav_state_text in ("ALIGN", "EXEC")
         traveling_setter = getattr(combat, "set_traveling", None)
         if callable(traveling_setter):
             traveling_setter(traveling)
         # 路途遇怪优先打怪：只要角色确实站在平台上（不在空中/绳上），且导航没有正在
         # 执行起跳/下跳/抓绳按键（避免出招空键吞掉跳键），就放开 Combat 抢权。
-        # 这样 WALK/对齐/助跑/站桩等任何寻路途中遇到怪，都会先打完再继续走。
-        nav_result_reason = nav_reason
         # 瞬移按键/确认窗（含 WALK 加速）即使步骤是 WALK，也绝不允许 Combat 抢权打断。
         if nav_result_reason in _AIRBORNE_ACTION_REASONS:
             nav_busy = True
-        # 新路线起跑宽限：给 Navigator 一段纯移动时间推进航点，
-        # 防止单层怪太多导致 Combat 永久抢占、全图路线原地踏步。
-        try:
-            stand_max_vy = float(getattr(combat, "stand_max_vy_px", 40.0))
-        except (TypeError, ValueError):
-            stand_max_vy = 40.0
+        # 新路线起跑宽限：给 Navigator 一段纯移动时间推进航点；
+        # 但范围内已有可打怪时打怪优先，直接跳过移动宽限。
         if now < self._nav_travel_until:
-            nav_busy = True
+            nav_busy = not monster_priority
         elif (
             nav_busy
-            and world.plat_id is not None
-            and world.rope_id is None
-            and abs(float(world.vy)) <= stand_max_vy
-            and nav_result_reason not in _AIRBORNE_ACTION_REASONS
-            and self._combat_may_preempt_runup(step, world)
+            and grounded_now
+            and (
+                monster_priority
+                or self._combat_may_preempt_runup(step, world)
+            )
         ):
             nav_busy = False
         # 显式以 Combat.can_attack(world) 作为最终站姿门禁：空中/挂绳/竖直速度过大时
@@ -3361,17 +3422,10 @@ class BotRuntime:
         fn = getattr(combat, "recently_engaged", None)
         if not callable(fn):
             return False
-        # 在 recently_engaged 窗口后再保留一个小的尾缓冲（取锁后缓冲配置），
-        # 覆盖「hold_attack 刚结束交还当帧 Navigator 立刻瞬移」的同毫秒逃离。
-        tail = 0.0
-        params = getattr(combat, "_p", None)
-        if isinstance(params, dict):
-            try:
-                tail = max(0.0, float(params.get("hold_attack_post_lock_sec", 0.0) or 0.0))
-            except (TypeError, ValueError):
-                tail = 0.0
+        # recently_engaged 内部已经把前摇锁 + hold_attack_post_lock_sec 扩展进窗口，
+        # 这里直接用 now 判断即可，禁止再额外减一段 tail 造成双份缓冲叠加。
         try:
-            return bool(fn(float(now) - tail))
+            return bool(fn(float(now)))
         except Exception:
             return False
 

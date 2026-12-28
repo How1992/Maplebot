@@ -1689,6 +1689,7 @@ def patrol_platform_clear() -> str:
         "dx": 10.0,
         "dy": 30.0,
         "attackable": False,
+        "gate_reason": "extrapolated",
         "obs_age": 0.2,
         "misses": 2,
     }
@@ -1796,7 +1797,49 @@ def patrol_platform_clear() -> str:
     d8 = p8.update(replace(world, monsters=[allowed_live]), max(hold, clear_hold) + 0.02)
     if d8.arrived:
         raise AssertionError(f"技能白名单内仍存活的怪必须继续阻塞离台: {d8}")
-    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端/邻层/技能忽略目标不阻塞；离台确认窗并行计时生效"
+
+    # 死亡/消散框（dying/dead）不得被当作闪白存活怪阻塞离台或同平台扫点。
+    dying_box = {
+        "dx": 10.0,
+        "dy": 30.0,
+        "attackable": False,
+        "gate_reason": "dying",
+        "state": "dead",
+        "obs_age": 0.05,
+        "misses": 1,
+    }
+    p9 = make_patrol()
+    p9.update(replace(world, monsters=[dying_box]), 0.0)
+    d9 = p9.update(replace(world, monsters=[dying_box]), max(hold, clear_hold) + 0.02)
+    if not d9.arrived:
+        raise AssertionError(f"state=dead 的死亡框不应阻塞离台: {d9}")
+    # 同平台扫点：死亡框也不应触发 flashing_near 停留。
+    p10 = Patrol(
+        [Waypoint(x=300.0, plat_id=5), Waypoint(x=450.0, plat_id=5)], params=params
+    )
+    p10.set_platform_bounds(lambda pid: (0.0, 600.0) if pid == 5 else None)
+    same_world = _world(300.0, y=100.0, plat_id=5)
+    p10.update(replace(same_world, monsters=[dying_box]), 0.0)
+    d10 = p10.update(replace(same_world, monsters=[dying_box]), hold + 0.02)
+    if not d10.arrived:
+        raise AssertionError(f"同平台扫点不应被死亡框阻塞: {d10}")
+
+    # 热区持续有怪/残影时超过 platform_clear_max_wait_sec 必须强制推进，防止单点死站。
+    max_wait = float(params.get("platform_clear_max_wait_sec", 3.5))
+    if max_wait <= hold:
+        raise AssertionError(f"测试参数 platform_clear_max_wait_sec 应大于 arrive_hold_sec: {max_wait}")
+    p11 = make_patrol()
+    p11.update(replace(world, monsters=[live]), 0.0)
+    mid = p11.update(replace(world, monsters=[live]), hold + 0.1)
+    if mid.arrived:
+        raise AssertionError("最大等待上限未满时仍应等待清怪")
+    near_cap = p11.update(replace(world, monsters=[live]), max_wait - 0.1)
+    if near_cap.arrived:
+        raise AssertionError(f"最大等待上限前不应提前推进: {near_cap}")
+    capped = p11.update(replace(world, monsters=[live]), max_wait + 0.05)
+    if not capped.arrived:
+        raise AssertionError(f"超过 platform_clear_max_wait_sec 必须强制推进: {capped}")
+    return "死亡/消散框不阻塞；闪白仅限 extrapolated 线索；超最大等待强制推进；并行确认窗生效"
 
 
 def runtime_drop_reanchor_and_preempt() -> str:
@@ -1839,13 +1882,13 @@ def runtime_drop_reanchor_and_preempt() -> str:
         raise AssertionError("仍在当前航点平台时不应重锚")
     if patrol.index != 1:
         raise AssertionError(f"同平台击退不应改变航点索引，实际 {patrol.index}")
-    # 冷却后掉回上层平台（当前航点所在平台不同）：应重锚到上层同平台航点。
-    if not runtime._maybe_reanchor_after_drop(
+    # 被击退/掉回已走过的旧平台（小索引旧航点）：不得把航点索引反复拉回，避免局部画圈。
+    if runtime._maybe_reanchor_after_drop(
         _world(180.0, y=100.0, plat_id=0), 9.0, "off_src_platform"
     ):
-        raise AssertionError("掉落到不同平台且冷却已过应允许重锚")
-    if patrol.index != 0:
-        raise AssertionError(f"重锚应切到上层平台最近航点 index=0，实际 {patrol.index}")
+        raise AssertionError("落回已走过平台且只有后向旧航点时不应重锚拉回")
+    if patrol.index != 1:
+        raise AssertionError(f"后向旧航点不得改变当前进度索引，实际 {patrol.index}")
     idx_before = patrol.index
     if runtime._maybe_reanchor_after_drop(
         _world(100.0, y=200.0, plat_id=9), 12.0, "knockback_end"
@@ -1853,19 +1896,17 @@ def runtime_drop_reanchor_and_preempt() -> str:
         raise AssertionError("当前平台无航点时不应强行重锚")
     if patrol.index != idx_before:
         raise AssertionError("无匹配航点时索引应保持不变")
-    # 同一平台重复重锚冷却：刚重锚过的平台不让再次退回，防止被反复击退形成局部循环。
-    if runtime._maybe_reanchor_after_drop(
-        _world(620.0, y=400.0, plat_id=1), 12.0, "knockback_end"
-    ):
-        raise AssertionError("同一平台重锚冷却期内不应重复退回该平台")
-    if patrol.index != idx_before:
-        raise AssertionError("同平台重锚冷却期内索引应保持不变")
+    # 前向可接受航点仍可重锚（当前 index=1，plat1 上的 index=2 为下一优先级航点）。
+    patrol._visited_at.clear()  # noqa: SLF001
+    patrol._index = 0  # noqa: SLF001
+    runtime._reanchor_platform_at.clear()  # noqa: SLF001
+    runtime._last_reanchor_at = float("-inf")  # noqa: SLF001
     if not runtime._maybe_reanchor_after_drop(
-        _world(620.0, y=400.0, plat_id=1), 18.0, "knockback_end"
+        _world(620.0, y=400.0, plat_id=1), 20.0, "knockback_end"
     ):
-        raise AssertionError("超过同平台重锚冷却后应允许重锚")
-    if patrol.index != 2:
-        raise AssertionError(f"重锚应选 plat1 最近航点 index=2，实际 {patrol.index}")
+        raise AssertionError("前向合理距离内的同平台航点应允许重锚")
+    if patrol.index != 1:
+        raise AssertionError(f"前向重锚应选择下一航点 index=1，实际 {patrol.index}")
 
     # 回程/行进步骤：只在长距离 ALIGN 行走且离起跳点足够远时允许 Combat 抢权；
     # 距起跳窗很近或已进入发射瞬态（grab_runup/jumped）一律禁止。
@@ -1995,6 +2036,94 @@ def runtime_preempt_tightening() -> str:
     return "ROPE_GRAB/DOWN_JUMP/JUMP 仅长距离对齐可抢权；grab_runup/down_hold/align_tap/brake/runup_align 均禁抢权"
 
 
+def runtime_monster_first_priority() -> str:
+    """打怪优先于寻路：站稳且范围内有可出招怪时，抓绳/爬升助跑地面阶段也让位 Combat；
+    已发射/空中/无平台时仍禁止抢权。"""
+    from contracts import RoutePlan
+    from motion.navigator import ALIGN, NavResult, Navigator, load_navigator_params
+
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    patrol = Patrol(
+        [Waypoint(x=200.0, plat_id=0), Waypoint(x=400.0, plat_id=1)],
+        params=_params(),
+    )
+    nav = Navigator(params=load_navigator_params())
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled(1)),
+        navigator=nav,
+        enable_hotkey=False,
+    )
+    step = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=200.0,
+        src_y=300.0,
+        dst_x=200.0,
+        dst_y=100.0,
+        takeoff_range=(195.0, 205.0),
+        land_x_range=(195.0, 205.0),
+        launch_span=0.0,
+        rope_id=1,
+        is_static=False,
+        cost=0.0,
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="grab_runup")  # noqa: SLF001
+    world = _world(200.0, y=300.0, plat_id=0)
+    world.monsters = [
+        {
+            "cls": 4,
+            "name": "小幽灵",
+            "score": 0.9,
+            "bbox": (0.0, 0.0, 10.0, 10.0),
+            "cx": 0.0,
+            "cy": 0.0,
+            "dx": -60.0,
+            "dy": 30.0,
+            "attackable": True,
+            "obs_age": 0.01,
+            "misses": 0,
+            "track_id": 1,
+        },
+        {
+            "cls": 4,
+            "name": "小幽灵",
+            "score": 0.9,
+            "bbox": (0.0, 0.0, 10.0, 10.0),
+            "cx": 0.0,
+            "cy": 0.0,
+            "dx": 60.0,
+            "dy": 30.0,
+            "attackable": True,
+            "obs_age": 0.01,
+            "misses": 0,
+            "track_id": 2,
+        },
+    ]
+    if not runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
+        raise AssertionError("抓绳助跑地面阶段 + 范围内有怪应允许打怪抢权")
+    if nav._ctx is not None:
+        nav._ctx.jumped = True  # noqa: SLF001
+    if runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
+        raise AssertionError("已发射抓绳瞬态不得被 Combat 抢权打断")
+    if nav._ctx is not None:
+        nav._ctx.jumped = False  # noqa: SLF001
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="grab_jump")  # noqa: SLF001
+    if runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
+        raise AssertionError("空中抓绳动作原因期间不得抢权")
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="grab_runup")  # noqa: SLF001
+    air = _world(200.0, y=300.0, plat_id=None)
+    air.monsters = list(world.monsters)
+    if runtime._monster_first_preempt_allowed(air, 1.0):  # noqa: SLF001
+        raise AssertionError("无平台/空中不得抢权打怪")
+    return "打怪优先于寻路：站稳+范围内可出招怪时抓绳助跑地面可抢权；发射瞬态/空中禁抢权"
+
+
 def runtime_platform_hold_gate() -> str:
     """离台等待门禁：仅 EXEC 发射前 + 刚真实出招 + 附近有闪白/存活怪才 hold；赶路瞬移不触发。"""
     from types import SimpleNamespace
@@ -2028,7 +2157,14 @@ def runtime_platform_hold_gate() -> str:
     nav._last = NavResult(EXEC, (), 0, 1, reason="walk")
     world = _world(300.0, y=100.0, plat_id=0)
     world.monsters = [
-        {"dx": 10.0, "dy": 30.0, "attackable": False, "obs_age": 0.2, "misses": 2}
+        {
+            "dx": 10.0,
+            "dy": 30.0,
+            "attackable": False,
+            "gate_reason": "extrapolated",
+            "obs_age": 0.2,
+            "misses": 2,
+        }
     ]
     combat._last_attack_at = 10.0  # noqa: SLF001
     combat._last_teleport_at = float("-inf")  # noqa: SLF001
@@ -2127,13 +2263,28 @@ def runtime_walk_teleport_suppression() -> str:
     nav.set_teleport_landing_check(lambda plat_id, land_x: True)
     world = _world(100.0, 300.0, plat_id=0)
     world.monsters = [
-        {"dx": 10.0, "dy": 30.0, "attackable": False, "obs_age": 0.2, "misses": 2}
+        {
+            "dx": 10.0,
+            "dy": 30.0,
+            "attackable": False,
+            "gate_reason": "extrapolated",
+            "obs_age": 0.2,
+            "misses": 2,
+        }
     ]
     combat._last_attack_at = 10.0  # noqa: SLF001
     combat._last_cast_lock_sec = 0.6  # noqa: SLF001
     combat._last_target_seen_at = 10.0  # noqa: SLF001
     if not runtime._walk_teleport_suppression_active(world, 10.2, step):  # noqa: SLF001
         raise AssertionError("同平台 WALK + 刚出招 + 附近闪白怪应短暂抑制瞬移")
+    # 尾缓冲只保留单份：recently_engaged 内部 effective_hold=0.6+0.25=0.85；
+    # 10.86 时 recently_engaged 已过期，不能再因外部减 tail 误判为仍抑制。
+    if combat.recently_engaged(10.86):
+        raise AssertionError("recently_engaged 应在 0.85s 后过期")
+    if runtime._walk_teleport_suppression_active(world, 10.86, step):  # noqa: SLF001
+        raise AssertionError("瞬移抑制不得在 recently_engaged 外再叠加第二份尾缓冲")
+    if not runtime._walk_teleport_suppression_active(world, 10.84, step):  # noqa: SLF001
+        raise AssertionError("单份锁后缓冲窗口内仍应抑制同平台瞬移")
     if runtime._walk_teleport_suppression_active(world, 10.2, cross_step):  # noqa: SLF001
         raise AssertionError("跨平台 WALK 不属于同平台瞬移抑制范围")
     nav.set_plan(RoutePlan(steps=[step]))
@@ -2219,6 +2370,7 @@ _TESTS = (
     ("patrol_start", patrol_start_index_generic),
     ("patrol_clear", patrol_platform_clear),
     ("runtime_preempt", runtime_preempt_tightening),
+    ("runtime_monster_first", runtime_monster_first_priority),
     ("runtime_hold_gate", runtime_platform_hold_gate),
     ("runtime_walk_tp_suppress", runtime_walk_teleport_suppression),
     ("runtime_drop_reanchor", runtime_drop_reanchor_and_preempt),

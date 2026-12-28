@@ -119,7 +119,7 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     # 可选：平台清怪判定（离开平台前必须清完）时，刚受击闪白/短暂漏检的目标仍算存活：
     # 观测年龄与漏检次数在阈值内的非可攻击目标继续阻止推进，避免怪没死就离开平台。
     params["platform_clear_obs_age_sec"] = max(
-        0.0, float(section.get("platform_clear_obs_age_sec", 0.7))
+        0.0, float(section.get("platform_clear_obs_age_sec", 0.5))
     )
     params["platform_clear_max_misses"] = max(
         0, int(section.get("platform_clear_max_misses", 8))
@@ -140,6 +140,11 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     params["platform_clear_hold_sec"] = max(
         0.0, float(section.get("platform_clear_hold_sec", 0.2))
     )
+    # 热区停留清怪最大等待上限：从进入热区起累计（不被怪出现/残影反复重置），
+    # 超时仍有怪/残影或不断刷怪时强制推进，防止单点死站。
+    params["platform_clear_max_wait_sec"] = max(
+        0.0, float(section.get("platform_clear_max_wait_sec", 3.5))
+    )
     # 垂直判定额外容差：怪物受击/击退瞬间轻微腾空时仍算同平台存活怪；
     # 默认收紧到 12px，避免邻层怪物误判为同平台存活怪阻塞离台。
     params["platform_clear_y_extra_px"] = max(
@@ -152,7 +157,12 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     )
     # 同一平台重复重锚冷却：防止被反复击退回同一平台时在几个平台间原地循环。
     params["reanchor_platform_cooldown_sec"] = max(
-        0.0, float(section.get("reanchor_platform_cooldown_sec", 15.0))
+        0.0, float(section.get("reanchor_platform_cooldown_sec", 45.0))
+    )
+    # 掉落重锚只允许选择当前进度之后、前向步数不超过路线总长该比例的航点，
+    # 避免多段路线被打断时被拉回已经走过的小索引旧航点形成局部绕圈。
+    params["reanchor_max_forward_frac"] = max(
+        0.0, float(section.get("reanchor_max_forward_frac", 0.25))
     )
     return params
 
@@ -225,7 +235,7 @@ class Patrol:
         self._max_skip = int(self._params["max_consecutive_skip"])
         self._max_attempts = max(1, int(self._params["max_route_attempts"]))
         self._travel_grace = max(0.0, float(self._params.get("travel_grace_sec", 0.0)))
-        self._clear_obs_age = max(0.0, float(self._params.get("platform_clear_obs_age_sec", 0.7)))
+        self._clear_obs_age = max(0.0, float(self._params.get("platform_clear_obs_age_sec", 0.5)))
         self._clear_max_misses = max(
             0, int(self._params.get("platform_clear_max_misses", 8))
         )
@@ -234,16 +244,24 @@ class Patrol:
         )
         self._clear_radius = max(1.0, float(self._params.get("platform_clear_radius_px", 420.0)))
         self._clear_hold = max(0.0, float(self._params.get("platform_clear_hold_sec", 0.2)))
+        self._clear_max_wait = max(
+            0.0, float(self._params.get("platform_clear_max_wait_sec", 3.5))
+        )
         self._clear_y_extra = max(0.0, float(self._params.get("platform_clear_y_extra_px", 12.0)))
         self._reanchor_on_drop = bool(self._params.get("reanchor_on_drop", True))
         self._reanchor_cd = max(0.0, float(self._params.get("reanchor_cooldown_sec", 3.0)))
         self._reanchor_platform_cd = max(
-            0.0, float(self._params.get("reanchor_platform_cooldown_sec", 15.0))
+            0.0, float(self._params.get("reanchor_platform_cooldown_sec", 45.0))
+        )
+        self._reanchor_max_forward_frac = max(
+            0.0, float(self._params.get("reanchor_max_forward_frac", 0.25))
         )
         # 可选目标过滤回调 (name: str) -> bool：由组合根注入当前技能可作用类名白名单，
         # 被技能忽略的怪（如未训练/不可伤害目标）不阻塞离台清怪保护。
         self._target_filter = None
         self._clear_since: float | None = None
+        self._zone_since: float | None = None
+        self._visited_at: dict[int, float] = {}
         self._hotspot = _parse_hotspot(self._params.get("hotspot"))
         self._surface_lookup = None
         self._bounds_lookup = None
@@ -356,6 +374,8 @@ class Patrol:
         self._index = 0
         self._dwell_since = None
         self._clear_since = None
+        self._zone_since = None
+        self._visited_at.clear()
         self._consecutive_skip = 0
         self._blocked_until.clear()
         self._last_hotspot_reason = ""
@@ -393,10 +413,13 @@ class Patrol:
         return self._reanchor_cd
 
     def reanchor_to_platform(self, world: WorldState) -> bool:
-        """掉落到新平台后：若当前平台有航点，把当前航点重锚到同平台最近航点。
+        """掉落到新平台后：优先重锚到当前进度之后、前向距离合理的同平台航点。
 
-        只做同平台匹配（绝不跨层强行找一个目标），找不到返回 False 由调用方保持原路线；
-        返回 True 表示已切换航点索引并清空 dwell/清怪防抖计时。
+        - 只做同平台匹配（绝不跨层强行找一个目标）；
+        - 仅接受沿巡逻顺序前向步数不超过 ``reanchor_max_forward_frac * 路线长度`` 的候选，
+          拒绝被拉回索引更小的旧航点，避免几个平台之间反复绕圈；
+        - 最近已访问（``reanchor_platform_cooldown_sec`` 内）或无可接受候选时保持原航点，
+          由调用方走路径回来；返回 True 表示已切换航点索引并重置计时。
         """
         if not self._waypoints or world.plat_id is None or world.rope_id is not None:
             return False
@@ -405,23 +428,29 @@ class Patrol:
         if cur is not None and cur.plat_id is not None and int(cur.plat_id) == plat:
             # 仍在当前目标航点所在平台（同平台被击退）：不重锚，避免在同平台相邻航点间来回跳变。
             return False
+        total = len(self._waypoints)
+        max_forward = max(1, int(math.floor(total * self._reanchor_max_forward_frac + 0.5)))
         wx = float(world.wx)
-        candidates = [
-            (abs(float(wp.x) - wx), idx)
-            for idx, wp in enumerate(self._waypoints)
-            if wp.plat_id is not None and int(wp.plat_id) == plat
-        ]
+        now = float(self._last_now)
+        visit_cutoff = now - float(self._reanchor_platform_cd)
+        candidates: list[tuple[int, float, int]] = []
+        for idx, wp in enumerate(self._waypoints):
+            if wp.plat_id is None or int(wp.plat_id) != plat:
+                continue
+            steps = (idx - self._index) % total
+            if steps <= 0 or steps > max_forward:
+                continue
+            if self._visited_at.get(idx, float("-inf")) > visit_cutoff:
+                # 只在冷却窗口内访问过（或前向距离过大绕回）的旧航点不拉回。
+                continue
+            candidates.append((steps, abs(float(wp.x) - wx), idx))
         if not candidates:
             return False
-        best = min(candidates)[1]
-        if best == self._index:
-            # 已经锚在当前平台目标上：仅重置防抖计时避免残留等待
-            self._dwell_since = None
-            self._clear_since = None
-            return False
+        best = min(candidates)[2]
         self._index = int(best)
         self._dwell_since = None
         self._clear_since = None
+        self._zone_since = None
         return True
 
     # ---- 动态聚怪定位 ---------------------------------------------------
@@ -518,9 +547,21 @@ class Patrol:
         return None
 
     def _monster_alive_hint(self, item: dict) -> bool:
-        """目标是否仍算存活：可攻击，或刚受击闪白/短暂漏检（近期观测且漏检未超限）。"""
+        """目标是否仍算存活：可攻击，或仅限近期闪白漏检（gate_reason=extrapolated）。
+
+        明确排除已死亡/消散/过期/漏检超限的框，避免死亡怪或轨迹残影阻塞离台推进。
+        """
+        state = str(item.get("state", "") or "").strip().lower()
+        gate = str(item.get("gate_reason", "") or "")
+        if state in ("dying", "dead"):
+            return False
+        if gate in ("dying", "dead", "misses_exceeded", "stale_observation"):
+            return False
         if bool(item.get("attackable", False)):
             return True
+        if gate != "extrapolated":
+            # 只有光流外推造成的短暂漏检才视为闪白存活线索；死亡/桥接/无锚点等不算。
+            return False
         try:
             obs_age = float(item.get("obs_age", 1e9))
             misses = int(item.get("misses", 0))
@@ -687,6 +728,7 @@ class Patrol:
         if not self._inside(world, waypoint):
             self._dwell_since = None
             self._clear_since = None
+            self._zone_since = None
             if self.hotspot_enabled:
                 scores = self._score_hotspots(world, float(now))
                 best = self._pick_hotspot(scores)
@@ -702,36 +744,53 @@ class Patrol:
                             reason="hotspot_switch",
                         )
             return PatrolDecision(waypoint, self._index, reason="travel")
+        if self._zone_since is None:
+            self._zone_since = float(now)
+        zone_elapsed = float(now) - float(self._zone_since)
+        force_advance = (
+            self._clear_max_wait > 0.0
+            and zone_elapsed >= self._clear_max_wait - 1e-9
+            and (live_monsters or flashing_near)
+        )
         if not same_platform_next:
-            if live_monsters:
+            if live_monsters and not force_advance:
                 # 已进入热区但下一步要离台且怪还没清完：保持 dwell 并清空防抖起点；
-                # 清怪后重新起算离台确认窗。
+                # 清怪后重新起算离台确认窗（最大等待计时 _zone_since 不重置）。
                 self._dwell_since = None
                 self._clear_since = None
                 return PatrolDecision(waypoint, self._index, reason="dwell")
-            # arrive_hold_sec 与 platform_clear_hold_sec 从同一时刻并行计时（取较大值），
-            # 绝不串行累加罚站；无怪离台只需满足两者中较长的一个。
-            if self._dwell_since is None:
-                self._dwell_since = now
-            if self._clear_since is None:
-                self._clear_since = now
-            if now - self._clear_since < self._clear_hold:
-                return PatrolDecision(waypoint, self._index, reason="dwell")
+            if not force_advance:
+                # arrive_hold_sec 与 platform_clear_hold_sec 从同一时刻并行计时（取较大值），
+                # 绝不串行累加罚站；无怪离台只需满足两者中较长的一个。
+                if self._dwell_since is None:
+                    self._dwell_since = now
+                if self._clear_since is None:
+                    self._clear_since = now
+                if now - self._clear_since < self._clear_hold:
+                    return PatrolDecision(waypoint, self._index, reason="dwell")
         else:
-            if flashing_near:
+            if flashing_near and not force_advance:
                 # 同平台扫点但附近有刚受击闪白/漏检中的残血目标：先停下等恢复补刀。
                 self._dwell_since = None
                 self._clear_since = None
                 return PatrolDecision(waypoint, self._index, reason="dwell")
             self._clear_since = None
         hold = waypoint.hold_sec if waypoint.hold_sec is not None else self._hold
-        if self._dwell_since is None:
-            self._dwell_since = now
-        if now - self._dwell_since < hold:
-            return PatrolDecision(waypoint, self._index, reason="dwell")
-        # 防抖满：到达并推进
+        if not force_advance:
+            if self._dwell_since is None:
+                self._dwell_since = now
+            if now - self._dwell_since < hold:
+                return PatrolDecision(waypoint, self._index, reason="dwell")
+        # 防抖满（或达到热区最大等待上限强制推进）：记录旧航点访问时间并推进
+        self._visited_at[int(self._index)] = float(now)
+        if len(self._visited_at) > len(self._waypoints) * 2 + 8:
+            cutoff = float(now) - max(float(self._reanchor_platform_cd), 1.0) * 2.0
+            self._visited_at = {
+                k: v for k, v in self._visited_at.items() if v >= cutoff
+            }
         self._dwell_since = None
         self._clear_since = None
+        self._zone_since = None
         self._consecutive_skip = 0
         if self.hotspot_enabled:
             scores = self._score_hotspots(world, float(now))
@@ -755,6 +814,7 @@ class Patrol:
             return PatrolDecision(None, 0, exhausted=True, reason="no_waypoint")
         self._dwell_since = None
         self._clear_since = None
+        self._zone_since = None
         if self.hotspot_enabled:
             now = self._last_now
             self._blocked_until[self._index] = now + float(self._hotspot["skip_cooldown_sec"])

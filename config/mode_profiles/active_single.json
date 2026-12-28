@@ -151,15 +151,17 @@
       "skip_cooldown_sec": 8.0,
       "target_names": []
     },
-    "platform_clear_obs_age_sec": 0.7,
+    "platform_clear_obs_age_sec": 0.5,
     "platform_clear_max_misses": 8,
     "platform_clear_center_offset_px": 30.0,
     "platform_clear_radius_px": 420.0,
     "platform_clear_hold_sec": 0.2,
+    "platform_clear_max_wait_sec": 3.5,
     "platform_clear_y_extra_px": 12.0,
     "reanchor_on_drop": true,
     "reanchor_cooldown_sec": 3.0,
-    "reanchor_platform_cooldown_sec": 15.0
+    "reanchor_platform_cooldown_sec": 45.0,
+    "reanchor_max_forward_frac": 0.25
   },
   "vendor_internal": [
     "dt_clamp_sec",

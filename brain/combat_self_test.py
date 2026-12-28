@@ -1364,7 +1364,17 @@ def teleport_eval_cluster_budget() -> str:
         raise AssertionError(f"评估窗内出现目标应立即出招: {cast}")
     if combat._in_teleport_eval(1.12):  # noqa: SLF001
         raise AssertionError("出招后应立即终止 teleport_eval 评估窗")
-    return "瞬移执行+落地评估窗顺延预算且不触发聚怪冷却；评估窗内出招立即结束评估窗"
+
+    # 空落点提前退出：仅 <=0.25s 的近期目标线索阻断，不再被 0.75s 长窗拖住。
+    ev = _combat()
+    ev._last_target_seen_at = 1.5  # noqa: SLF001
+    if ev._teleport_eval_confirmed_empty(1.6):  # noqa: SLF001
+        raise AssertionError("极短窗内仍有近期目标线索时不得确认空落点")
+    if ev._teleport_eval_confirmed_empty(1.8):  # noqa: SLF001
+        raise AssertionError("刚离开线索窗需先记录空落点起点")
+    if not ev._teleport_eval_confirmed_empty(2.1):  # noqa: SLF001
+        raise AssertionError("线索超出 0.25s 后应按确认节拍提前退出空落点评估窗")
+    return "瞬移执行+落地评估窗顺延预算且不触发聚怪冷却；空落点仅认极短闪白线索并提前退出"
 
 
 def teleport_landing_filter() -> str:

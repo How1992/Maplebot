@@ -1,5 +1,4 @@
 {
-  "_comment": "当前角色示例配置（牧师 230，mobility=teleport）。换职业/换角色时只改本文件（job_id/job_name/mobility），代码零改动；mobility 为位移能力唯一真源，physics_profile.teleport 仅作只读兼容回退。",
   "job_id": 230,
   "job_name": "牧师",
   "include_previous_jobs": true,

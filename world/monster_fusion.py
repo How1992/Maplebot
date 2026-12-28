@@ -105,6 +105,7 @@ class MonsterTarget:
     misses: int = 0
     is_fresh: bool = False
     extrapolated: bool = False
+    state: str = "live"
 
     def to_dict(self) -> dict[str, Any]:
         """写入 ``WorldState.monsters`` 的字典形态（契约要求 list[dict]）。"""
@@ -127,6 +128,7 @@ class MonsterTarget:
             "misses": self.misses,
             "is_fresh": self.is_fresh,
             "extrapolated": self.extrapolated,
+            "state": self.state,
             "bridged": self.bridged,
             "attackable": self.attackable,
             "gate_reason": self.gate_reason,
@@ -161,6 +163,7 @@ class MonsterTarget:
             misses=int(item.get("misses", 0)),
             is_fresh=bool(item.get("is_fresh", False)),
             extrapolated=bool(item.get("extrapolated", False)),
+            state=str(item.get("state", "live") or "live").strip().lower(),
         )
 
 
@@ -399,6 +402,7 @@ class MonsterFusion:
                 misses=misses,
                 is_fresh=False,
                 extrapolated=extrapolated,
+                state=state,
             )
             return target
 
@@ -440,6 +444,7 @@ class MonsterFusion:
             misses=misses,
             is_fresh=is_fresh,
             extrapolated=extrapolated,
+            state=state,
         )
 
     def _side(self, dx: float, facing: str) -> str:

@@ -105,11 +105,20 @@ def load_combat_params(path: Path | str | None = None) -> dict:
         "departure_quiet_sec",
         "hold_attack_post_lock_sec",
         "teleport_landing_margin_px",
+        "teleport_eval_flash_window_sec",
     ):
         value = section.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             params[key] = float(value)
     params["min_targets"] = max(1, int(params["min_targets"]))
+    # 行进途中遇怪策略：默认允许为范围内任意有效目标停步清怪（打怪优先于寻路），
+    # 仍可通过配置关闭以恢复“仅群攻达标才停步”。
+    params["travel_allow_single_attack"] = bool(
+        section.get("travel_allow_single_attack", True)
+    )
+    params["travel_stop_min_targets"] = max(
+        1, int(section.get("travel_stop_min_targets", 1))
+    )
     # 可选：出招后闪白/角色被特效遮挡时的「盲续放」参数（缺段=关闭）。
     blind = section.get("blind_recast")
     if isinstance(blind, dict):
@@ -214,6 +223,11 @@ class Combat:
         self._hold_post_lock_sec = max(
             0.0, float(self._params.get("hold_attack_post_lock_sec", 0.25))
         )
+        # 空落点评估窗的闪白线索窗口：只认极短窗（<=0.25s），避免 0.75s 的
+        # _last_target_seen_at 长时间拖住已确认无目标的瞬移落点评估。
+        self._teleport_eval_flash_sec = max(
+            0.0, float(self._params.get("teleport_eval_flash_window_sec", 0.25))
+        )
         self._teleport_landing_margin_px = max(
             0.0, float(self._params.get("teleport_landing_margin_px", 0.0))
         )
@@ -303,9 +317,9 @@ class Combat:
         # 闪白延长等待：仅当技能配置了逐技能估算伤害且累计伤害 < 100% 时才延长等待，
         # 未知伤害不无条件保留命中目标（否则每次出招都会无差别罚站，拖慢离台）。
         self._flash_hold_sec = max(0.0, float(self._params.get("flash_hold_sec", 0.0)))
-        # 行进途中的战斗策略（配置化）：默认不停步清单个零散目标（优先清有价值怪簇），
-        # 避免移动途中被单怪反复拽停打断助跑；需要时可显式开启 travel_allow_single_attack。
-        self._travel_allow_single = bool(self._params.get("travel_allow_single_attack", False))
+        # 行进途中的战斗策略（配置化）：默认遇怪优先清怪（打怪优先于寻路），
+        # 仅当配置显式关闭时回退为“至少怪簇达标才停步”。
+        self._travel_allow_single = bool(self._params.get("travel_allow_single_attack", True))
         self._travel_stop_min = max(1, int(self._params.get("travel_stop_min_targets", 1)))
 
     # ---- 只读状态 -------------------------------------------------------
@@ -323,6 +337,35 @@ class Combat:
         """只读站姿门禁：与 Combat 内部出招判定同源，供 runtime 判断是否允许抢权。"""
         return self._grounded(world)
 
+    def has_ready_attack(self, world: WorldState, now: float) -> bool:
+        """当前是否存在立即可出招的范围内有效目标（只读，供寻路让位于打怪）。
+
+        仅统计站稳、可攻击且落在任一冷却就绪技能框内、满足技能目标白名单与
+        aoe_min_targets 门槛的目标；纯只读不推进任何状态。
+        """
+        if not self._grounded(world):
+            return False
+        targets = self._targets(world)
+        if not targets:
+            return False
+        for skill in self._skills.skills:
+            if now < self._cooldowns.get(skill.name, 0.0):
+                continue
+            inside = [
+                target
+                for target in targets
+                if target.attackable and skill.allows(target) and in_skill_box(target, skill.box)
+            ]
+            if not inside:
+                continue
+            if skill.mode in (MODE_AOE, MODE_COEXIST):
+                min_targets = 1 if skill.mode == MODE_COEXIST else max(0, int(skill.aoe_min_targets))
+                if len(inside) >= min_targets:
+                    return True
+            elif skill.mode == MODE_SINGLE and len(inside) >= 1:
+                return True
+        return False
+
     def set_platform_bounds(self, provider) -> None:
         """注入当前平台边界查询；None 表示关闭同平台过滤（兼容单测）。"""
         self._platform_bounds = provider
@@ -339,9 +382,8 @@ class Combat:
     def set_traveling(self, active: bool) -> None:
         """寻路移动途中（Navigator 正在执行路线）：是否愿意停步出招由配置决定。
 
-        ``travel_allow_single_attack``（默认 False）为真时框内有目标就停下清掉；
-        为假时至少需要 ``max(2, travel_stop_min_targets)`` 只目标（有价值的怪簇）才停步，
-        避免移动途中被零散单怪反复拽停打断助跑。
+        ``travel_allow_single_attack``（默认 True）为真时框内有目标就停下清掉；
+        为假时至少需要 ``max(2, travel_stop_min_targets)`` 只目标（有价值的怪簇）才停步。
         """
         self._traveling = bool(active)
 
@@ -935,11 +977,14 @@ class Combat:
         首帧只记起点（保持落地当帧短暂评估，不误伤瞬移后一帧感知滞后），
         之后按 ``cast_lock_poll_sec`` 的两倍节拍确认空落点。
         """
-        # 近期看到过目标（含闪白/漏检窗口）不算「确认无目标」，继续保留评估窗，
-        # 避免感知滞后一帧目标恢复前就提前交还、随后又切回 Combat 的空交还乒乓。
+        # 只在当前/极短闪白线索窗内保留评估窗；不能拿较长的 _last_target_seen_at
+        # 拖住已确认无目标的空落点评估，否则会无谓站桩等待。
         last_seen = float(self._last_target_seen_at)
+        clue_window = min(
+            float(self._teleport_eval_flash_sec), float(self._flash_assist_max_age)
+        )
         if last_seen == last_seen and last_seen > -1e12:
-            if (float(now) - last_seen) <= float(self._flash_assist_max_age) + 1e-9:
+            if (float(now) - last_seen) <= clue_window + 1e-9:
                 self._teleport_eval_empty_since = 0.0
                 return False
         if self._teleport_eval_empty_since <= 0.0:
