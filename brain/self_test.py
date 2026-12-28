@@ -2126,6 +2126,38 @@ def runtime_no_same_waypoint_replan() -> str:
             f"只应为下一航点规划一次，实际 plans={runtime.plans} plan={runtime.navigator.plan}"
         )
     runtime.stop()
+    # 无 topology 查询的简化引擎：runtime 通过 planner.project 补回平台归属，
+    # 同样先让 Patrol 做热区 dwell 判定，不规划 1 步空 WALK。
+    plain_engine = _FakeEngine()
+    plain_now = [1.5]
+    plain_planner = PathPlanner(compiled)
+    plain_runtime = BotRuntime(
+        plain_engine,
+        InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=100.0, plat_id=0)], params=_params()),
+        planner_factory=lambda map_id: plain_planner,
+        navigator=Navigator(params=load_navigator_params()),
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: plain_now[0],
+    )
+    plain_runtime.start()
+    try:
+        plain_engine.snapshot = _snapshot(
+            _world(100.0, y=300.0, plat_id=None), map_id=1
+        )
+        plain_engine.pulse()
+        if plain_runtime.plans != 0 or plain_runtime.navigator.plan is not None:
+            raise AssertionError(
+                f"无 topology 时 runtime 投影补回平台后也应直接 dwell: plans={plain_runtime.plans}"
+            )
+    finally:
+        plain_runtime.stop()
     # 窄热区（radius=10 < WALK 停步容差 14）：规划目标必须略越过中心，
     # 保证 Navigator 首次进入停步容差时角色已落在 Patrol 热区内，不产生 1 步空规划。
     narrow_planner = PathPlanner(compiled)
@@ -2188,7 +2220,6 @@ def runtime_reanchor_hotspot_lock() -> str:
     params = _params(
         hotspot=hotspot,
         reanchor_max_forward_frac=0.6,
-        reanchor_hotspot_lock_sec=1.5,
     )
     engine = _FakeEngine()
     planner = PathPlanner(_two_tier_compiled(1))
@@ -2251,7 +2282,7 @@ def runtime_reanchor_hotspot_lock() -> str:
         raise AssertionError(
             f"重锚热点锁过期后应恢复正常 hotspot 选点 index=2，实际 {patrol.index}"
         )
-    return "重锚锁定 1.5s 内 hotspot 不覆盖当前航点；过期后恢复热点选点"
+    return "重锚锁定 1.0s 内 hotspot 不覆盖当前航点；过期后恢复热点选点"
 
 
 def runtime_grab_lost_knockback_exempt() -> str:
@@ -2870,14 +2901,19 @@ def runtime_walk_teleport_suppression() -> str:
     combat._last_target_seen_at = 10.0  # noqa: SLF001
     if not runtime._walk_teleport_suppression_active(world, 10.2, step):  # noqa: SLF001
         raise AssertionError("同平台 WALK + 刚出招 + 附近闪白怪应短暂抑制瞬移")
-    # 尾缓冲只保留单份：recently_engaged 内部 effective_hold=0.6+0.25=0.85；
-    # 10.86 时 recently_engaged 已过期，不能再因外部减 tail 误判为仍抑制。
+    # 无近期真实存活/闪白线索：不得因 post_lock 把 0.6s 基础窗拖到 0.85s。
+    if combat.recently_engaged(10.7):
+        raise AssertionError("无近期目标线索时 recently_engaged 应按基础窗及时过期")
+    if runtime._walk_teleport_suppression_active(world, 10.7, step):  # noqa: SLF001
+        raise AssertionError("无近期目标线索时不得用 post_lock 过度延长 WALK 瞬移抑制")
+    # 有近期闪白线索时仍保留单份锁后缓冲到 0.85s，且不得再叠加第二份尾缓冲。
+    combat._last_target_seen_at = 10.7  # noqa: SLF001
+    if not runtime._walk_teleport_suppression_active(world, 10.84, step):  # noqa: SLF001
+        raise AssertionError("有近期闪白线索时单份锁后缓冲窗口内仍应抑制同平台瞬移")
     if combat.recently_engaged(10.86):
         raise AssertionError("recently_engaged 应在 0.85s 后过期")
     if runtime._walk_teleport_suppression_active(world, 10.86, step):  # noqa: SLF001
         raise AssertionError("瞬移抑制不得在 recently_engaged 外再叠加第二份尾缓冲")
-    if not runtime._walk_teleport_suppression_active(world, 10.84, step):  # noqa: SLF001
-        raise AssertionError("单份锁后缓冲窗口内仍应抑制同平台瞬移")
     if runtime._walk_teleport_suppression_active(world, 10.2, cross_step):  # noqa: SLF001
         raise AssertionError("跨平台 WALK 不属于同平台瞬移抑制范围")
     nav.set_plan(RoutePlan(steps=[step]))

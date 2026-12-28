@@ -144,7 +144,7 @@
     "max_consecutive_skip": 3,
     "max_route_attempts": 3,
     "travel_grace_sec": 0.15,
-    "route_preempt_max_sec": 3.0,
+    "route_preempt_max_sec": 2.5,
     "hotspot": {
       "enabled": true,
       "cluster_radius_px": 220.0,
@@ -166,7 +166,7 @@
     "platform_clear_max_wait_sec": 3.5,
     "platform_clear_y_extra_px": 12.0,
     "reanchor_on_drop": true,
-    "reanchor_hotspot_lock_sec": 1.5,
+    "reanchor_hotspot_lock_sec": 1.0,
     "reanchor_cooldown_sec": 6.0,
     "reanchor_platform_cooldown_sec": 45.0,
     "reanchor_max_forward_frac": 0.25,

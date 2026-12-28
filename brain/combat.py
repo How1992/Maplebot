@@ -529,6 +529,8 @@ class Combat:
 
         只基于真实出招时间 ``_last_attack_at``（窗口取 ``departure_quiet_sec``），
         常规赶路/走位瞬移不得触发离台冻结，否则跑图节奏会被 ``combat_hold_wait`` 拖死。
+        ``cast_lock + post_lock`` 延长段仅在确有近期真实存活/闪白线索时生效，
+        避免空平台无目标时额外拖长离台等待与 WALK 瞬移抑制。
         """
         if "departure_quiet_sec" in self._p:
             quiet = max(0.0, float(self._p["departure_quiet_sec"]))
@@ -540,15 +542,16 @@ class Combat:
         last_attack = float(self._last_attack_at)
         if last_attack != last_attack or last_attack < -1e12:  # NaN 或初始 -inf
             return False
-        # 真实出招后的保护窗至少覆盖「前摇锁 + 锁后闪白缓冲」，确保离台等待 /
-        # 同平台防瞬移抑制与 hold_attack 的有效宽限一致；仍只基于真实出招时间。
-        if self._last_cast_lock_sec > 0.0:
-            effective_hold = max(
-                float(self._p.get("hold_attack_sec", 0.0)),
-                float(self._last_cast_lock_sec) + float(self._hold_post_lock_sec),
-            )
-            quiet = max(quiet, effective_hold)
-        return (float(now) - last_attack) <= quiet
+        base_quiet = max(0.0, float(quiet))
+        if (float(now) - last_attack) <= base_quiet + 1e-9:
+            return True
+        if self._last_cast_lock_sec <= 0.0 or not self._recent_hold_clue(now):
+            return False
+        extended = max(
+            base_quiet,
+            float(self._last_cast_lock_sec) + float(self._hold_post_lock_sec),
+        )
+        return (float(now) - last_attack) <= extended + 1e-9
 
     def teleport_cooldown_remaining(self, now: float) -> float:
         """瞬移物理冷却剩余秒数（供组合根与 Navigator 同步，避免交还后白按）。"""
@@ -845,18 +848,20 @@ class Combat:
                 return self._decision(True, None, "hold_attack")
             # 瞬移落地后的短期评估窗内继续走常规评估（追怪/微调/出招），不提前交还；
             # 窗口结束后仍移动途中才按 traveling 策略退出。
-            if self._traveling and not self._in_teleport_eval(now):
+            traveling_exit = self._traveling and not self._in_teleport_eval(now)
+            if traveling_exit and self._in_hold_attack(now):
                 # 移动途中刚出招后的 hold-attack 宽限/补刀窗口同样不得被截断（保留原地续打）。
-                if self._in_hold_attack(now):
-                    return self._decision(True, None, "hold_attack")
-                # 移动途中不聚怪/不追怪/不 AoE 微调走位，避免路线被拖慢。
-                self._clear_target()
-                return self._decision(False, None, "out_of_range")
-            # 3.2) 同平台一维聚怪定位：原地无达标技能时，先走位到怪堆中心等待聚拢
-            #      （默认关闭；未启用/冷却中/无合格簇返回 None，继续原流程）。
+                return self._decision(True, None, "hold_attack")
+            # 3.2) 同平台一维聚怪定位：原地无达标技能时，先走位到怪堆中心等待聚拢。
+            # 行进途中不再被 traveling 早退一刀切屏蔽：只要非导航锁定（关键发射阶段由
+            # runtime 注入 _nav_rooted）且预算/冷却/平台边界允许，同样允许聚怪。
             cluster = self._cluster_lure(world, targets, now)
             if cluster is not None:
                 return cluster
+            if traveling_exit:
+                # 聚怪不可用/冷却/无合格簇：移动途中不追怪/不 AoE 微调，交还 Patrol 推进。
+                self._clear_target()
+                return self._decision(False, None, "out_of_range")
             # 3.2b) 聚怪刚进入冷却（settle 到期/预算耗尽/放弃）时，同一波未出手期间
             #       不再立刻接力 AoE 走位，避免「聚怪 1.2s + AoE 走位 0.6s」串行空走；
             #       直接回退追怪或交还 Patrol 正常推进。
@@ -1217,28 +1222,36 @@ class Combat:
     def _in_hold_attack(self, now: float) -> bool:
         """出招后保持掌权窗口：基础 hold_attack_sec + 前摇锁后最小缓冲（需近期目标线索）。
 
-        - 有效上限 = max(hold_attack_sec, cast_lock_sec + hold_attack_post_lock_sec)；
-        - 超出基础窗口的延长段必须有近期目标/闪白漏检线索（近期看到过目标），
-          空平台无怪时按基础窗口迅速交还，不无条件站桩。
+        - 基础窗口按 ``hold_attack_sec`` 及时交还；
+        - 超出基础窗口的 ``cast_lock + post_lock`` 延长段必须确有近期真实存活/
+          闪白漏检线索，空平台无目标时不再额外等待 post_lock。
         """
         last_attack = float(self._last_attack_at)
         if last_attack != last_attack or last_attack < -1e12:
             return False
         base_sec = max(0.0, float(self._p["hold_attack_sec"]))
-        if (float(now) - last_attack) <= base_sec:
+        if (float(now) - last_attack) <= base_sec + 1e-9:
             return True
-        if self._last_cast_lock_sec <= 0.0:
+        if self._last_cast_lock_sec <= 0.0 or not self._recent_hold_clue(now):
             return False
         extended_sec = max(
             base_sec,
             float(self._last_cast_lock_sec) + float(self._hold_post_lock_sec),
         )
-        if (float(now) - last_attack) > extended_sec + 1e-9:
-            return False
+        return (float(now) - last_attack) <= extended_sec + 1e-9
+
+    def _recent_hold_clue(self, now: float) -> bool:
+        """是否存在近期真实存活/闪白漏检线索（用于 post_lock 延长门禁）。"""
         last_seen = float(self._last_target_seen_at)
         if last_seen != last_seen or last_seen < -1e12:
             return False
-        return (float(now) - last_seen) <= base_sec + 1e-9
+        base_sec = max(0.0, float(self._p.get("hold_attack_sec", 0.0)))
+        clue_window = max(
+            float(self._p.get("cast_lock_poll_sec", 0.0)) * 2.0,
+            float(self._teleport_eval_flash_sec),
+        )
+        clue_window = min(base_sec, max(0.0, clue_window))
+        return (float(now) - last_seen) <= clue_window + 1e-9
 
     def _facing_mismatch(self, target: MonsterTarget) -> bool:
         """目标是否在角色「背后」（水平方向与当前朝向相反，且超出转身死区）。
@@ -1559,15 +1572,11 @@ class Combat:
             if self._teleport_active or self._in_teleport_eval(now):
                 # 瞬移执行 / 落地评估窗内不判定 AoE 走位预算耗尽，避免把聚怪拉入失败冷却。
                 return None, stand
-            # 预算耗尽：放弃本次 AoE 走位并进入冷却，本帧回退为原地正常出手/决策。
+            # 预算耗尽：放弃本次 AoE 走位并进入自身冷却，本帧回退为原地正常出手/决策。
+            # 不再把聚怪拉进完整 lure_cooldown_sec 强连坐；聚怪有自己的预算/冷却，
+            # 避免 AoE 走位失败后整段时间聚怪完全无法触发。
             self._aoe_until = 0.0
             self._aoe_abort_until = now + self._p["aoe_reposition_cooldown_sec"]
-            # 与聚怪共享互斥节流：AoE 走位刚放弃时不要下一帧立刻接力聚怪再空走一轮。
-            if self._cluster_params.enabled:
-                self._cluster_abort_until = max(
-                    self._cluster_abort_until,
-                    now + float(self._cluster_params.lure_cooldown_sec),
-                )
             return None, stand
         tp = self._teleport_toward(
             world,
@@ -1971,6 +1980,17 @@ class Combat:
             )
             tp_skill = tp_spec.name if tp_spec is not None else ""
             tp_min = max(1, int(tp_spec.aoe_min_targets)) if tp_spec is not None else 1
+            if tp_spec is not None:
+                # 当前站位已命中的可作用目标数：瞬移后只要还能增加命中数即可发起，
+                # 门槛从强制 aoe_min_targets 放宽为 min(aoe_min, max(1, 当前命中+1))。
+                current_hits = sum(
+                    1
+                    for item in targets
+                    if item.attackable
+                    and tp_spec.allows(item)
+                    and in_skill_box(item, tp_spec.box)
+                )
+                tp_min = min(tp_min, max(1, int(current_hits) + 1))
             tp = self._teleport_toward(
                 world,
                 delta,

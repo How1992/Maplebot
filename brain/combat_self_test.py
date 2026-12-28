@@ -2048,6 +2048,160 @@ def clustering_aoe_gate_and_mutex() -> str:
     return "无就绪 AoE 不聚怪；AoE 冷却中不聚怪；聚怪冷却期间不接力 AoE 走位"
 
 
+def traveling_triggers_cluster_lure() -> str:
+    """行进途中(choice=None)非关键发射阶段允许聚怪；nav_rooted 关键阶段仍禁止。"""
+    section = {
+        "enabled": True,
+        "min_cluster_size": 3,
+        "window_half_width_px": 100.0,
+        "dy_min_px": -40.0,
+        "dy_max_px": 80.0,
+        "edge_margin_px": 36.0,
+        "switch_hysteresis_px": 35.0,
+        "min_gain_targets": 1,
+        "settle_hold_sec": 0.1,
+        "lure_budget_sec": 1.2,
+        "lure_cooldown_sec": 1.5,
+        "use_teleport": False,
+        "target_names": [],
+    }
+    far = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(section)
+    combat.set_traveling(True)
+    decision = combat.update(_world(far), 1.0)
+    if decision.reason != "cluster_lure":
+        raise AssertionError(f"traveling 非关键阶段应允许聚怪走位: {decision}")
+    if decision.request is None or tuple(decision.request.keys) != ("right",):
+        raise AssertionError(f"traveling 聚怪应朝怪堆方向移动: {decision}")
+    rooted = _combat()
+    rooted.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    rooted.set_clustering_params(section)
+    rooted.set_traveling(True)
+    rooted.set_nav_rooted(True)
+    blocked = rooted.update(_world(far), 1.0)
+    if blocked.reason in ("cluster_lure", "cluster_settle"):
+        raise AssertionError(f"关键发射/对齐固定期不得聚怪拉离路线: {blocked}")
+    return "traveling 且非 nav_rooted 时 choice=None 可进入 cluster_lure；nav_rooted 仍禁止"
+
+
+def aoe_abort_does_not_chill_cluster() -> str:
+    """AoE 走位预算耗尽只进自身冷却，不得把聚怪强连坐进完整 1.8s 冷却。"""
+    from brain.skills import SkillChoice
+    from world.monster_fusion import MonsterTarget
+
+    targets = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    mtargets = [MonsterTarget.from_dict(item) for item in targets]
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(
+        _cluster_params(enabled=True, use_teleport=False, lure_cooldown_sec=1.8)
+    )
+    combat._aoe_until = 0.5  # noqa: SLF001
+    choice = SkillChoice(skill=combat._skills.get("aoe"), targets=())  # noqa: SLF001
+    move, _stand = combat._reposition_for_aoe(  # noqa: SLF001
+        _world(targets), mtargets, choice, 1.0
+    )
+    if move is not None:
+        raise AssertionError(f"预算耗尽应放弃本次 AoE 走位: {move}")
+    if combat._aoe_abort_until <= 1.0:  # noqa: SLF001
+        raise AssertionError("AoE 预算耗尽应进入自身冷却")
+    if combat._cluster_abort_until != 0.0:  # noqa: SLF001
+        raise AssertionError(
+            f"AoE 预算耗尽不得把聚怪拉入完整冷却: {combat._cluster_abort_until}"
+        )
+    lure = combat.update(_world(targets), 1.0)
+    if lure.reason != "cluster_lure":
+        raise AssertionError(f"AoE 冷却期间聚怪仍应可立即触发: {lure}")
+    return "AoE 预算耗尽仅自身冷却；聚怪不被连坐，同帧仍可进入 cluster_lure"
+
+
+def hold_post_lock_requires_recent_clue() -> str:
+    """post_lock 延长需近期真实存活/闪白线索；无线索按基础窗及时交还。"""
+    profile = _profile()
+    profile["combat"]["hold_attack_sec"] = 0.7
+    profile["combat"]["hold_attack_post_lock_sec"] = 0.25
+    profile["combat"]["departure_quiet_sec"] = 0.6
+    profile["combat"]["skills"][0]["cast_lock_ms"] = 600.0
+    combat = _combat(profile=profile)
+    combat.update(_world([_monster(100.0, track_id=1)]), 1.0)
+    # 陈旧线索(1.2s)：仍在旧 base_sec 0.7 内，但已超出 0.25s 近期线索窗。
+    combat._last_target_seen_at = 1.2  # noqa: SLF001
+    if combat._in_hold_attack(1.74):  # noqa: SLF001
+        raise AssertionError("无近期线索不得用 post_lock 延长 hold_attack")
+    if combat.recently_engaged(1.75):
+        raise AssertionError("无近期线索不得用 post_lock 过度延长 recently_engaged")
+    # 近期闪白线索仍应保留 post_lock 缓冲。
+    combat._last_target_seen_at = 1.7  # noqa: SLF001
+    if not combat._in_hold_attack(1.78):  # noqa: SLF001
+        raise AssertionError("近期闪白线索应保留 post_lock 缓冲")
+    if not combat.recently_engaged(1.8):
+        raise AssertionError("近期线索下 recently_engaged 应保留 post_lock 缓冲")
+    return "post_lock 延长必须近期存活/闪白线索；无线索按基础窗口及时交还"
+
+
+def cluster_teleport_min_targets_relaxed() -> str:
+    """聚怪瞬移门槛放宽：当前 0 命中、落点可命中 >=2 时允许发起（旧门槛=3 会拒绝）。"""
+    section = {
+        "enabled": True,
+        "min_cluster_size": 2,
+        "window_half_width_px": 100.0,
+        "dy_min_px": -40.0,
+        "dy_max_px": 80.0,
+        "edge_margin_px": 36.0,
+        "switch_hysteresis_px": 35.0,
+        "min_gain_targets": 1,
+        "settle_hold_sec": 0.1,
+        "lure_budget_sec": 1.2,
+        "lure_cooldown_sec": 1.5,
+        "use_teleport": True,
+        "target_names": [],
+    }
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(section)
+    combat.set_teleport_config(
+        {
+            "enabled": True,
+            "key": "e",
+            "horizontal_dist_px": 150.0,
+            "min_confirm_dist_px": 40.0,
+            "press_sec": 0.05,
+            "press_min_sec": 0.05,
+            "press_max_sec": 0.05,
+            "confirm_sec": 0.25,
+            "cooldown_sec": 0.6,
+            "cooldown_min_sec": 0.6,
+            "cooldown_max_sec": 0.6,
+            "walk_edge_margin_px": 30.0,
+            "walk_min_dist_px": 300.0,
+            "walk_speed_scale_min": 0.8,
+            "walk_prefer_margin_px": 8.0,
+            "guard_sec": 0.35,
+            "direction_pre_hold_sec": 0.0,
+            "up_pre_hold_sec": 0.0,
+            "up_post_hold_sec": 0.0,
+        }
+    )
+    combat.set_teleport_available(True)
+    targets = [_monster(250.0, track_id=1), _monster(300.0, track_id=2)]
+    decision = combat.update(_world(targets), 1.0)
+    if decision.reason not in ("combat:teleport", "combat:teleport_pre"):
+        raise AssertionError(f"聚怪落点能增加命中数时应允许发起瞬移: {decision}")
+    if decision.request is None or "e" not in decision.request.keys:
+        raise AssertionError(f"聚怪瞬移未下发瞬移键: {decision}")
+    return "聚怪瞬移门槛按当前命中数放宽，落点可增加命中时允许发起"
+
+
 def blind_recast_bridges_flash() -> str:
     profile = _profile()
     profile["combat"]["blind_recast"] = {
@@ -2145,6 +2299,10 @@ _OFFLINE_TESTS = (
     ("clustering_hysteresis", clustering_hysteresis),
     ("clustering_flow", clustering_lure_flow),
     ("clustering_aoe_gate", clustering_aoe_gate_and_mutex),
+    ("traveling_cluster", traveling_triggers_cluster_lure),
+    ("aoe_abort_no_cluster_tie", aoe_abort_does_not_chill_cluster),
+    ("hold_post_lock_clue", hold_post_lock_requires_recent_clue),
+    ("cluster_teleport_min", cluster_teleport_min_targets_relaxed),
     ("safety", safety_overrides_all),
     ("event", event_overrides_combat),
     ("combat", combat_overrides_patrol),

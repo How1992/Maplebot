@@ -87,7 +87,7 @@
     "aoe_reposition_budget_sec": 1.0,
     "aoe_reposition_cooldown_sec": 2.0,
     "aoe_reposition_max_walk_px": 80.0,
-    "cluster_lure_max_walk_px": 60.0,
+    "cluster_lure_max_walk_px": 140.0,
     "cast_lock_poll_sec": 0.016,
     "turn_deadband_px": 12.0,
     "turn_max_sec": 0.45,
@@ -156,7 +156,7 @@
         "cast_lock_ms": 600.0,
         "cooldown_ms": 0.0,
         "priority": 10,
-        "aoe_min_targets": 1
+        "aoe_min_targets": 2
       },
       {
         "skill_id": 2001005,
@@ -171,7 +171,7 @@
         "mob_count": 0,
         "name": "魔法双击",
         "key": "ctrl",
-        "enabled": false,
+        "enabled": true,
         "mode": "single_only",
         "reach_x_px": 280.0,
         "behind_x_px": 50.0,
@@ -179,7 +179,7 @@
         "reach_y_down_px": 40.0,
         "cast_lock_ms": 500.0,
         "cooldown_ms": 0.0,
-        "priority": 10,
+        "priority": 1,
         "aoe_min_targets": 1
       },
       {
@@ -211,5 +211,5 @@
     "travel_stop_min_targets": 1,
     "teleport_eval_flash_window_sec": 0.25
   },
-  "_comment_thresholds": "当前默认口径：群体治愈 mode=aoe_only, aoe_min_targets=2, target_names=[]；聚怪 min_cluster_size=2（与 aoe_min_targets 保持一致，未倒挂）；低优先级魔法双击 mode=single_only 用于收尾。fusion.max_obs_age_sec=0.5 与 vision_profile.max_batch_age_sec=0.5 对齐；聚怪刚进入后 lure_switch_guard_sec 内且目标/距离未实质变化时不切 aoe_reposition。target_names=[] 表示适配所有地图目标；按地图专用白名单只应放在独立 --combat-profile 文件，不得写进全局默认配置。"
+  "_comment_thresholds": "当前默认口径：群体治愈 mode=aoe_only, aoe_min_targets=2, target_names=[]；聚怪 min_cluster_size=2（与 aoe_min_targets 保持一致，未倒挂）；低优先级魔法双击 mode=single_only 用于收尾。fusion.max_obs_age_sec=0.5 与 vision_profile.max_batch_age_sec=0.5 对齐；聚怪 cluster_lure_max_walk_px=140，聚怪刚进入后 lure_switch_guard_sec 内且目标/距离未实质变化时不切 aoe_reposition；AoE 走位预算耗尽不再连坐聚怪冷却。target_names=[] 表示适配所有地图目标；按地图专用白名单只应放在独立 --combat-profile 文件，不得写进全局默认配置。"
 }

@@ -173,12 +173,12 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     )
     # 重锚成功后短暂锁定当前航点，防止同帧/紧接着的 hotspot 选点把它覆盖到别的平台航点。
     params["reanchor_hotspot_lock_sec"] = max(
-        0.0, float(section.get("reanchor_hotspot_lock_sec", 1.5))
+        0.0, float(section.get("reanchor_hotspot_lock_sec", 1.0))
     )
     # 关键寻路步骤（抓绳/下跳/瞬移等）被 Combat 持续抢占超过该上限时，
     # runtime 临时禁止 monster_priority 抢权，强制放行 Navigator 完成当前步骤。
     params["route_preempt_max_sec"] = max(
-        0.0, float(section.get("route_preempt_max_sec", 3.0))
+        0.0, float(section.get("route_preempt_max_sec", 2.5))
     )
     return params
 
@@ -273,10 +273,10 @@ class Patrol:
             0, int(self._params.get("reanchor_burst_max", 2))
         )
         self._reanchor_hotspot_lock_sec = max(
-            0.0, float(self._params.get("reanchor_hotspot_lock_sec", 1.5))
+            0.0, float(self._params.get("reanchor_hotspot_lock_sec", 1.0))
         )
         self._route_preempt_max_sec = max(
-            0.0, float(self._params.get("route_preempt_max_sec", 3.0))
+            0.0, float(self._params.get("route_preempt_max_sec", 2.5))
         )
         self._last_reanchor_ts = float("-inf")
         self._reanchor_history: list[float] = []

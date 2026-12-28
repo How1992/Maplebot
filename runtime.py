@@ -2084,7 +2084,7 @@ class BotRuntime:
                 pass
         params = getattr(patrol, "_params", {}) or {}
         try:
-            return max(0.0, float(params.get("route_preempt_max_sec", 3.0)))
+            return max(0.0, float(params.get("route_preempt_max_sec", 2.5)))
         except (TypeError, ValueError):
             return 0.0
 
@@ -2161,7 +2161,7 @@ class BotRuntime:
                 pass
         params = getattr(patrol, "_params", {}) or {}
         try:
-            return max(0.0, float(params.get("reanchor_hotspot_lock_sec", 1.5)))
+            return max(0.0, float(params.get("reanchor_hotspot_lock_sec", 1.0)))
         except (TypeError, ValueError):
             return 0.0
 
@@ -3463,11 +3463,31 @@ class BotRuntime:
             self._reanchor_lock_pending
             or self._reanchor_hotspot_lock_active(world, now)
         )
+        # 落地瞬间平台归属可能短暂为空（IDLE/done 后同平台到点）：若规划器可将当前
+        # 位置投影回当前航点所在平台，则先用该平台信息让 Patrol 做热区/dwell/推进判定，
+        # 避免先规划一条 1 步 WALK -> SETTLE -> IDLE 的无意义空路线。
+        patrol_world = world
+        planner = None
+        if world.plat_id is None:
+            planner = self._planner_for(self._engine_map_id or 0)
+            project_fn = getattr(planner, "project", None)
+            current_wp = self._patrol.current
+            if (
+                callable(project_fn)
+                and current_wp is not None
+                and current_wp.plat_id is not None
+            ):
+                try:
+                    projected = project_fn(float(world.wx), float(world.wy), None)
+                except Exception:
+                    projected = None
+                if projected is not None and int(projected[0]) == int(current_wp.plat_id):
+                    patrol_world = replace(world, plat_id=int(projected[0]))
         try:
-            decision = self._patrol.update(world, now, allow_hotspot=allow_hotspot)
+            decision = self._patrol.update(patrol_world, now, allow_hotspot=allow_hotspot)
         except TypeError:
             # 兼容离线测试桩/旧 Patrol 签名：不支持 allow_hotspot 时退回旧调用。
-            decision = self._patrol.update(world, now)
+            decision = self._patrol.update(patrol_world, now)
         self._reanchor_lock_pending = False
         if decision.exhausted:
             if str(getattr(decision, "reason", "") or "") == "no_waypoint":
@@ -3513,7 +3533,8 @@ class BotRuntime:
                 f"航点#{self._patrol.index} plat={waypoint.plat_id} x={float(waypoint.x):.0f} "
                 f"距上次={span:.1f}s 到达坐标=({world.wx:.0f},{world.wy:.0f})",
             )
-        planner = self._planner_for(self._engine_map_id or 0)
+        if planner is None:
+            planner = self._planner_for(self._engine_map_id or 0)
         if planner is None:
             self._log_once(
                 "planner_wait",
