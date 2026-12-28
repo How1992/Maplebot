@@ -71,6 +71,12 @@ REPLAN = "REPLAN"
 
 _PHASES = frozenset({ALIGN, EXEC, CRESTING, SETTLE})
 
+# 可能造成落地大位移的步骤动作：宽限期内即使紧接着完成一个很短的 WALK 步骤，
+# 也要保留该落地动作归因，避免下一帧被击退守卫误判。
+_LANDING_GRACE_ACTIONS = frozenset(
+    {"JUMP", "DOWN_JUMP", "DROP", "TELEPORT", "ROPE_GRAB", "ROPE_CHAIN"}
+)
+
 _REQUIRED_KEYS = (
     "align_stop_px",
     "climb_align_px",
@@ -143,6 +149,23 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     params["landing_knockback_grace_sec"] = max(
         0.0, float(section.get("landing_knockback_grace_sec", 0.35))
     )
+    # 下跳对齐参数：略放宽停止/点按窗并加入速度滞回，避免近窗反复 coast/brake/tap 震荡。
+    params["down_align_stop_px"] = max(0.0, float(section.get("down_align_stop_px", 12.0)))
+    params["down_align_tap_px"] = max(
+        params["down_align_stop_px"], float(section.get("down_align_tap_px", 18.0))
+    )
+    params["down_align_vx_stop_px"] = max(
+        0.0, float(section.get("down_align_vx_stop_px", 20.0))
+    )
+    params["down_align_vx_exit_px"] = max(
+        params["down_align_vx_stop_px"],
+        float(section.get("down_align_vx_exit_px", 34.0)),
+    )
+    # 制动距离系数：高速接近起跳窗时按 vx*lead_sec 提前松键滑停，
+    # 覆盖按键/观测延迟；制动区只加 stop 容差，避免把点按区重复叠进提前量。
+    params["down_align_brake_lead_sec"] = max(
+        0.0, float(section.get("down_align_brake_lead_sec", 0.12))
+    )
     if params["settle_frames"] < 1:
         raise ValueError("navigator.settle_frames 必须 ≥ 1")
     if params["watchdog_sec"] <= 0 or params["step_timeout_sec"] <= 0:
@@ -208,6 +231,9 @@ class _StepCtx:
     need_runup: bool = False
     tap_until: float = 0.0
     tap_on: bool = False
+    tap_dir: int = 0
+    down_slow: bool = False
+    down_braking: bool = False
     reversed: bool = False
     reverse_until: float = 0.0
     guard_until: float = 0.0
@@ -443,8 +469,11 @@ class Navigator:
 
     def set_plan(self, plan: RoutePlan | None) -> None:
         guard = 0.0 if self._ctx is None else self._ctx.guard_until
-        self._last_completed_action = ""
-        self._last_completed_at = 0.0
+        # 路由走完立即规划下一条时，不得清掉仍在落地宽限期内的刚完成动作
+        # （DOWN_JUMP→极短WALK→IDLE→set_plan 下一条），否则随后落地位移会被判击退。
+        if plan is None or not plan.steps:
+            self._last_completed_action = ""
+            self._last_completed_at = 0.0
         self._plan = plan
         if plan is None or not plan.steps:
             self._ctx = None
@@ -680,9 +709,19 @@ class Navigator:
         # 不再走去区间中点（宽平台上一走就是几百像素）。
         if step.action == "DOWN_JUMP" and step.takeoff_range is not None:
             low, high = step.takeoff_range
-            tol = self._p["align_stop_px"]
+            tol = self._p.get("down_align_stop_px", self._p["align_stop_px"])
+            tap_zone = self._p.get("down_align_tap_px", self._p["align_tap_px"])
+            vx_stop = self._p.get("down_align_vx_stop_px", self._p["align_vx_stop_px"])
+            vx_exit = self._p.get("down_align_vx_exit_px", vx_stop * 2.0)
+            brake_lead = self._p.get("down_align_brake_lead_sec", 0.12)
             pos = world.eff_x  # 延迟补偿后的位置：避免高速冲进区间后又滑出去
-            slow = abs(world.vx) <= self._p["align_vx_stop_px"]
+            abs_vx = abs(world.vx)
+            # 速度滞回：降入 stop 阈值才算站稳，升破 exit 阈值才取消，防止临界抖动反复 coast/tap。
+            if abs_vx <= vx_stop:
+                ctx.down_slow = True
+            elif abs_vx >= vx_exit:
+                ctx.down_slow = False
+            slow = ctx.down_slow
             # 优先在下一目标正上方下跳（支持连续 DOWN_JUMP 链）：直接落到后续落点附近，
             # 避免落在目标平台靠近边缘/刷怪点的位置——P12→P13 曾在 1682 下跳，落地正落在
             # P13 两只僵尸中间，一落地就被击退掉下左沿，绕路近 30~50s。
@@ -693,25 +732,42 @@ class Navigator:
                     if slow:
                         self._enter(ctx, EXEC)
                         return self._tick_exec(world, ctx)
-                    return self._emit(ctx, ALIGN, self._actions.release(), "down_align_brake")
-                target = low if pos < low else high
+                    ctx.down_braking = True
+                    return self._emit(ctx, ALIGN, self._brake(ctx), "down_align_brake")
+                # 瞄准窗口内侧：即使制动略早停住，只要进入窗口且站稳就可直接下跳，
+                # 不必再为贴边界反复点按。
+                target = min(high, low + tol) if pos < low else max(low, high - tol)
             else:
                 target = preferred
                 if inside and abs(target - pos) <= tol:
                     if slow:
                         self._enter(ctx, EXEC)
                         return self._tick_exec(world, ctx)
-                    return self._emit(ctx, ALIGN, self._actions.release(), "down_align_brake")
+                    ctx.down_braking = True
+                    return self._emit(ctx, ALIGN, self._brake(ctx), "down_align_brake")
             err = target - pos
             if abs(err) <= tol and inside:
                 if slow:
                     self._enter(ctx, EXEC)
                     return self._tick_exec(world, ctx)
-                return self._emit(ctx, ALIGN, self._actions.release(), "down_align_brake")
+                ctx.down_braking = True
+                return self._emit(ctx, ALIGN, self._brake(ctx), "down_align_brake")
             direction = _sign(err)
-            if abs(err) <= self._p["align_tap_px"]:
-                if not slow and not ctx.tap_on:
+            # 点按脉冲进行中必须让完整按压/松开周期走完：不能因单帧 vx 升破 exit
+            # 就强行 coast 重置，否则每次只挪不到 1px，末段十几像素要磨 1~2s。
+            if ctx.tap_on:
+                return self._emit(ctx, ALIGN, self._tap(direction, ctx), "align_tap")
+            # 制动距离 ≈ vx * lead_sec：到目标剩余距离 <= stop 容差 + 制动距离时松键。
+            brake_zone = tol + abs_vx * brake_lead
+            if not slow:
+                if ctx.down_braking or abs(err) <= brake_zone:
+                    # 一旦开始制动就保持松键直到速度降入 stop：避免滑行减速后阈值缩小，
+                    # 又重新全速走起来 → 再过冲 → 再制动 的往复震荡。
+                    ctx.down_braking = True
                     return self._emit(ctx, ALIGN, self._brake(ctx), "align_coast")
+                return self._emit(ctx, ALIGN, self._actions.walk(direction), "down_align_walk")
+            ctx.down_braking = False
+            if abs(err) <= tap_zone:
                 return self._emit(ctx, ALIGN, self._tap(direction, ctx), "align_tap")
             return self._emit(ctx, ALIGN, self._actions.walk(direction), "down_align_walk")
         target_x = self._align_target(step, ctx)
@@ -840,15 +896,22 @@ class Navigator:
         """松键滑停并清掉点按相位，下次点按从「按下」重新开始。"""
         ctx.tap_on = False
         ctx.tap_until = 0.0
+        ctx.tap_dir = 0
         return self._actions.release()
 
     def _tap(self, direction: int, ctx: _StepCtx) -> KeyRequest:
         """占空比点按：按下 tap_press / 松开 tap_release，小步靠近不超调。"""
+        if ctx.tap_on and ctx.tap_dir not in (0, direction):
+            # 目标方向已反转：立即放弃旧脉冲，避免反向点按越走越远。
+            ctx.tap_on = False
+            ctx.tap_until = 0.0
+            ctx.tap_dir = 0
         if ctx.tap_until <= self._now:
             ctx.tap_on = not ctx.tap_on
+            ctx.tap_dir = direction if ctx.tap_on else 0
             span = self._p["tap_press_sec"] if ctx.tap_on else self._p["tap_release_sec"]
             ctx.tap_until = self._now + span
-        return self._actions.walk(direction) if ctx.tap_on else self._actions.release()
+        return self._actions.walk(ctx.tap_dir or direction) if ctx.tap_on else self._actions.release()
 
     def _nearby_mob(self, world: WorldState) -> bool:
         """角色脚底附近（含上方怪中心约 30px）是否有怪：有则先让 Combat 清理再起跳/攀爬。"""
@@ -1967,8 +2030,20 @@ class Navigator:
     def _advance(self, ctx: _StepCtx) -> NavResult:
         plan = self._plan
         assert plan is not None
-        self._last_completed_action = str(getattr(ctx.step, "action", "") or "")
-        self._last_completed_at = float(self._now)
+        completed_action = str(getattr(ctx.step, "action", "") or "")
+        previous_action = str(self._last_completed_action or "")
+        grace = max(0.0, float(self._p.get("landing_knockback_grace_sec", 0.0)))
+        # 下跳/跳跃/瞬移落地后常紧跟一个极短 WALK 步骤（几毫秒完成）：
+        # 若直接覆盖最近完成动作，落地宽限期就丢失，下一帧会被击退守卫误判。
+        keep_landing_grace = (
+            previous_action in _LANDING_GRACE_ACTIONS
+            and completed_action not in _LANDING_GRACE_ACTIONS
+            and grace > 0.0
+            and abs(float(self._now) - float(self._last_completed_at)) <= grace + 1e-9
+        )
+        if not keep_landing_grace:
+            self._last_completed_action = completed_action
+            self._last_completed_at = float(self._now)
         next_index = ctx.index + 1
         if next_index >= len(plan.steps):
             self._ctx = None
@@ -2042,7 +2117,10 @@ class Navigator:
     def _pushing(self, ctx: _StepCtx) -> bool:
         # TELEPORT 在 EXEC 等冷却/后摇时松键站立（冷却 0.6s > wall_window 0.5s），
         # 不是推墙，绝不能进撞墙检测。
-        if ctx.step.action in ("CLIMB", "CLIMB_DOWN", "WALK", "TELEPORT"):
+        # DOWN_JUMP 在 EXEC 按 ↓+跳并非水平推墙：起跳确认由 down_jump_confirm_sec 的
+        # down_jump_failed 负责；若让 wall_window(0.5s) 先触发会把已经起跳的下跳判成
+        # wall_reverse/REPLAN，清掉落地归因并误触发击退守卫。
+        if ctx.step.action in ("CLIMB", "CLIMB_DOWN", "WALK", "TELEPORT", "DOWN_JUMP"):
             return False
         # 只认 EXEC：静态边在 ALIGN 里是「点按+刹车」，本来就会停顿，
         # 把它当撞墙会误触发反拉，实测直接把角色从小台（P14/P16）推下去。
@@ -2104,6 +2182,9 @@ class Navigator:
         if phase == ALIGN:
             ctx.tap_on = False
             ctx.tap_until = 0.0
+            ctx.tap_dir = 0
+            ctx.down_slow = False
+            ctx.down_braking = False
             ctx.climb_jump_at = 0.0
             ctx.climb_jump_tried = False
             ctx.jump_y0 = None

@@ -93,7 +93,7 @@
     "turn_block_sec": 0.35,
     "clustering": {
       "enabled": true,
-      "min_cluster_size": 3,
+      "min_cluster_size": 2,
       "window_half_width_px": 180.0,
       "dy_min_px": -40.0,
       "dy_max_px": 80.0,

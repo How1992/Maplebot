@@ -712,6 +712,16 @@ def down_jump_key_sequence() -> str:
         raise AssertionError("↓ 预按后必须叠加跳键")
     if nav.result().keys[0] != "down":
         raise AssertionError(f"↓+跳 的按键集合应同时含 down/alt，实际 {nav.result().keys}")
+    # 起跳确认窗内观测尚未反映下落时，wall_window(0.5s) 不得先触发 wall_reverse/REPLAN。
+    wall_window = float(params["wall_window_sec"])
+    confirm = float(params.get("down_jump_confirm_sec", 0.65))
+    probe_sec = min(confirm - 0.03, wall_window + 0.06)
+    for _ in range(max(1, int(probe_sec / _DT))):
+        waiting = nav.update(_world(100.0, 300.0, vx=0.0, plat_id=0), _DT)
+        if waiting.state == REPLAN or "wall" in waiting.reason:
+            raise AssertionError(
+                f"下跳确认窗内不得先触发撞墙兜底: state={waiting.state} reason={waiting.reason}"
+            )
     # 下跳只能在 takeoff_range 内执行；即使只超出几像素（旧 ±align_stop_px 容差）
     # 也必须先对齐回窗内，否则窗边会落到中间的窄台/平台边缘。
     edge_step = _jump_step(
@@ -731,7 +741,37 @@ def down_jump_key_sequence() -> str:
         raise AssertionError(f"离台后必须松开 ↓，实际 {result.keys}")
     if result.state != CRESTING:
         raise AssertionError(f"离台后应进 CRESTING，实际 {result.state}")
-    return "先 ↓ 0.08s → 叠跳 → 离台松 ↓ 进 CRESTING"
+    # 下跳对齐速度滞回：站稳判定有 enter/exit 回差，临界区间内不反复 brake/tap 震荡。
+    hy = Navigator(params=params)
+    hy.set_plan(RoutePlan(steps=[step]))
+    first = hy.update(_world(75.0, 300.0, vx=0.0, plat_id=0), _DT)
+    if first.state != ALIGN or first.reason != "align_tap" or "right" not in first.keys:
+        raise AssertionError(f"静止在点按区内应开始点按靠近，实际 {first.state}/{first.reason} {first.keys}")
+    held = hy.update(_world(75.5, 300.0, vx=26.0, plat_id=0), _DT)
+    if held.state != ALIGN or held.reason != "align_tap" or "right" not in held.keys:
+        raise AssertionError(
+            f"vx=26 处于 stop(20) 与 exit(34) 回差内应沿用站稳态继续点按，实际 "
+            f"{held.state}/{held.reason} {held.keys}"
+        )
+    # 高速接近起跳窗时按速度提前松键制动，避免冲过边界后再反向走回来。
+    approach = Navigator(params=params)
+    approach.set_plan(RoutePlan(steps=[step]))
+    braking = approach.update(_world(66.0, 300.0, vx=132.0, plat_id=0), _DT)
+    if braking.state != ALIGN or braking.reason != "align_coast" or braking.keys:
+        raise AssertionError(
+            f"高速距起跳窗 14px 时应提前松键滑停，实际 {braking.state}/{braking.reason} {braking.keys}"
+        )
+    # 制动一旦开始必须保持滑停到低速：不能因滑行降速后阈值缩小又重新走起来。
+    still_braking = approach.update(_world(68.0, 300.0, vx=80.0, plat_id=0), _DT)
+    if still_braking.reason != "align_coast" or still_braking.keys:
+        raise AssertionError(
+            f"制动滑行途中应保持松键而不是重新加速，实际 {still_braking.reason} {still_braking.keys}"
+        )
+    # 进入起跳窗且已站稳：直接进入 ↓+跳 下发，不再贴边反复点按。
+    enter = approach.update(_world(84.0, 300.0, vx=8.0, plat_id=0), _DT)
+    if enter.state != EXEC or "down" not in enter.keys:
+        raise AssertionError(f"进窗站稳应直接进入下跳 EXEC，实际 {enter.state}/{enter.reason} {enter.keys}")
+    return "先 ↓ 0.08s → 叠跳 → 离台松 ↓ 进 CRESTING；下跳对齐速度滞回并提前制动保持滑停"
 
 
 def climb_ends_at_rope_top() -> str:

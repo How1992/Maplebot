@@ -34,6 +34,7 @@
     "guard_sec": 0.35,
     "direction_pre_hold_sec": 0.025,
     "up_pre_hold_sec": 0.03,
-    "up_post_hold_sec": 0.03
+    "up_post_hold_sec": 0.03,
+    "mp_resume_margin_pct": 4.0
   }
 }

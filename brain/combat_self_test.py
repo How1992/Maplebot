@@ -1365,6 +1365,22 @@ def teleport_eval_cluster_budget() -> str:
     if combat._in_teleport_eval(1.12):  # noqa: SLF001
         raise AssertionError("出招后应立即终止 teleport_eval 评估窗")
 
+    # 瞬移前 0.05s 刚见过怪，落点空时不得拿旧线索拖满整个评估窗：
+    # 落地当帧保持评估（首帧保护），下一确认节拍即判定空落点并交还。
+    stale = _combat()
+    stale.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    stale.set_teleport_config(tp_cfg)
+    stale.set_teleport_available(True)
+    seek = stale.update(_world([_monster(300.0, track_id=11)]), 1.0)
+    if seek.reason != "combat:teleport":
+        raise AssertionError(f"应触发追怪瞬移以验证旧线索隔离: {seek}")
+    empty_landing = stale.update(_world([]), 1.06)
+    if not empty_landing.active or empty_landing.reason != "teleport_eval":
+        raise AssertionError(f"落地当帧应保留首帧评估保护: {empty_landing}")
+    revealed = stale.update(_world([]), 1.12)
+    if revealed.active and revealed.reason == "teleport_eval":
+        raise AssertionError(f"瞬移前旧目标线索不得拖住空落点评估: {revealed}")
+
     # 空落点提前退出：仅 <=0.25s 的近期目标线索阻断，不再被 0.75s 长窗拖住。
     ev = _combat()
     ev._last_target_seen_at = 1.5  # noqa: SLF001

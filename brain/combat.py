@@ -502,6 +502,15 @@ class Combat:
         """按当前时钟判断是否处于出招前摇锁内。"""
         return now < self._cast_lock_until
 
+    def active_action_lock(self, now: float) -> bool:
+        """是否有不可被导航发键打断的进行中动作锁（前摇或瞬移按键相位）。
+
+        Brain 在 nav_busy=True 时通常跳过 Combat.update 以禁止新起手；
+        但已经发出的技能/瞬移仍在游戏动画中，必须继续由 Combat 锁住控制权，
+        否则目标受击闪白导致 nav_busy 放行后 Navigator 会误发下跳/起跳键并被吞。
+        """
+        return bool(now < self._cast_lock_until or self._teleport_active)
+
     def in_teleport_guard(self, now: float) -> bool:
         """是否处于瞬移位移屏蔽窗（含确认完成后的短暂余震宽限）。"""
         return now < self._teleport_guard_until
@@ -601,6 +610,17 @@ class Combat:
     def skill_target_names(self) -> dict[str, tuple[str, ...]]:
         """各启用技能的 target_names 白名单（只读诊断）。"""
         return {skill.name: tuple(skill.target_names) for skill in self._skills.skills}
+
+    def skill_config_diagnostics(self) -> str:
+        """启动诊断：逐个启用技能输出 mode / aoe_min_targets / target_names 是否为空。"""
+        parts = []
+        for skill in self._skills.skills:
+            names = "空" if not skill.target_names else "、".join(skill.target_names)
+            parts.append(
+                f"{skill.name}(mode={skill.mode}, aoe_min_targets={skill.aoe_min_targets}, "
+                f"target_names={names})"
+            )
+        return "；".join(parts)
 
     def any_skill_allows_name(self, name: str) -> bool:
         """是否至少有一个启用技能可作用于该 YOLO 目标类名（供 Patrol 清怪保护过滤）。"""
@@ -1797,6 +1817,9 @@ class Combat:
         if confirm_sec > 0.0:
             self._teleport_eval_until = max(self._teleport_eval_until, now + confirm_sec)
             self._teleport_eval_empty_since = float(now)
+            # 隔离瞬移前的目标线索：瞬移前刚见过怪不代表落点有怪，否则空落点会白等满 confirm_sec。
+            # 落地当帧仍保留 empty_since 首帧保护（不立即交还）。
+            self._last_target_seen_at = float("-inf")
         self._extend_action_budgets(paused + confirm_sec)
         return None
 

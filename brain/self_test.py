@@ -699,6 +699,29 @@ def runtime_knockback_step_action() -> str:
     )
     if landed_wait != "DOWN_JUMP":
         raise AssertionError(f"landing_wait 宽限期内应归类为 DOWN_JUMP: {landed_wait}")
+    # 下跳落地后紧跟一个很短的 WALK 步骤进入 EXEC：宽限期内仍应按 DOWN_JUMP 归类。
+    landed_exec = _knockback_step_action(
+        navigator_state="EXEC",
+        nav_reason="walk",
+        combat_reason="",
+        combat_teleport_guard=False,
+        step=SimpleNamespace(action="WALK"),
+        recent_completed_action="DOWN_JUMP",
+    )
+    if landed_exec != "DOWN_JUMP":
+        raise AssertionError(f"短 WALK EXEC 落地宽限期内应归类为 DOWN_JUMP: {landed_exec}")
+    # DOWN_JUMP 是路线最后一步：WALK/步骤秒完后 Navigator 进入 IDLE，宽限期内仍须按 DOWN_JUMP 归类，
+    # 否则落地大位移会在下一帧被判成击退触发重锚。
+    landed_idle = _knockback_step_action(
+        navigator_state="IDLE",
+        nav_reason="arrived",
+        combat_reason="",
+        combat_teleport_guard=False,
+        step=None,
+        recent_completed_action="DOWN_JUMP",
+    )
+    if landed_idle != "DOWN_JUMP":
+        raise AssertionError(f"IDLE 落地宽限期内应归类为 DOWN_JUMP 而非 WALK: {landed_idle}")
     nav_grace = Navigator(params=load_navigator_params())
     down = RouteStep(
         action="DOWN_JUMP",
@@ -736,6 +759,17 @@ def runtime_knockback_step_action() -> str:
     nav_grace._advance(nav_grace._ctx)
     if nav_grace.recent_completed_action(nav_grace._now) != "DOWN_JUMP":
         raise AssertionError("步骤完成后宽限期内应返回 DOWN_JUMP")
+    # 紧跟的极短 WALK 步骤在同一宽限期内完成，也不得覆盖 DOWN_JUMP 的落地归因。
+    nav_grace._now += 0.01
+    if nav_grace._ctx is None:
+        raise AssertionError("应进入下一步 WALK 上下文")
+    nav_grace._advance(nav_grace._ctx)
+    if nav_grace.recent_completed_action(nav_grace._now) != "DOWN_JUMP":
+        raise AssertionError("短 WALK 步骤完成不得覆盖仍在宽限期内的 DOWN_JUMP 归因")
+    # 路线走完进入 IDLE 后下一帧立刻 set_plan 新路线：仍需保留宽限期内的 DOWN_JUMP 归因。
+    nav_grace.set_plan(RoutePlan(steps=[walk]))
+    if nav_grace.recent_completed_action(nav_grace._now) != "DOWN_JUMP":
+        raise AssertionError("紧接着 set_plan 新路线不得清掉仍在宽限期内的 DOWN_JUMP 归因")
     grace = float(nav_grace._p.get("landing_knockback_grace_sec", 0.0))
     nav_grace._now += grace + 0.05
     if nav_grace.recent_completed_action(nav_grace._now):
@@ -779,6 +813,19 @@ def runtime_teleport_availability() -> str:
     BotRuntime._update_teleport_availability(stub, low)
     if stub._teleport_available or nav.teleport_available or flags[-1] is not False:
         raise AssertionError("MP=10% < 30% 应同时禁用 navigator 与 planner 的瞬移")
+    # 迟滞回差：关闭后 MP 回到 30~34% 之间仍应保持关闭，达到 min_mp + margin 才恢复。
+    mid = replace(
+        base, status_bar=StatusBar(ts=1.05, hp_pct=90.0, mp_pct=32.0, available=True)
+    )
+    BotRuntime._update_teleport_availability(stub, mid)
+    if stub._teleport_available or nav.teleport_available or flags[-1] is not False:
+        raise AssertionError("MP 回升到 min_mp 与 min_mp+margin 之间时应保持迟滞关闭")
+    resumed = replace(
+        base, status_bar=StatusBar(ts=1.08, hp_pct=90.0, mp_pct=34.0, available=True)
+    )
+    BotRuntime._update_teleport_availability(stub, resumed)
+    if not stub._teleport_available or not nav.teleport_available or flags[-1] is not True:
+        raise AssertionError("MP 达到 min_mp + mp_resume_margin_pct 后应恢复瞬移")
     ok = replace(
         base, status_bar=StatusBar(ts=1.1, hp_pct=90.0, mp_pct=45.0, available=True)
     )
@@ -906,6 +953,52 @@ def runtime_teleport_reload() -> str:
         if "reload_teleport" not in stub.command_log:
             raise AssertionError("reload_teleport 未记录指令日志")
     return "reload_teleport 同步开关/按键/职业门禁；门禁变化丢弃 planner/路线，仅改按键保留"
+
+
+def runtime_combat_action_lock_holds_nav() -> str:
+    """Combat 前摇锁进行中时即使 nav_busy 让 Brain 交还 Patrol，也不得推进 Navigator 发位移键。"""
+    from types import SimpleNamespace
+
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    patrol = Patrol([Waypoint(x=600.0, plat_id=0)], params=_params())
+    compiled = _simple_compiled()
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(compiled),
+        enable_hotkey=False,
+    )
+    runtime.start()
+    real_brain = runtime._brain
+    fake_combat = SimpleNamespace(
+        active_action_lock=lambda now: True,
+        last_reason="cast_lock",
+    )
+    fake_brain = SimpleNamespace(
+        combat=fake_combat,
+        handover_resets_nav=False,
+        reset=lambda: None,
+        update=lambda *args, **kwargs: BrainDecision(
+            owner="Patrol", request=None, reason="patrol", handover_from="Combat"
+        ),
+    )
+    runtime._brain = fake_brain  # noqa: SLF001
+    engine.snapshot = _snapshot(_world(580.0))
+    engine.pulse()
+    if runtime.navigator.plan is not None:
+        raise AssertionError("前摇锁期间不得启动/推进 Navigator 路线")
+    if any("right" in item for item in transport.history):
+        raise AssertionError(f"前摇锁期间不得下发移动键: {transport.history}")
+    # 前摇锁结束后同一路线应正常规划并下发移动键。
+    runtime._brain = real_brain  # noqa: SLF001
+    engine.pulse()
+    if runtime.navigator.plan is None or not any("right" in item for item in transport.history):
+        raise AssertionError("前摇锁结束后导航应恢复规划并移动")
+    runtime.stop()
+    return "前摇锁期间 Brain 交还也不推进导航；锁结束后恢复规划移动"
 
 
 def runtime_plans_and_sends_keys() -> str:
@@ -1901,12 +1994,26 @@ def runtime_drop_reanchor_and_preempt() -> str:
     patrol._index = 0  # noqa: SLF001
     runtime._reanchor_platform_at.clear()  # noqa: SLF001
     runtime._last_reanchor_at = float("-inf")  # noqa: SLF001
+    runtime._reanchor_window.clear()  # noqa: SLF001
     if not runtime._maybe_reanchor_after_drop(
         _world(620.0, y=400.0, plat_id=1), 20.0, "knockback_end"
     ):
         raise AssertionError("前向合理距离内的同平台航点应允许重锚")
     if patrol.index != 1:
         raise AssertionError(f"前向重锚应选择下一航点 index=1，实际 {patrol.index}")
+    # 连续重锚节流：窗口内达到 burst_max 后即使冷却/平台冷却均已过，也保留原航点防互踢。
+    runtime._reanchor_window.clear()  # noqa: SLF001
+    runtime._reanchor_window.extend([19.0, 20.0])  # noqa: SLF001
+    runtime._last_reanchor_at = float("-inf")  # noqa: SLF001
+    runtime._reanchor_platform_at.clear()  # noqa: SLF001
+    patrol._visited_at.clear()  # noqa: SLF001
+    patrol._index = 0  # noqa: SLF001
+    if runtime._maybe_reanchor_after_drop(
+        _world(620.0, y=400.0, plat_id=1), 21.0, "knockback_end"
+    ):
+        raise AssertionError("连续重锚达到窗口上限时应节流保留原航点")
+    if patrol.index != 0:
+        raise AssertionError(f"节流期间不应改变航点索引，实际 {patrol.index}")
 
     # 回程/行进步骤：只在长距离 ALIGN 行走且离起跳点足够远时允许 Combat 抢权；
     # 距起跳窗很近或已进入发射瞬态（grab_runup/jumped）一律禁止。
@@ -2230,13 +2337,16 @@ def runtime_walk_teleport_suppression() -> str:
     combat = getattr(getattr(runtime, "_brain", None), "combat", None)
     if combat is None:
         raise AssertionError("测试夹具应加载 Combat")
-    # 技能目标过滤诊断：默认真实配置中群体治愈 target_names 为空，应能列出并告警。
+    # 技能目标过滤诊断：任意启用技能未配置 target_names 时应能列出并告警。
     unrestricted = getattr(combat, "unrestricted_skill_names", lambda: ())()
-    if "群体治愈" not in unrestricted:
-        raise AssertionError(f"未配置 target_names 的群体治愈应进入诊断名单: {unrestricted}")
     runtime._warn_unrestricted_skill_targets()  # noqa: SLF001
-    if "群体治愈" not in str(runtime._log_state.get("skill_target_unrestricted", "")):  # noqa: SLF001
-        raise AssertionError("未配置 target_names 时应在日志状态中留下诊断告警")
+    if unrestricted:
+        logged_text = str(runtime._log_state.get("skill_target_unrestricted", ""))  # noqa: SLF001
+        if not any(str(name) in logged_text for name in unrestricted):
+            raise AssertionError(f"未配置 target_names 时应在日志状态中留下诊断告警: {unrestricted}")
+    else:
+        if runtime._log_state.get("skill_target_unrestricted"):  # noqa: SLF001
+            raise AssertionError("全部技能已配置 target_names 时不应留下告警")
 
     nav = runtime._navigator  # noqa: SLF001
     cfg = getattr(nav, "_teleport", {})
@@ -2349,6 +2459,7 @@ _TESTS = (
     ("runtime_knockback_action", runtime_knockback_step_action),
     ("runtime_teleport", runtime_teleport_availability),
     ("runtime_teleport_reload", runtime_teleport_reload),
+    ("runtime_combat_lock_nav", runtime_combat_action_lock_holds_nav),
     ("runtime_keys", runtime_plans_and_sends_keys),
     ("runtime_startup", runtime_startup_standby),
     ("runtime_standby", runtime_standby_allows_override),

@@ -270,6 +270,11 @@ class MapNameAdapter:
                 refined_info = self._resolver.resolve_map_id_by_name(refined)
                 if refined_info is not None:
                     name, info = refined, refined_info
+                    # 1x 标题 OCR 可能持续漏字导致主识别失败；精确兜底已给出有效候选时，
+                    # 在候选尚未确认前解除 30s 精度冷却，让后续帧继续用 3x 确认，避免
+                    # “命中 1 次 → 1x 失败清候选 → 等 30s”永远无法达到 confirm_hits。
+                    if int(refined_info["map_id"]) != self._map_id:
+                        self._precision_at = 0.0
         self.last_ocr_ms = (time.perf_counter() - started) * 1000.0
         if _stale():
             return

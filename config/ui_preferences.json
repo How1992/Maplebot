@@ -10,11 +10,11 @@
       "CLIMB_DOWN": true,
       "ROPE_GRAB": true,
       "ROPE_CHAIN": true,
-      "TELEPORT": false
+      "TELEPORT": true
     }
   },
   "vision": {
-    "mode": "compact",
+    "mode": "debug",
     "layers": {
       "attack_range": true,
       "monsters": true,

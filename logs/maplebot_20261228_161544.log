@@ -1,0 +1,436 @@
+12-28 16:15:44.341 [INFO ] [runtime] 进程启动 argv=['--hud']
+12-28 16:15:44.343 [INFO ] [runtime] OpenCV 线程数 = 1（MAPLEBOT_CV_THREADS 可覆盖）
+12-28 16:15:44.747 [INFO ] [stdout] [ScreenCapture] GPU 独立进程捕获已启用：1366x768，上限60FPS
+12-28 16:15:45.429 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 51x72, 特征: 29x22
+12-28 16:15:45.432 [INFO ] [stdout] [run] YOLO 推理执行器: DmlExecutionProvider+CPUExecutionProvider
+12-28 16:15:45.432 [INFO ] [stdout] [run] 状态栏读取: HSV 10Hz 快通道已启用（OCR 未接时自动降级）
+12-28 16:15:45.432 [INFO ] [stdout] [info] 测谎/掉线弹窗模板缺失（降级）: []
+12-28 16:15:45.432 [INFO ] [stdout] [info] 小地图符文模板缺失（降级）: template_missing:rune_minimap.png
+12-28 16:15:45.441 [INFO ] [stdout] [run] 异常看门狗已启用: {'enabled': True, 'reason': 'init', 'escapes': 0, 'stopped': False, 'replans_in_window': 0, 'samples': 0, 'zero_kill': True, 'heartbeat': {'enabled': True, 'fired': False, 'seen_tick': False, 'tick_stall_sec': 6.0}}
+12-28 16:15:45.441 [INFO ] [stdout] [run] 断线重连: 8 步 auto=False
+12-28 16:15:45.441 [INFO ] [runtime] 主循环启动
+12-28 16:15:45.443 [INFO ] [stdout] [run] LKVM 共享内存输出: name='LocalKVM_Frame_v1' pid=10108 slot=6221824B @ 30fps
+12-28 16:15:45.481 [INFO ] [mcp] MCP 诊断服务已启动 http://127.0.0.1:8765/mcp
+12-28 16:15:45.481 [INFO ] [stdout] [run] MCP 诊断服务: http://127.0.0.1:8765/mcp （只读快照/日志/画面 + 白名单指令）
+12-28 16:15:45.482 [INFO ] [stdout] [run] 已进入待命状态：采集/共享内存/外部接管已启动；点控制面板“恢复运行”开始巡逻/打怪（或下次加 --autostart）
+12-28 16:15:45.633 [INFO ] [stdout] [run] 急停热键 = Ctrl+F12
+12-28 16:15:45.633 [INFO ] [stdout] [run] OverrideGuard 监听 127.0.0.1:47653 (NDJSON, OVERRIDE=90 租约)
+12-28 16:15:45.633 [INFO ] [stdout] [run] 采集源协商: wgc:wgc-process 1366x768@60（实测取帧见 MCP capture_status.pump_fps）
+12-28 16:15:45.634 [INFO ] [stdout] [run] mode=single source=wgc transport=sendinput obs_lag=-0.002 dry=False hud=True 航点=0 个
+12-28 16:15:45.634 [INFO ] [stdout] [run] 单机标定文件: P:\trae\Maplebot\config\mode_profiles\single.json（生效 profile: active_single.json）
+12-28 16:15:45.634 [WARN ] [stdout] [warn] 当前地图没有配置航点（config/waypoints.json）；识别到地图后将优先按 spawn_profile 从 data/spawns 自动生成，仍无数据则按 no_waypoint 停手
+12-28 16:15:47.013 [INFO ] [stdout] [状态OCR] 独立进程已启动 pid=10044，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-28 16:15:47.085 [INFO ] [stdout] [地图OCR] 独立进程已启动 pid=15276，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-28 16:15:47.910 [INFO ] [stdout] [OCR地图原文-切图3x] ['金银岛', '猴子沼泽地Ⅲ']
+12-28 16:15:47.911 [INFO ] [stdout] [OCR地图选用-切图3x] '猴子沼泽地Ⅲ'
+12-28 16:15:47.928 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'猴子沼泽地Ⅲ' -> 107000403
+12-28 16:15:50.869 [INFO ] [runtime] 恢复运行
+12-28 16:15:50.888 [INFO ] [command] resume
+12-28 16:15:50.889 [INFO ] [stdout] [run] 状态栏识别: HP 33.86% MP 100.0% rects={'hp': (219, 749, 107, 16), 'mp': (327, 749, 107, 16), 'exp': (440, 749, 117, 16)}
+12-28 16:15:50.889 [INFO ] [map] 地图切换 new_map=107000403
+12-28 16:15:50.925 [INFO ] [combat] 启动诊断：当前启用技能配置 detail=群体治愈(mode=aoe_only, aoe_min_targets=1, target_names=大幽灵、小幽灵)；魔法双击(mode=single_only, aoe_min_targets=1, target_names=空)
+12-28 16:15:50.925 [WARN ] [combat] 当前技能无 target_names 限制（适配所有目标；若技能只对特定怪物生效请配置白名单，否则无效目标会计入 aoe_min_targets） skills=魔法双击
+12-28 16:15:50.926 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 16:15:50.926 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=no_target | cooldown_sec=0.0 | target_names=0
+12-28 16:15:50.926 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-28 16:15:50.926 [INFO ] [patrol] 航点#6 plat=12 x=-420 距上次=0.0s 到达坐标=(-503,122)
+12-28 16:15:50.928 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=6 | steps=1 | first_action=WALK
+12-28 16:15:50.928 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 16:15:50.964 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'glyph_rejected': 1}
+12-28 16:15:51.098 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:15:51.172 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 16:15:51.172 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 16:15:51.694 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 16:15:51.906 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 16:15:52.072 [INFO ] [patrol] 航点#4 plat=10 x=-873 距上次=1.1s 到达坐标=(-413,111)
+12-28 16:15:52.073 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=4 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:15:52.073 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:15:52.343 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:15:52.365 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:15:53.573 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_slow | action=ROPE_CHAIN | step=1/2
+12-28 16:15:53.601 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_CHAIN | step=1/2
+12-28 16:15:54.083 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_runup | action=ROPE_CHAIN | step=1/2
+12-28 16:15:54.708 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:15:54.728 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:15:54.845 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air | action=ROPE_CHAIN | step=1/2
+12-28 16:15:54.997 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:15:57.969 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:15:57.994 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:15:58.101 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_air | action=ROPE_CHAIN | step=1/2
+12-28 16:15:58.368 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=ROPE_CHAIN | step=1/2
+12-28 16:15:58.530 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=ROPE_CHAIN | step=2/2
+12-28 16:15:58.546 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 16:15:58.914 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=EXEC | wx=-431.0
+12-28 16:15:59.225 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:15:59.231 [WARN ] [knockback] 击退守卫触发 action= | nav_state=IDLE | wx=-414.3
+12-28 16:15:59.430 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 16:15:59.431 [INFO ] [patrol] 掉落到新平台：当前航点重锚到所在平台 trigger=knockback_end | plat_id=12 | waypoint_index=7
+12-28 16:15:59.431 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:15:59.431 [INFO ] [patrol] 航点#10 plat=8 x=-190 距上次=7.4s 到达坐标=(-399,111)
+12-28 16:15:59.431 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=10 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:15:59.431 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:15:59.603 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_slow | action=ROPE_CHAIN | step=1/2
+12-28 16:15:59.611 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_CHAIN | step=1/2
+12-28 16:16:00.237 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_past | action=ROPE_CHAIN | step=1/2
+12-28 16:16:00.320 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_CHAIN | step=1/2
+12-28 16:16:00.473 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_past | action=ROPE_CHAIN | step=1/2
+12-28 16:16:00.482 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_CHAIN | step=1/2
+12-28 16:16:00.514 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_past | action=ROPE_CHAIN | step=1/2
+12-28 16:16:00.555 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_CHAIN | step=1/2
+12-28 16:16:00.604 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_past | action=ROPE_CHAIN | step=1/2
+12-28 16:16:00.629 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_CHAIN | step=1/2
+12-28 16:16:00.671 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_past | action=ROPE_CHAIN | step=1/2
+12-28 16:16:09.421 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=step_timeout | action=ROPE_CHAIN | step=1/2
+12-28 16:16:09.422 [WARN ] [nav] 导航重规划 reason=step_timeout | action=ROPE_CHAIN | attempt=1
+12-28 16:16:09.437 [INFO ] [patrol] 航点#5 plat=10 x=-600 距上次=10.0s 到达坐标=(-457,118)
+12-28 16:16:09.437 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=5 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:16:09.438 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:16:10.543 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_tap | action=ROPE_CHAIN | step=1/2
+12-28 16:16:10.620 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_brake | action=ROPE_CHAIN | step=1/2
+12-28 16:16:10.689 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:10.714 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:10.770 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:11.304 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=chain_rope_lost | action=ROPE_CHAIN | step=1/2
+12-28 16:16:11.305 [WARN ] [nav] 导航重规划 reason=chain_rope_lost | action=ROPE_CHAIN | attempt=2
+12-28 16:16:11.321 [WARN ] [knockback] 击退守卫触发 action= | nav_state=IDLE | wx=-445.9
+12-28 16:16:11.439 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:16:11.439 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:11.459 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:11.587 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air_up | action=ROPE_CHAIN | step=1/2
+12-28 16:16:11.655 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:12.058 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=chain_rope_lost | action=ROPE_CHAIN | step=1/2
+12-28 16:16:12.074 [INFO ] [patrol] 航点#4 plat=10 x=-873 距上次=2.6s 到达坐标=(-446,110)
+12-28 16:16:12.074 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=4 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:16:12.074 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:12.093 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:12.215 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_confirm_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:16:12.240 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:12.758 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=chain_rope_lost | action=ROPE_CHAIN | step=1/2
+12-28 16:16:12.781 [WARN ] [knockback] 击退守卫触发 action= | nav_state=IDLE | wx=-445.9
+12-28 16:16:12.842 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:16:12.842 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:16:12.916 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:12.932 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:13.038 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_confirm_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:16:13.076 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:13.572 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=chain_rope_lost | action=ROPE_CHAIN | step=1/2
+12-28 16:16:13.588 [WARN ] [knockback] 击退守卫触发 action= | nav_state=IDLE | wx=-445.9
+12-28 16:16:13.708 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:16:13.709 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:13.728 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:13.776 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:14.324 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=chain_rope_lost | action=ROPE_CHAIN | step=1/2
+12-28 16:16:14.333 [WARN ] [knockback] 击退守卫触发 action= | nav_state=IDLE | wx=-445.9
+12-28 16:16:14.470 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:16:14.470 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:14.488 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:14.609 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air_up | action=ROPE_CHAIN | step=1/2
+12-28 16:16:14.699 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:15.752 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_slow | action=ROPE_CHAIN | step=1/2
+12-28 16:16:15.763 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=ALIGN | wx=-479.1
+12-28 16:16:15.909 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_left 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1, 'glyph_identity_rejected': 2}
+12-28 16:16:15.960 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:16:15.977 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_CHAIN | step=1/2
+12-28 16:16:16.291 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_past | action=ROPE_CHAIN | step=1/2
+12-28 16:16:16.477 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_CHAIN | step=1/2
+12-28 16:16:16.560 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_past | action=ROPE_CHAIN | step=1/2
+12-28 16:16:25.955 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=step_timeout | action=ROPE_CHAIN | step=1/2
+12-28 16:16:25.956 [WARN ] [nav] 导航重规划 reason=step_timeout | action=ROPE_CHAIN | attempt=1
+12-28 16:16:25.966 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 16:16:25.966 [INFO ] [patrol] 航点#5 plat=10 x=-600 距上次=13.9s 到达坐标=(-448,112)
+12-28 16:16:25.966 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=5 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:16:25.966 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:25.983 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:26.112 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air_up | action=ROPE_CHAIN | step=1/2
+12-28 16:16:26.194 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:27.764 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | cooldown_sec=0.0 | target_names=0
+12-28 16:16:29.260 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:29.274 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:29.362 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1, 'glyph_identity_rejected': 2}
+12-28 16:16:29.387 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_air | action=ROPE_CHAIN | step=1/2
+12-28 16:16:29.651 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=ROPE_CHAIN | step=1/2
+12-28 16:16:29.880 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=ROPE_CHAIN | step=2/2
+12-28 16:16:29.886 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 16:16:29.938 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 16:16:30.094 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 16:16:30.094 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-28 16:16:30.120 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-28 16:16:30.143 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-28 16:16:30.143 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-28 16:16:30.196 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 16:16:30.208 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.36
+12-28 16:16:30.583 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=EXEC | wx=-366.7
+12-28 16:16:30.870 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:16:30.870 [INFO ] [patrol] 航点#10 plat=8 x=-190 距上次=4.9s 到达坐标=(-349,110)
+12-28 16:16:30.870 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=10 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:16:30.870 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_CHAIN | step=1/2
+12-28 16:16:31.056 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=align_walk | key=m | available=True | cooldown_sec=0.0
+12-28 16:16:31.387 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_runup | action=ROPE_CHAIN | step=1/2
+12-28 16:16:31.545 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:31.563 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:31.680 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air | action=ROPE_CHAIN | step=1/2
+12-28 16:16:31.856 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:36.436 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:36.455 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:36.566 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_confirm_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:16:36.610 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_air | action=ROPE_CHAIN | step=1/2
+12-28 16:16:36.754 [INFO ] [nav] 导航状态切换 state=EXEC | reason=wall_reverse | action=ROPE_CHAIN | step=1/2
+12-28 16:16:36.959 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=wall_stuck | action=ROPE_CHAIN | step=1/2
+12-28 16:16:36.959 [WARN ] [nav] 导航重规划 reason=wall_stuck | action=ROPE_CHAIN | attempt=1
+12-28 16:16:36.986 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-28 16:16:36.987 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=combat:teleport_pre | cooldown_sec=1.8 | target_names=0
+12-28 16:16:36.987 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 16:16:37.005 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:16:37.010 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 16:16:37.033 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:16:37.090 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:37.090 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.4
+12-28 16:16:37.113 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:37.593 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:37.621 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:38.094 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:38.114 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:38.623 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:38.645 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:38.792 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | cooldown_sec=0.0 | target_names=0
+12-28 16:16:39.136 [INFO ] [patrol] 航点#11 plat=5 x=-188 距上次=8.3s 到达坐标=(-319,-420)
+12-28 16:16:39.136 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=11 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:16:39.136 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:16:39.260 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_CHAIN | step=1/2
+12-28 16:16:39.375 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'global_search_throttled': 1, 'glyph_identity_rejected': 2}
+12-28 16:16:39.432 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_runup | action=ROPE_CHAIN | step=1/2
+12-28 16:16:39.591 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:39.606 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:39.724 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air | action=ROPE_CHAIN | step=1/2
+12-28 16:16:39.733 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=chain_entry_air | key=m | available=True | cooldown_sec=0.0
+12-28 16:16:39.844 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:43.400 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:43.419 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:43.531 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_air | action=ROPE_CHAIN | step=1/2
+12-28 16:16:44.024 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=ROPE_CHAIN | step=1/2
+12-28 16:16:44.185 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:44.205 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:44.800 [INFO ] [combat] 战斗动作切换 reason=turn_left | owner=Combat | skill=- | handover_from=-
+12-28 16:16:44.960 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:44.979 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:45.473 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:45.498 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:45.973 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:45.997 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:46.486 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:46.521 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:46.990 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:47.011 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:47.501 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:47.536 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:16:48.020 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=ROPE_CHAIN | step=2/2
+12-28 16:16:48.042 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 16:16:48.589 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=EXEC | wx=-447.0
+12-28 16:16:48.742 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 16:16:48.742 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 16:16:48.742 [INFO ] [patrol] 掉落到新平台：当前航点重锚到所在平台 trigger=knockback_end | plat_id=12 | waypoint_index=13
+12-28 16:16:48.742 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:16:48.742 [INFO ] [patrol] 航点#10 plat=8 x=-190 距上次=9.6s 到达坐标=(-446,110)
+12-28 16:16:48.742 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=10 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:16:48.742 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:16:48.819 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:48.844 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:48.941 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_confirm_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:16:48.956 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:16:50.543 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | cooldown_sec=0.0 | target_names=0
+12-28 16:16:53.724 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:53.743 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:53.816 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1}
+12-28 16:16:53.869 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_confirm_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:16:53.906 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_air | action=ROPE_CHAIN | step=1/2
+12-28 16:16:54.208 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=ROPE_CHAIN | step=1/2
+12-28 16:16:54.463 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=ROPE_CHAIN | step=2/2
+12-28 16:16:54.486 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 16:16:55.075 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=EXEC | wx=-447.0
+12-28 16:16:55.224 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:16:55.225 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:16:55.248 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:16:55.356 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air_up | action=ROPE_CHAIN | step=1/2
+12-28 16:16:55.443 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:17:00.321 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:17:00.344 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:17:00.448 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_confirm_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:17:00.481 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_air | action=ROPE_CHAIN | step=1/2
+12-28 16:17:00.696 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=ROPE_CHAIN | step=1/2
+12-28 16:17:00.870 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:00.891 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:01.379 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:01.403 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:01.880 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:01.919 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:02.388 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:02.412 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:02.899 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:02.918 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:03.400 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:03.425 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:03.923 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:04.084 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:04.631 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=ROPE_CHAIN | step=2/2
+12-28 16:17:04.650 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 16:17:04.693 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 16:17:04.806 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=off_src_platform | action=WALK | step=2/2
+12-28 16:17:04.806 [WARN ] [nav] 导航重规划 reason=off_src_platform | action=WALK | attempt=1
+12-28 16:17:04.830 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-28 16:17:04.830 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=combat:teleport_pre | cooldown_sec=1.8 | target_names=0
+12-28 16:17:04.830 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 16:17:04.848 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:17:04.856 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 16:17:04.870 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:17:04.932 [INFO ] [patrol] 航点#2 plat=7 x=-555 距上次=16.2s 到达坐标=(-681,-235)
+12-28 16:17:04.932 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=2 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:17:04.932 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_CHAIN | step=1/2
+12-28 16:17:05.013 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 2}
+12-28 16:17:05.085 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 16:17:05.085 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=align_walk | key=m | available=True | cooldown_sec=0.27
+12-28 16:17:05.300 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 16:17:05.467 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=align_walk | key=m | available=True | cooldown_sec=0.0
+12-28 16:17:06.286 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_runup | action=ROPE_CHAIN | step=1/2
+12-28 16:17:06.534 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:17:06.562 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:17:06.641 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | cooldown_sec=0.0 | target_names=0
+12-28 16:17:06.656 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air | action=ROPE_CHAIN | step=1/2
+12-28 16:17:06.827 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:17:08.569 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=chain_rope_lost | action=ROPE_CHAIN | step=1/2
+12-28 16:17:08.569 [WARN ] [nav] 导航重规划 reason=chain_rope_lost | action=ROPE_CHAIN | attempt=2
+12-28 16:17:08.730 [WARN ] [knockback] 击退守卫触发 action= | nav_state=IDLE | wx=-559.5
+12-28 16:17:09.037 [INFO ] [patrol] 掉落到新平台：当前航点重锚到所在平台 trigger=knockback_end | plat_id=10 | waypoint_index=4
+12-28 16:17:09.037 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:17:09.037 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_CHAIN | step=1/2
+12-28 16:17:09.064 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=ALIGN | wx=-629.1
+12-28 16:17:09.193 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-28 16:17:09.193 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=combat:teleport_pre | cooldown_sec=1.8 | target_names=0
+12-28 16:17:09.193 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 16:17:09.219 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 16:17:09.239 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:17:09.299 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:09.299 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.39
+12-28 16:17:09.321 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:09.802 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 16:17:09.954 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:17:10.092 [INFO ] [combat] 战斗动作切换 reason=turn_right | owner=Combat | skill=- | handover_from=-
+12-28 16:17:10.164 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 16:17:10.165 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 16:17:10.391 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:10.410 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:10.912 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 16:17:10.990 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=hold_attack | cooldown_sec=0.0 | target_names=0
+12-28 16:17:11.145 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 16:17:11.145 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=ROPE_CHAIN | step=1/2
+12-28 16:17:11.372 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=landing_wait | key=m | available=True | cooldown_sec=0.0
+12-28 16:17:11.496 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_CHAIN | step=1/2
+12-28 16:17:12.007 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_runup | action=ROPE_CHAIN | step=1/2
+12-28 16:17:12.192 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:17:12.215 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:17:12.321 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air | action=ROPE_CHAIN | step=1/2
+12-28 16:17:12.472 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:17:13.943 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=chain_rope_lost | action=ROPE_CHAIN | step=1/2
+12-28 16:17:13.956 [INFO ] [patrol] 航点#11 plat=5 x=-188 距上次=9.0s 到达坐标=(-479,-445)
+12-28 16:17:13.956 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=11 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:17:13.956 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=chain_runup_past | action=ROPE_CHAIN | step=1/2
+12-28 16:17:13.986 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_CHAIN | step=1/2
+12-28 16:17:14.157 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=ALIGN | wx=-546.1
+12-28 16:17:14.449 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:17:14.449 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_runup | action=ROPE_CHAIN | step=1/2
+12-28 16:17:14.777 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:14.797 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:16.373 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1, 'glyph_identity_rejected': 2}
+12-28 16:17:17.209 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:17:17.234 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:17:17.348 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air | action=ROPE_CHAIN | step=1/2
+12-28 16:17:17.663 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:17:19.222 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=chain_rope_lost | action=ROPE_CHAIN | step=1/2
+12-28 16:17:19.232 [INFO ] [patrol] 航点#2 plat=7 x=-555 距上次=5.3s 到达坐标=(-479,-477)
+12-28 16:17:19.280 [INFO ] [patrol] 航点#3 plat=7 x=-850 距上次=0.0s 到达坐标=(-511,-461)
+12-28 16:17:19.433 [WARN ] [knockback] 击退守卫触发 action= | nav_state=IDLE | wx=-547.1
+12-28 16:17:19.737 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:17:19.737 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=3 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:17:19.737 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_CHAIN | step=1/2
+12-28 16:17:19.756 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=ALIGN | wx=-613.1
+12-28 16:17:19.970 [INFO ] [combat] 战斗动作切换 reason=chase | owner=Combat | skill=- | handover_from=-
+12-28 16:17:19.970 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=chase | cooldown_sec=1.8 | target_names=0
+12-28 16:17:20.047 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-28 16:17:20.047 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 16:17:20.062 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:17:20.087 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 16:17:20.111 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:17:20.157 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:20.157 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.4
+12-28 16:17:20.172 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:20.669 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:20.689 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:21.173 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 16:17:21.430 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 16:17:21.431 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 16:17:21.620 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 16:17:21.782 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | cooldown_sec=0.0 | target_names=0
+12-28 16:17:22.014 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=align_walk | key=m | available=True | cooldown_sec=0.0
+12-28 16:17:22.510 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:22.525 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:23.024 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:23.049 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:23.527 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:23.544 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:24.038 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:17:24.201 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 16:17:24.231 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:24.246 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:24.735 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 16:17:24.983 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 16:17:26.308 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_runup | action=ROPE_CHAIN | step=1/2
+12-28 16:17:26.450 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:17:26.471 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:17:26.571 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air | action=ROPE_CHAIN | step=1/2
+12-28 16:17:26.881 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:17:29.316 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:17:29.332 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:17:29.384 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1}
+12-28 16:17:29.441 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_air | action=ROPE_CHAIN | step=1/2
+12-28 16:17:29.790 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=ROPE_CHAIN | step=1/2
+12-28 16:17:29.941 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:29.966 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:30.454 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:30.485 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:30.957 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:30.980 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:31.472 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 16:17:31.578 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:31.598 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:32.088 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 16:17:32.108 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:32.136 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:32.616 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:32.632 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 16:17:33.132 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-28 16:17:33.132 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=combat:teleport_pre | cooldown_sec=1.8 | target_names=0
+12-28 16:17:33.132 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 16:17:33.159 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 16:17:33.181 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 16:17:33.236 [INFO ] [combat] 战斗动作切换 reason=chase | owner=Combat | skill=- | handover_from=-
+12-28 16:17:33.236 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=settle | key=m | available=True | cooldown_sec=0.38
+12-28 16:17:33.275 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 16:17:33.364 [INFO ] [patrol] 航点#11 plat=5 x=-188 距上次=14.1s 到达坐标=(-655,-541)
+12-28 16:17:33.364 [INFO ] [route] 路线规划成功 map_id=107000403 | waypoint_index=11 | steps=2 | first_action=ROPE_CHAIN
+12-28 16:17:33.365 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_runup | action=ROPE_CHAIN | step=1/2
+12-28 16:17:33.937 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=chain_runup | key=m | available=True | cooldown_sec=0.0
+12-28 16:17:34.375 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:17:34.404 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:17:34.514 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_entry_air | action=ROPE_CHAIN | step=1/2
+12-28 16:17:34.725 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_climb | action=ROPE_CHAIN | step=1/2
+12-28 16:17:34.951 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=hold_attack_empty | cooldown_sec=0.0 | target_names=0
+12-28 16:17:36.798 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_jump | action=ROPE_CHAIN | step=1/2
+12-28 16:17:36.819 [INFO ] [nav] 导航状态切换 state=EXEC | reason=chain_exit_hold | action=ROPE_CHAIN | step=1/2
+12-28 16:17:36.944 [WARN ] [runtime] 单机游戏窗口失去焦点：已全松键并暂停；聚焦游戏窗口后手动点“恢复运行”
+12-28 16:17:37.600 [INFO ] [runtime] 进入待命（允许外部/人工接管）
+12-28 16:17:37.600 [INFO ] [command] standby
+12-28 16:22:28.664 [ERROR] [runtime] 急停 reason=hud_closed
+12-28 16:22:28.934 [INFO ] [mcp] MCP 诊断服务已停止
+12-28 16:22:28.934 [INFO ] [runtime] 主循环停止
+12-28 16:22:29.813 [INFO ] [stdout] [replay] 已保存 1791 帧 -> logs\replays\107000403_20261228_162229_hud_closed.jsonl
+12-28 16:22:29.813 [INFO ] [stdout] [replay] 已清理 1 个旧现场（最多保留 20 个）
+12-28 16:22:29.813 [INFO ] [stdout] [exit] tag=hud_closed plans=45 ticks=6327

@@ -1,0 +1,1384 @@
+12-28 15:04:26.067 [INFO ] [runtime] 进程启动 argv=['--autostart', '--seconds', '300', '--no-hotkey']
+12-28 15:04:26.080 [INFO ] [runtime] OpenCV 线程数 = 1（MAPLEBOT_CV_THREADS 可覆盖）
+12-28 15:04:26.095 [WARN ] [stdout] [warn] 单机模式尚未做独立物理标定（config/mode_profiles/single.json 缺 obs_lag），当前沿用共享 obs_lag=0.03；请先到标定页跑一次单机标定并应用
+12-28 15:04:26.813 [INFO ] [stdout] [ScreenCapture] GPU 独立进程捕获已启用：1366x768，上限60FPS
+12-28 15:04:27.456 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 51x72, 特征: 29x22
+12-28 15:04:27.463 [INFO ] [stdout] [run] YOLO 推理执行器: DmlExecutionProvider+CPUExecutionProvider
+12-28 15:04:27.463 [INFO ] [stdout] [run] 状态栏读取: HSV 10Hz 快通道已启用（OCR 未接时自动降级）
+12-28 15:04:27.463 [INFO ] [stdout] [info] 测谎/掉线弹窗模板缺失（降级）: []
+12-28 15:04:27.463 [INFO ] [stdout] [info] 小地图符文模板缺失（降级）: template_missing:rune_minimap.png
+12-28 15:04:27.479 [INFO ] [stdout] [run] 异常看门狗已启用: {'enabled': True, 'reason': 'init', 'escapes': 0, 'stopped': False, 'replans_in_window': 0, 'samples': 0, 'zero_kill': True, 'heartbeat': {'enabled': True, 'fired': False, 'seen_tick': False, 'tick_stall_sec': 6.0}}
+12-28 15:04:27.479 [INFO ] [stdout] [run] 断线重连: 8 步 auto=False
+12-28 15:04:27.479 [INFO ] [runtime] 主循环启动
+12-28 15:04:27.481 [INFO ] [stdout] [run] LKVM 共享内存输出: name='LocalKVM_Frame_v1' pid=7272 slot=6221824B @ 30fps
+12-28 15:04:27.547 [INFO ] [mcp] MCP 诊断服务已启动 http://127.0.0.1:8765/mcp
+12-28 15:04:27.547 [INFO ] [stdout] [run] MCP 诊断服务: http://127.0.0.1:8765/mcp （只读快照/日志/画面 + 白名单指令）
+12-28 15:04:27.549 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'glyph_rejected': 2}
+12-28 15:04:27.698 [INFO ] [stdout] [run] 急停热键 = Ctrl+F12
+12-28 15:04:27.698 [INFO ] [stdout] [run] OverrideGuard 监听 127.0.0.1:47653 (NDJSON, OVERRIDE=90 租约)
+12-28 15:04:27.698 [INFO ] [stdout] [run] 采集源协商: wgc:wgc-process 1366x768@60（实测取帧见 MCP capture_status.pump_fps）
+12-28 15:04:27.699 [INFO ] [stdout] [run] mode=single source=wgc transport=sendinput obs_lag=0.03 dry=False hud=False 航点=0 个
+12-28 15:04:27.699 [INFO ] [stdout] [run] 单机标定文件: P:\trae\Maplebot\config\mode_profiles\single.json（生效 profile: active_single.json）
+12-28 15:04:27.699 [WARN ] [stdout] [warn] 当前地图没有配置航点（config/waypoints.json）；识别到地图后将优先按 spawn_profile 从 data/spawns 自动生成，仍无数据则按 no_waypoint 停手
+12-28 15:04:30.064 [INFO ] [stdout] [状态OCR] 独立进程已启动 pid=17348，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-28 15:04:30.195 [INFO ] [stdout] [地图OCR] 独立进程已启动 pid=6752，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-28 15:04:30.861 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁二号线<第2地区>']
+12-28 15:04:30.861 [INFO ] [stdout] [OCR地图选用-1] '地铁二号线<第2地区>'
+12-28 15:04:30.881 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'地铁二号线<第2地区>' -> 103000201
+12-28 15:04:32.064 [INFO ] [stdout] [run] 状态栏识别: HP 32.71% MP 45.79% rects={'hp': (219, 749, 107, 16), 'mp': (327, 749, 107, 16), 'exp': (440, 749, 117, 16)}
+12-28 15:04:32.065 [INFO ] [map] 地图切换 new_map=103000201
+12-28 15:04:32.092 [INFO ] [combat] 启动诊断：当前启用技能配置 detail=群体治愈(mode=aoe_only, aoe_min_targets=1, target_names=大幽灵、小幽灵)；魔法双击(mode=single_only, aoe_min_targets=1, target_names=空)
+12-28 15:04:32.092 [WARN ] [combat] 当前技能无 target_names 限制（适配所有目标；若技能只对特定怪物生效请配置白名单，否则无效目标会计入 aoe_min_targets） skills=魔法双击
+12-28 15:04:32.092 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:04:32.092 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=no_target | cooldown_sec=0.0 | target_names=0
+12-28 15:04:32.092 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-28 15:04:32.092 [INFO ] [patrol] 航点#30 plat=16 x=2093 距上次=0.0s 到达坐标=(2255,198)
+12-28 15:04:32.092 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=30 | steps=1 | first_action=WALK
+12-28 15:04:32.092 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:04:32.114 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:04:32.129 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-28 15:04:32.129 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:04:32.152 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:04:32.172 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:04:32.172 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.38
+12-28 15:04:32.323 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:32.338 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:32.949 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:32.973 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:33.556 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:33.573 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:34.189 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:34.409 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:04:34.409 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:04:34.435 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:34.455 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:35.051 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:35.210 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:35.234 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:35.825 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:36.081 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:04:36.081 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:04:36.107 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:04:36.134 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-28 15:04:36.134 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:04:36.176 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:04:36.199 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:36.199 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.38
+12-28 15:04:36.222 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:36.800 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:36.823 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:37.408 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:04:37.428 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:04:37.918 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:37.940 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:38.527 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:38.552 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:39.129 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:39.154 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:39.177 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:39.763 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:39.786 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:40.371 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:40.388 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:40.979 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:41.069 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=635.0 | handover_from=-
+12-28 15:04:41.215 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:41.239 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:41.836 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:41.864 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:41.887 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:42.470 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:42.493 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:42.879 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_left 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 3, 'glyph_rejected': 3}
+12-28 15:04:43.078 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:04:43.147 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:43.168 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:43.755 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:43.773 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:44.363 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:44.613 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:04:44.983 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 15:04:45.007 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 15:04:45.150 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=settle | key=m | available=True | cooldown_sec=0.0
+12-28 15:04:45.165 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 15:04:46.802 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | cooldown_sec=0.0 | target_names=0
+12-28 15:04:46.818 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 15:04:47.132 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=575.0 | handover_from=-
+12-28 15:04:47.132 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 15:04:47.153 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:04:47.179 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 15:04:47.202 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:04:47.250 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:47.250 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=done | key=m | available=True | cooldown_sec=0.4
+12-28 15:04:47.275 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:47.851 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:04:48.051 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:04:48.051 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:04:48.118 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:48.144 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:48.618 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | cooldown_sec=0.0 | target_names=0
+12-28 15:04:48.728 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:04:48.962 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:48.982 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:49.652 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:49.672 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:50.270 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:50.291 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:50.888 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 15:04:50.913 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 15:04:50.981 [INFO ] [patrol] 航点#29 plat=4 x=2557 距上次=18.9s 到达坐标=(2147,185)
+12-28 15:04:50.981 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=29 | steps=3 | first_action=CLIMB
+12-28 15:04:50.981 [INFO ] [nav] 导航状态切换 state=EXEC | reason=climb | action=CLIMB | step=1/3
+12-28 15:04:51.356 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=climb | key=m | available=True | cooldown_sec=0.0
+12-28 15:04:52.046 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=climb_stalled | action=CLIMB | step=1/3
+12-28 15:04:52.047 [WARN ] [nav] 导航重规划 reason=climb_stalled | action=CLIMB | attempt=1
+12-28 15:04:52.055 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:52.074 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:52.655 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:52.677 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:53.270 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:53.297 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:53.872 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:53.894 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:54.493 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:54.518 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:55.115 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:55.115 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=hold_attack | cooldown_sec=1.8 | target_names=0
+12-28 15:04:55.192 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:55.216 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:55.809 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:55.873 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:55.897 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:56.483 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:04:56.735 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:04:56.736 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=29 | steps=4 | first_action=TELEPORT
+12-28 15:04:56.736 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=TELEPORT | step=1/4
+12-28 15:04:56.918 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | cooldown_sec=0.0 | target_names=0
+12-28 15:04:57.220 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=TELEPORT | step=1/4
+12-28 15:04:57.245 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=1049.0 | handover_from=-
+12-28 15:04:57.245 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 15:04:57.272 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 15:04:57.292 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:04:57.338 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:57.338 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=align_coast | key=m | available=True | cooldown_sec=0.39
+12-28 15:04:57.352 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'part_colour_rejected': 1, 'ui_excluded_peak': 1, 'glyph_rejected': 1}
+12-28 15:04:57.357 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:57.941 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:04:58.190 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:04:58.190 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:04:58.190 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=TELEPORT | step=1/4
+12-28 15:04:58.228 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=TELEPORT | step=1/4
+12-28 15:04:58.250 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-28 15:04:58.250 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=TELEPORT | step=1/4
+12-28 15:04:58.294 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_post_hold | action=TELEPORT | step=1/4
+12-28 15:04:58.308 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=teleport_post_hold | key=m | available=True | cooldown_sec=0.36
+12-28 15:04:58.335 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=teleport_confirm_wait | action=TELEPORT | step=1/4
+12-28 15:04:58.345 [INFO ] [teleport] 瞬移状态切换 state=confirm | reason=teleport_confirm_wait | key=m | available=True | cooldown_sec=0.33
+12-28 15:04:58.386 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=TELEPORT | step=1/4
+12-28 15:04:58.394 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=settle | key=m | available=True | cooldown_sec=0.3
+12-28 15:04:58.394 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=TELEPORT | step=2/4
+12-28 15:04:58.409 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=TELEPORT | step=2/4
+12-28 15:04:58.526 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=TELEPORT | step=2/4
+12-28 15:04:58.551 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_brake | action=TELEPORT | step=2/4
+12-28 15:04:58.768 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_cooldown_wait | action=TELEPORT | step=2/4
+12-28 15:04:58.811 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=TELEPORT | step=2/4
+12-28 15:04:58.834 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=teleport_pre_hold | key=m | available=True | cooldown_sec=0.0
+12-28 15:04:58.842 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=TELEPORT | step=2/4
+12-28 15:04:58.864 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-28 15:04:58.864 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=TELEPORT | step=2/4
+12-28 15:04:58.912 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_post_hold | action=TELEPORT | step=2/4
+12-28 15:04:58.928 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=teleport_post_hold | key=m | available=True | cooldown_sec=0.37
+12-28 15:04:58.950 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=teleport_confirm_wait | action=TELEPORT | step=2/4
+12-28 15:04:58.960 [INFO ] [teleport] 瞬移状态切换 state=confirm | reason=teleport_confirm_wait | key=m | available=True | cooldown_sec=0.34
+12-28 15:04:58.993 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=TELEPORT | step=2/4
+12-28 15:04:59.018 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=settle | key=m | available=True | cooldown_sec=0.3
+12-28 15:04:59.018 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=TELEPORT | step=3/4
+12-28 15:04:59.026 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=TELEPORT | step=3/4
+12-28 15:04:59.209 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:59.235 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:59.811 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:04:59.911 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:04:59.933 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:00.533 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=29 | steps=2 | first_action=TELEPORT
+12-28 15:05:00.693 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:00.760 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=align_walk | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:01.064 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:01.083 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:01.689 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:01.848 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:02.173 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:02.190 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:02.778 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=452.0 | handover_from=-
+12-28 15:05:02.778 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:02.798 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:05:02.826 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 15:05:02.849 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:05:02.918 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=663.0 | handover_from=-
+12-28 15:05:02.919 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=align_walk | key=m | available=True | cooldown_sec=0.4
+12-28 15:05:02.940 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:03.028 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-28 15:05:03.079 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:03.105 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:03.700 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:03.728 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:04.316 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:04.339 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:04.943 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:04.960 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:05.551 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:05.578 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:06.158 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:06.180 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:06.768 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:06.934 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:06.957 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:07.544 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:07.692 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:07.710 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:08.300 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:08.399 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 3, 'glyph_rejected': 2}
+12-28 15:05:08.551 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:08.551 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:05:08.551 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=teleport_pre_hold | action=TELEPORT | step=1/2
+12-28 15:05:08.593 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=teleport | action=TELEPORT | step=1/2
+12-28 15:05:08.610 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-28 15:05:08.610 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=teleport_hold | action=TELEPORT | step=1/2
+12-28 15:05:08.633 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=TELEPORT | step=1/2
+12-28 15:05:08.660 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=align_walk | key=m | available=True | cooldown_sec=0.4
+12-28 15:05:08.683 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:08.751 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:09.252 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=align_walk | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:09.282 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=TELEPORT | step=1/2
+12-28 15:05:09.511 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_tap | action=TELEPORT | step=1/2
+12-28 15:05:09.587 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_brake | action=TELEPORT | step=1/2
+12-28 15:05:09.655 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_tap | action=TELEPORT | step=1/2
+12-28 15:05:09.685 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=TELEPORT | step=1/2
+12-28 15:05:09.717 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=TELEPORT | step=1/2
+12-28 15:05:09.739 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-28 15:05:09.739 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=TELEPORT | step=1/2
+12-28 15:05:09.795 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_post_hold | action=TELEPORT | step=1/2
+12-28 15:05:09.806 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=teleport_post_hold | key=m | available=True | cooldown_sec=0.37
+12-28 15:05:09.843 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=TELEPORT | step=1/2
+12-28 15:05:09.853 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=TELEPORT | step=2/2
+12-28 15:05:09.871 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 15:05:10.194 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:10.213 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:10.804 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:10.828 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:11.304 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:11.326 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:11.734 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=EXEC | wx=2273.9
+12-28 15:05:12.030 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:12.159 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:12.159 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 15:05:12.159 [INFO ] [patrol] 航点#28 plat=16 x=2766 距上次=21.2s 到达坐标=(2229,-47)
+12-28 15:05:12.160 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=28 | steps=2 | first_action=DOWN_JUMP
+12-28 15:05:12.160 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_hold | action=DOWN_JUMP | step=1/2
+12-28 15:05:12.258 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump | action=DOWN_JUMP | step=1/2
+12-28 15:05:12.280 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump_hold | action=DOWN_JUMP | step=1/2
+12-28 15:05:12.305 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=down_jump_hold | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:12.639 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DOWN_JUMP | step=1/2
+12-28 15:05:12.954 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DOWN_JUMP | step=1/2
+12-28 15:05:12.971 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=DOWN_JUMP | step=2/2
+12-28 15:05:12.990 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 15:05:13.196 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:13.219 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:13.818 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=930.0 | handover_from=-
+12-28 15:05:13.818 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:13.838 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:05:13.845 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 15:05:13.863 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:05:13.907 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:13.907 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.39
+12-28 15:05:13.934 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:14.515 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:14.655 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:14.673 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:15.276 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:15.506 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:15.506 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:05:15.507 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-28 15:05:15.549 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-28 15:05:15.569 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.42
+12-28 15:05:15.570 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-28 15:05:15.617 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 15:05:15.627 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.39
+12-28 15:05:15.807 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:15.832 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:16.410 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:16.436 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:17.016 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:17.181 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:17.181 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:05:17.181 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-28 15:05:17.208 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-28 15:05:17.231 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-28 15:05:17.231 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-28 15:05:17.283 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-28 15:05:17.294 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.38
+12-28 15:05:17.833 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:17.850 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:18.444 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:18.519 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=791.0 | handover_from=-
+12-28 15:05:18.596 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:18.621 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:19.233 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:19.400 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:19.420 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:20.010 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:20.033 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:20.713 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:20.788 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=725.0 | handover_from=-
+12-28 15:05:20.861 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=28 | steps=1 | first_action=WALK
+12-28 15:05:21.163 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:21.186 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:21.786 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:22.018 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:22.018 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:05:22.018 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:05:22.045 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:05:22.068 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-28 15:05:22.068 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:05:22.118 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:05:22.130 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.36
+12-28 15:05:22.170 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:22.239 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:22.530 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 15:05:22.556 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 15:05:22.632 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=settle | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:22.780 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 15:05:23.137 [INFO ] [patrol] 航点#30 plat=16 x=2093 距上次=11.0s 到达坐标=(2793,198)
+12-28 15:05:23.137 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=30 | steps=1 | first_action=WALK
+12-28 15:05:23.137 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:05:23.374 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:05:23.419 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:05:23.439 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-28 15:05:23.440 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:05:23.475 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:05:23.484 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.37
+12-28 15:05:23.596 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:23.664 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:23.982 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 2, 'glyph_identity_rejected': 2}
+12-28 15:05:24.014 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:05:24.039 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=teleport_pre_hold | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:24.039 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:05:24.054 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-28 15:05:24.054 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:05:24.109 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:05:24.117 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.38
+12-28 15:05:24.131 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:24.340 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:24.359 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:24.359 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | cooldown_sec=0.0 | target_names=0
+12-28 15:05:24.958 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:25.116 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:25.117 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:05:25.117 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:05:25.142 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:05:25.163 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-28 15:05:25.163 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:05:25.216 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:05:25.231 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.39
+12-28 15:05:25.564 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:25.590 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:26.176 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:26.198 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:26.849 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:27.067 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=384.0 | handover_from=-
+12-28 15:05:27.067 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:27.095 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 15:05:27.116 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:05:27.185 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-28 15:05:27.185 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.4
+12-28 15:05:27.276 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=491.0 | handover_from=-
+12-28 15:05:27.343 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:27.367 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:27.943 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=664.0 | handover_from=-
+12-28 15:05:28.154 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:28.181 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:28.761 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:28.784 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:29.368 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:29.434 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:29.458 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:30.044 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:30.209 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:30.660 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:30.869 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:30.890 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:31.492 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:31.547 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:31.570 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:32.156 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:32.405 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:32.405 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:05:32.616 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 15:05:32.756 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:32.966 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:32.966 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 15:05:32.971 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=settle | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:32.971 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 15:05:32.988 [INFO ] [patrol] 航点#20 plat=16 x=1665 距上次=9.9s 到达坐标=(2144,198)
+12-28 15:05:32.988 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=20 | steps=1 | first_action=WALK
+12-28 15:05:32.988 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:05:33.016 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:05:33.038 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-28 15:05:33.038 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:05:33.090 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:05:33.107 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-28 15:05:33.153 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:33.265 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:33.340 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:33.363 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:33.854 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:33.872 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:34.457 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:34.481 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:34.775 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | cooldown_sec=0.0 | target_names=0
+12-28 15:05:35.075 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:35.098 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:35.122 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:35.715 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:35.732 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:36.226 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:36.252 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:36.848 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:36.869 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:37.361 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:37.386 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:37.876 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:37.901 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:38.494 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:38.520 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:38.578 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 3, 'glyph_rejected': 3}
+12-28 15:05:38.997 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:39.023 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:39.602 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:39.622 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:40.213 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:40.239 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:40.830 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:40.995 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:41.448 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:41.474 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:41.947 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:41.978 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:42.004 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:42.494 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:42.518 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:43.002 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:43.019 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:43.615 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:43.636 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:44.214 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:44.313 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:44.335 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:44.912 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:44.960 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:44.980 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:45.568 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:45.593 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:46.085 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:46.110 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:46.584 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:46.607 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:47.099 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:47.121 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:05:47.652 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:47.676 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:48.257 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:48.494 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:48.516 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:49.150 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'ui_excluded_peak': 1, 'candidate_outside_frame': 1}
+12-28 15:05:49.212 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:05:49.328 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:49.379 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:49.400 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:49.998 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:50.049 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:50.073 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:50.654 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:50.729 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:50.751 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:51.335 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:51.364 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:51.937 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=727.0 | handover_from=-
+12-28 15:05:52.004 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:52.022 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:52.607 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=881.0 | handover_from=-
+12-28 15:05:52.607 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:52.626 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:05:52.642 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 15:05:52.662 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:05:52.713 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-28 15:05:52.713 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.4
+12-28 15:05:52.753 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:52.753 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:05:52.753 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:05:52.781 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:05:52.797 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.42
+12-28 15:05:52.797 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:05:52.857 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:05:52.882 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:52.882 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.38
+12-28 15:05:52.908 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:53.490 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:53.514 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:54.104 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:54.127 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:54.842 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:54.868 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:55.448 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:55.468 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:56.226 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:56.254 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:56.829 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:57.093 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:57.226 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:57.248 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:57.846 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:57.939 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:05:57.939 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:05:57.957 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=teleport_pre_hold | key=m | available=True | cooldown_sec=0.0
+12-28 15:05:57.977 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:05:58.006 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-28 15:05:58.006 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:05:58.024 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:05:58.045 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.39
+12-28 15:05:58.252 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:58.269 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:58.868 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:05:59.092 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:59.118 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:59.705 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:05:59.780 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:05:59.803 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:00.380 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:00.477 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:00.500 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:00.859 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_left 原因={'no_glyph_peak': 2, 'feature_requires_identity_anchor': 1, 'part_colour_rejected': 1, 'ui_excluded_peak': 1}
+12-28 15:06:01.078 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:06:01.246 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:01.337 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:01.359 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:02.027 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:02.054 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:02.629 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:02.654 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:03.130 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:03.152 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:03.739 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:03.755 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:04.346 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:04.365 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:04.959 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:04.981 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:05.478 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:05.503 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:06.080 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=705.0 | handover_from=-
+12-28 15:06:06.543 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:06.562 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:07.142 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:07.192 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=678.0 | handover_from=-
+12-28 15:06:07.426 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:07.445 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:08.027 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:08.051 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:08.629 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:08.693 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:08.711 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:09.296 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:09.371 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:09.388 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:10.062 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:10.129 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:10.147 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:10.739 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:10.814 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:10.837 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:11.428 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:11.666 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:11.666 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:06:11.822 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-28 15:06:11.884 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 2, 'glyph_identity_rejected': 2}
+12-28 15:06:12.047 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 15:06:12.056 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 15:06:12.260 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 15:06:13.658 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-28 15:06:13.658 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 15:06:13.685 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:13.691 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 15:06:13.710 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:13.770 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-28 15:06:13.770 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=done | key=m | available=True | cooldown_sec=0.4
+12-28 15:06:13.855 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=teleport_eval | cooldown_sec=0.0 | target_names=0
+12-28 15:06:14.025 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:14.025 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:06:14.184 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:06:14.616 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-28 15:06:15.082 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 15:06:15.091 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 15:06:15.292 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 15:06:16.891 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | cooldown_sec=0.0 | target_names=0
+12-28 15:06:16.907 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 15:06:17.212 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=735.0 | handover_from=-
+12-28 15:06:17.299 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:17.316 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:17.910 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:17.936 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:18.509 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:18.764 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:18.765 [INFO ] [patrol] 航点#30 plat=16 x=2093 距上次=45.8s 到达坐标=(1596,198)
+12-28 15:06:18.765 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=30 | steps=1 | first_action=WALK
+12-28 15:06:18.765 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:06:18.789 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:06:18.807 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-28 15:06:18.807 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:06:18.861 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:06:18.878 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.36
+12-28 15:06:18.919 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:06:19.009 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:19.033 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:19.628 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:19.721 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=691.0 | handover_from=-
+12-28 15:06:19.955 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:19.979 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:20.521 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | cooldown_sec=0.0 | target_names=0
+12-28 15:06:20.560 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:20.639 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:20.662 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:21.245 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:21.267 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:21.847 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:21.869 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:22.456 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:22.613 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:22.640 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:23.213 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:23.234 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:23.814 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:23.966 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=783.0 | handover_from=-
+12-28 15:06:24.311 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1, 'glyph_identity_rejected': 2}
+12-28 15:06:24.532 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:24.558 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:25.145 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:25.392 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:25.392 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-28 15:06:25.421 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-28 15:06:25.443 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-28 15:06:25.443 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-28 15:06:25.506 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:06:25.517 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-28 15:06:25.599 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:25.622 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:26.108 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:26.276 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:26.355 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:26.736 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:26.758 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:27.250 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:27.273 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:27.852 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:28.017 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:28.034 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:28.296 [INFO ] [teleport] 瞬移状态切换 state=unavailable | reason=walk | key=m | available=False | cooldown_sec=0.05
+12-28 15:06:28.619 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:28.647 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:29.220 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:29.379 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:29.389 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:29.987 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:30.010 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:30.602 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:30.771 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:30.771 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:06:30.860 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:30.883 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:31.469 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:06:31.711 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:31.754 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:31.920 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:31.938 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:32.528 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:32.548 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:33.137 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:33.286 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:06:33.389 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:33.411 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:33.435 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:34.023 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:34.198 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:34.221 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:34.315 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'global_search_throttled': 1, 'glyph_identity_rejected': 2}
+12-28 15:06:34.815 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:34.982 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:35.056 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:35.056 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:06:35.984 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:36.140 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:37.141 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:37.292 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:37.316 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:37.897 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:37.915 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:38.517 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:38.677 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:38.703 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:39.285 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:39.309 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:39.893 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:40.053 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:40.060 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:40.660 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:40.684 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:41.260 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:41.429 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:41.456 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:42.040 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:42.063 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:42.646 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:42.795 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:42.811 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:43.411 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:43.430 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:44.025 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:44.189 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:44.198 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:44.810 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:44.826 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:44.955 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 2, 'glyph_identity_rejected': 2}
+12-28 15:06:45.416 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:45.582 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:45.582 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:06:45.747 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:45.768 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:46.357 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:06:46.475 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:46.496 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:47.075 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:47.229 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:47.235 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:47.927 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:47.943 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:48.535 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:48.687 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:48.699 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:49.291 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:49.310 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:49.912 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:50.080 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:50.096 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:50.686 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=653.0 | handover_from=-
+12-28 15:06:50.935 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:50.935 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:06:51.078 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:51.249 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=657.0 | handover_from=-
+12-28 15:06:51.702 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:06:51.988 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=621.0 | handover_from=-
+12-28 15:06:52.247 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:52.413 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=701.0 | handover_from=-
+12-28 15:06:52.756 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:52.782 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:53.370 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:53.397 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:53.590 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:53.613 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:54.216 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:54.288 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:54.308 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:55.041 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:55.140 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:06:55.190 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:55.208 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:55.806 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:55.892 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:55.919 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:56.496 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:56.666 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:56.684 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:57.276 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:06:57.301 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:57.317 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:06:57.804 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:06:57.966 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:57.997 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:58.568 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:58.588 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:59.386 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=521.0 | handover_from=-
+12-28 15:06:59.829 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:06:59.852 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:00.442 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:00.596 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:00.611 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:01.218 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:01.242 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:01.829 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:01.980 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:02.007 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:02.597 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:02.619 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:03.078 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 3, 'glyph_rejected': 2}
+12-28 15:07:03.198 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:03.290 [INFO ] [patrol] 航点#22 plat=3 x=1924 距上次=44.5s 到达坐标=(1971,198)
+12-28 15:07:03.290 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=22 | steps=3 | first_action=ROPE_GRAB
+12-28 15:07:03.290 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/3
+12-28 15:07:03.429 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:03.450 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:04.883 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=674.0 | handover_from=-
+12-28 15:07:05.116 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:05.139 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:05.983 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:06.003 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:06.709 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:06.729 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:07.426 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:07.466 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:07.494 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:08.082 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:08.102 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:08.979 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:08.998 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:09.581 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:09.606 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:10.447 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:10.469 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:11.053 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:11.078 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:11.880 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:11.902 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:12.481 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:12.501 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:13.197 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:13.238 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:13.266 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:13.850 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:13.872 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:14.199 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 2, 'glyph_identity_rejected': 2}
+12-28 15:07:14.614 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:14.621 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:15.230 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:15.250 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:15.889 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:15.997 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:16.008 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:16.614 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:16.634 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:17.635 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:17.656 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:18.494 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:18.546 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:18.555 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:19.159 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:19.212 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:19.767 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_GRAB | step=1/3
+12-28 15:07:21.061 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/3
+12-28 15:07:21.444 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=1/3
+12-28 15:07:21.467 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=1/3
+12-28 15:07:21.569 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=1/3
+12-28 15:07:21.820 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_climb | action=ROPE_GRAB | step=1/3
+12-28 15:07:23.981 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=climb_disembark | action=ROPE_GRAB | step=1/3
+12-28 15:07:24.219 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'ui_excluded_peak': 1, 'glyph_rejected': 1, 'glyph_identity_rejected': 2}
+12-28 15:07:24.323 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=ROPE_GRAB | step=1/3
+12-28 15:07:24.333 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=661.3 | handover_from=-
+12-28 15:07:24.379 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:07:24.380 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=22 | steps=2 | first_action=ROPE_GRAB
+12-28 15:07:24.380 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/2
+12-28 15:07:24.531 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:24.573 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:24.590 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:25.186 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:25.207 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:25.798 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:25.950 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:25.968 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:26.576 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_GRAB | step=1/2
+12-28 15:07:26.831 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:26.854 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:27.431 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:27.582 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:27.597 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:28.193 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:28.210 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:28.899 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:28.952 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:29.267 [WARN ] [knockback] 击退守卫触发 action=WALK | nav_state=ALIGN | wx=1885.7
+12-28 15:07:29.505 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:29.553 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:29.579 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:30.171 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:30.330 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:30.337 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:30.934 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:30.958 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:31.537 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:31.714 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:07:31.788 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:07:31.817 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:07:32.288 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=634.0 | handover_from=-
+12-28 15:07:32.316 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:07:32.540 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:07:32.540 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-28 15:07:32.540 [INFO ] [patrol] 航点#13 plat=2 x=1303 距上次=29.2s 到达坐标=(1858,13)
+12-28 15:07:32.540 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=13 | steps=4 | first_action=DOWN_JUMP
+12-28 15:07:32.540 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_hold | action=DOWN_JUMP | step=1/4
+12-28 15:07:32.646 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump | action=DOWN_JUMP | step=1/4
+12-28 15:07:32.667 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump_hold | action=DOWN_JUMP | step=1/4
+12-28 15:07:33.039 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DOWN_JUMP | step=1/4
+12-28 15:07:33.289 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DOWN_JUMP | step=1/4
+12-28 15:07:33.311 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=DOWN_JUMP | step=2/4
+12-28 15:07:33.322 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_GRAB | step=2/4
+12-28 15:07:33.601 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=567.0 | handover_from=-
+12-28 15:07:33.853 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:34.007 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=585.0 | handover_from=-
+12-28 15:07:34.296 [INFO ] [patrol] 航点#14 plat=2 x=1517 距上次=1.8s 到达坐标=(1797,198)
+12-28 15:07:34.297 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=14 | steps=3 | first_action=ROPE_GRAB
+12-28 15:07:34.297 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/3
+12-28 15:07:34.890 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:34.913 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:35.501 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:35.656 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:35.679 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:36.258 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:36.275 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:36.967 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:37.037 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:37.044 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:37.641 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:37.662 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:38.362 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:38.424 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:38.452 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:39.084 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:39.104 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:39.841 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:39.860 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:39.885 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:40.240 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1}
+12-28 15:07:40.510 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:40.530 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:41.150 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:41.285 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:41.295 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:41.888 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:41.905 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:45.914 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:07:45.936 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:07:46.885 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:46.905 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:47.618 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:47.747 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:47.754 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:48.363 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:48.387 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:49.059 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:49.134 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:49.157 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:49.735 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:49.753 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:50.404 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:50.495 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:50.504 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:51.102 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:51.119 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:51.216 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 2, 'ui_excluded_peak': 1, 'glyph_rejected': 1}
+12-28 15:07:51.878 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:51.886 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:52.482 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:52.498 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:53.272 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:07:53.287 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:07:53.789 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:07:53.807 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:07:54.304 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:54.459 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:54.472 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:55.072 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:55.093 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:55.774 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:55.842 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:55.865 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:56.623 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:56.642 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:57.324 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:57.392 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:57.415 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:58.001 [INFO ] [patrol] 航点#16 plat=11 x=1344 距上次=23.7s 到达坐标=(1911,198)
+12-28 15:07:58.001 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=16 | steps=2 | first_action=ROPE_GRAB
+12-28 15:07:58.404 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:58.567 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:58.575 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:59.175 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:59.201 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:07:59.802 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:07:59.961 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=631.0 | handover_from=-
+12-28 15:08:00.402 [INFO ] [patrol] 航点#22 plat=3 x=1924 距上次=2.4s 到达坐标=(1878,198)
+12-28 15:08:00.403 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=22 | steps=3 | first_action=ROPE_GRAB
+12-28 15:08:00.711 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:00.735 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:01.313 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:01.480 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=707.0 | handover_from=-
+12-28 15:08:01.627 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:01.649 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:02.239 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:02.261 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:02.963 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:02.998 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:03.015 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:03.606 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:03.626 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:05.305 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 2}
+12-28 15:08:05.665 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:05.688 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:07.310 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:07.328 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:07.828 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:07.853 [INFO ] [patrol] 航点#25 plat=16 x=2435 距上次=7.5s 到达坐标=(2070,198)
+12-28 15:08:07.853 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=25 | steps=1 | first_action=WALK
+12-28 15:08:07.853 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:08:08.029 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:08.053 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:08.635 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:08.660 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:09.236 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:09.413 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:09.420 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:10.025 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:10.049 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:10.673 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:10.838 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:10.861 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:11.445 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:11.469 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:11.536 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:11.561 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:12.148 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:12.304 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:12.394 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:12.394 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:08:12.472 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:12.496 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:13.078 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:13.311 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:13.479 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:13.555 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:13.576 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:14.155 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:14.432 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:14.480 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:14.651 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:14.677 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:15.258 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:15.327 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 1, 'glyph_rejected': 1}
+12-28 15:08:15.737 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:15.802 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:15.810 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:16.415 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:16.443 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:16.464 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:17.141 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:17.235 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=806.0 | handover_from=-
+12-28 15:08:17.837 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:17.860 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:18.449 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:18.609 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:18.635 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:19.210 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:19.234 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:19.818 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:19.985 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:20.011 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:20.595 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:20.852 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:20.871 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:21.459 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:21.613 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:21.706 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:21.706 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:08:21.889 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:22.129 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:22.616 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:22.778 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:22.798 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:23.297 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:23.325 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:23.914 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:24.092 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:24.113 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:24.695 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:24.764 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:24.787 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:25.281 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:25.432 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:25.537 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:25.706 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:25.727 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:26.158 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 2, 'glyph_rejected': 2}
+12-28 15:08:26.313 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:26.444 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:26.611 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:26.631 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:27.212 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:27.438 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:27.454 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:28.055 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:28.229 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:28.247 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:28.833 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:29.035 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:29.052 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:29.652 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:29.805 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:29.820 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:30.406 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:30.432 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:31.048 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:31.185 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:31.211 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:31.787 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:31.811 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:32.395 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:32.554 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:32.572 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:33.189 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:33.211 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:33.811 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:33.980 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:34.005 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:34.588 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:34.612 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:35.250 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:35.365 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:35.365 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:08:35.365 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 15:08:35.405 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 15:08:35.530 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:35.531 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | cooldown_sec=1.8 | target_names=0
+12-28 15:08:35.614 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:35.692 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:35.757 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:35.917 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:36.171 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'glyph_rejected': 3}
+12-28 15:08:36.223 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:36.291 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:36.364 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:36.534 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:37.217 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:37.290 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:08:37.338 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=no_target | cooldown_sec=0.0 | target_names=0
+12-28 15:08:37.447 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:37.466 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:38.056 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:38.208 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:38.224 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:38.826 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:38.850 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:39.428 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:39.594 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:39.622 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:40.211 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:40.235 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:40.838 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:41.005 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:41.013 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:41.630 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:41.863 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:41.886 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:42.478 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:42.631 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:42.727 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:42.753 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-28 15:08:43.410 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 15:08:43.430 [INFO ] [combat] 战斗动作切换 reason=chase | owner=Combat | skill=- | handover_from=-
+12-28 15:08:43.430 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=chase | cooldown_sec=1.8 | target_names=0
+12-28 15:08:43.527 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:43.548 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:44.031 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:44.208 [INFO ] [combat] 战斗动作切换 reason=chase | owner=Combat | skill=- | handover_from=-
+12-28 15:08:44.477 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:44.497 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:08:44.982 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:45.006 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:45.240 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | cooldown_sec=0.0 | target_names=0
+12-28 15:08:45.591 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:45.749 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:45.774 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:46.365 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:46.383 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:46.967 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:47.141 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=566.0 | handover_from=-
+12-28 15:08:47.784 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:47.811 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:48.345 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 2}
+12-28 15:08:48.385 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:48.539 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:48.619 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=637.7 | handover_from=-
+12-28 15:08:48.795 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:48.814 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:49.402 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:49.422 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:50.003 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:50.179 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:50.187 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:50.787 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:50.809 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:51.392 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:51.561 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:51.580 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:52.170 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:52.170 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=hold_attack | cooldown_sec=1.8 | target_names=0
+12-28 15:08:52.422 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:52.422 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:08:52.437 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 15:08:52.452 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-28 15:08:52.545 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:52.706 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:53.715 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:53.874 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:53.963 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | cooldown_sec=0.0 | target_names=0
+12-28 15:08:54.107 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:54.133 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:54.732 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:08:54.797 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:54.816 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:55.413 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:55.582 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:55.590 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:56.307 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-28 15:08:56.374 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:56.395 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:56.977 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:08:57.140 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-28 15:08:57.226 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:08:57.226 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:08:57.241 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/1
+12-28 15:08:57.475 [INFO ] [patrol] 航点#26 plat=25 x=2418 距上次=49.6s 到达坐标=(2441,198)
+12-28 15:08:57.475 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=26 | steps=2 | first_action=DOWN_JUMP
+12-28 15:08:57.475 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-28 15:08:57.939 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:57.963 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:08:58.348 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'global_search_throttled': 1}
+12-28 15:08:59.720 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/2
+12-28 15:08:59.908 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_tap | action=DOWN_JUMP | step=1/2
+12-28 15:08:59.976 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/2
+12-28 15:09:00.002 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/2
+12-28 15:09:00.053 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:09:00.074 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:09:00.568 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:00.585 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:01.180 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:09:01.336 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:01.344 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:01.955 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:01.977 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:02.249 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=down_align_brake | key=m | available=True | cooldown_sec=0.0
+12-28 15:09:02.570 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-28 15:09:02.592 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:02.615 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=573.0 | handover_from=-
+12-28 15:09:03.270 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:03.294 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:03.881 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=356.0 | handover_from=-
+12-28 15:09:03.881 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-28 15:09:03.909 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-28 15:09:03.925 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-28 15:09:03.994 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-28 15:09:03.994 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=down_align_walk | key=m | available=True | cooldown_sec=0.41
+12-28 15:09:04.029 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:09:04.029 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-28 15:09:04.075 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:04.097 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:04.679 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=573.0 | handover_from=-
+12-28 15:09:05.550 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:05.572 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:06.164 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:06.230 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:06.254 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:06.833 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:06.917 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:06.944 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:07.533 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:07.632 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:07.651 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:08.236 [INFO ] [combat] 战斗动作切换 reason=cast:魔法双击 | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:09:08.260 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=魔法双击 | handover_from=-
+12-28 15:09:08.746 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:08.767 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:09.351 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:09.372 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:09.747 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_left 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 3, 'glyph_rejected': 2}
+12-28 15:09:10.152 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:10.178 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:10.760 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:10.838 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=630.0 | handover_from=-
+12-28 15:09:10.927 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:10.949 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:11.534 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:11.580 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:11.601 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:12.196 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:12.272 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=702.0 | handover_from=-
+12-28 15:09:12.488 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:09:12.581 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:12.606 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:13.188 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:13.446 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:09:13.446 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:09:13.671 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=down_align_walk | key=m | available=True | cooldown_sec=0.0
+12-28 15:09:16.118 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=863.0 | handover_from=-
+12-28 15:09:16.352 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:16.377 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:16.958 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:17.126 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=772.0 | handover_from=-
+12-28 15:09:17.369 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:17.391 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:17.969 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:18.076 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:18.098 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:18.677 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=711.0 | handover_from=-
+12-28 15:09:18.917 [INFO ] [patrol] 航点#22 plat=3 x=1924 距上次=21.4s 到达坐标=(2295,198)
+12-28 15:09:18.918 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=22 | steps=3 | first_action=ROPE_GRAB
+12-28 15:09:18.918 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/3
+12-28 15:09:19.527 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:19.553 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:19.782 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'global_search_throttled': 1, 'glyph_identity_rejected': 2}
+12-28 15:09:20.538 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=682.7 | handover_from=-
+12-28 15:09:20.613 [INFO ] [patrol] 航点#29 plat=4 x=2557 距上次=1.7s 到达坐标=(2263,198)
+12-28 15:09:20.614 [INFO ] [route] 路线规划成功 map_id=103000201 | waypoint_index=29 | steps=4 | first_action=TELEPORT
+12-28 15:09:20.614 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=TELEPORT | step=1/4
+12-28 15:09:20.696 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:20.719 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:21.295 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:21.436 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:21.464 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:22.043 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:22.229 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:22.252 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:22.878 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:23.102 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:09:23.246 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-28 15:09:23.246 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=teleport_pre_hold | action=TELEPORT | step=1/4
+12-28 15:09:23.266 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=teleport | action=TELEPORT | step=1/4
+12-28 15:09:23.288 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-28 15:09:23.288 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=TELEPORT | step=1/4
+12-28 15:09:23.298 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=align_walk | key=m | available=True | cooldown_sec=0.42
+12-28 15:09:23.411 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=TELEPORT | step=1/4
+12-28 15:09:23.431 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-28 15:09:23.498 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:23.523 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:24.112 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:24.156 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:24.175 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:24.763 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=TELEPORT | step=1/4
+12-28 15:09:24.898 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:24.923 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:25.513 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:25.733 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:25.754 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-28 15:09:26.337 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-28 15:09:26.587 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-28 15:09:26.851 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=align_walk | key=m | available=True | cooldown_sec=0.0
+12-28 15:09:27.799 [ERROR] [runtime] 急停 reason=seconds
+12-28 15:09:27.858 [INFO ] [mcp] MCP 诊断服务已停止
+12-28 15:09:27.858 [INFO ] [runtime] 主循环停止
+12-28 15:09:28.592 [INFO ] [stdout] [replay] 已保存 1779 帧 -> logs\replays\103000201_20261228_150928_seconds.jsonl
+12-28 15:09:28.592 [INFO ] [stdout] [replay] 已清理 1 个旧现场（最多保留 20 个）
+12-28 15:09:28.592 [INFO ] [stdout] [exit] tag=seconds plans=31 ticks=17610

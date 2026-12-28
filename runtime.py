@@ -105,7 +105,30 @@ _SOFT_PAUSE_REASONS = (
 # 仅当站稳、非起跳瞬间、非挂绳中才抢；绝不在寻路跳跃空中插队放技能）。
 # DROP 的地面走边阶段由 _nav_busy_for 单独放行。
 # 机动能力动作集合：以后新增闪现/冲刺只需加入这里，所有优先级/保护判断自动生效。
+def _combat_action_lock_active(combat, now: float) -> bool:
+    """Combat 是否仍处于不可被导航发键打断的进行中动作锁（前摇/瞬移相位）。"""
+    if combat is None:
+        return False
+    fn = getattr(combat, "active_action_lock", None)
+    if callable(fn):
+        try:
+            return bool(fn(now))
+        except Exception:
+            return False
+    fn = getattr(combat, "is_cast_locked", None)
+    if callable(fn):
+        try:
+            return bool(fn(now))
+        except Exception:
+            return False
+    return False
+
+
 _MOBILITY_ACTIONS = frozenset({"TELEPORT"})
+# 落地大位移动作：宽限期内即使 Navigator 已切到下一步 EXEC/ALIGN，也优先按该动作归类。
+_KNOCKBACK_GRACE_ACTIONS = frozenset(
+    {"JUMP", "DOWN_JUMP", "DROP", "TELEPORT", "ROPE_GRAB", "ROPE_CHAIN"}
+)
 _MOBILITY_ACTION_REASONS = frozenset(
     {
         "teleport",
@@ -166,9 +189,12 @@ def _knockback_step_action(
         return "TELEPORT"
     if (
         recent_completed_action
-        and navigator_state in ("ALIGN", "SETTLE")
+        and (
+            str(recent_completed_action).upper() in _KNOCKBACK_GRACE_ACTIONS
+            and navigator_state in ("ALIGN", "EXEC", "SETTLE", "IDLE")
+        )
     ):
-        # 步骤刚完成后的宽限期（含 landing_wait / align_* 等过渡态）内，
+        # 步骤刚完成后的宽限期（含 landing_wait / align_* / 下跳后紧随的短 WALK EXEC / 秒切 IDLE）内，
         # 位移仍归因于刚完成的合法动作，避免下跳/跳跃落地位移被误判为击退。
         return str(recent_completed_action)
     if navigator_state == "ALIGN":
@@ -367,6 +393,8 @@ class BotRuntime:
         self.teleport_error = ""
         self._teleport_params = self._load_teleport_config(self._profile_path)
         self._teleport_available = False
+        # MP 低蓝禁用的迟滞状态：跌破 min_mp_pct 后锁定关闭，需回升到 resume 阈值才恢复。
+        self._teleport_mp_blocked = False
         actions = CharacterActions(profile_path=self._profile_path, valid_keys=CANONICAL_KEYS)
         self._navigator = navigator if navigator is not None else Navigator(
             actions=actions,
@@ -523,6 +551,10 @@ class BotRuntime:
         self._last_reanchor_at = float("-inf")
         # 每个平台最近一次被重锚的时间：防止在几个平台之间被反复击退时原地打转。
         self._reanchor_platform_at: dict[int, float] = {}
+        # 跨平台连续重锚时间窗：短时间多次重锚（相邻平台互踢）严格节流。
+        self._reanchor_window: list[float] = []
+        # 是否正在用空 COMBAT 请求兜住“Brain 已交还 Patrol、但 Combat 前摇/瞬移锁仍在”的窗口。
+        self._combat_action_lock_hold = False
         self._last_patrol_index = -1
         self._nav_travel_until = 0.0
         # 航点推进计时日志：用于量化每段耗时（leg 耗时写 logs/maplebot_*.log）。
@@ -1673,6 +1705,7 @@ class BotRuntime:
         params = self._teleport_params
         kind = mobility_kind(params)
         available = mobility_available(params) and not self.teleport_error
+        blocked = bool(getattr(self, "_teleport_mp_blocked", False))
         if available:
             bar = getattr(world, "status_bar", None)
             usable_bar = (
@@ -1682,7 +1715,22 @@ class BotRuntime:
             )
             mp = getattr(bar, "mp_pct", None) if usable_bar else None
             if mp is not None:
-                available = float(mp) >= float(params.get("min_mp_pct", 0.0))
+                min_mp = float(params.get("min_mp_pct", 0.0))
+                resume_margin = max(0.0, float(params.get("mp_resume_margin_pct", 4.0)))
+                resume_mp = min_mp + resume_margin
+                mp_value = float(mp)
+                if blocked:
+                    if mp_value >= resume_mp - 1e-9:
+                        blocked = False
+                elif mp_value < min_mp - 1e-9:
+                    blocked = True
+            # 迟滞回差：低于 min_mp 关闭后，必须回升到 min_mp + margin 才恢复，
+            # 消除 MP 在临界值附近抖动导致的 unavailable <-> ready 反复切换。
+            if blocked:
+                available = False
+        else:
+            blocked = False
+        self._teleport_mp_blocked = blocked
         self._teleport_available = available
         setter = getattr(self._navigator, "set_teleport_available", None)
         if callable(setter):
@@ -2316,6 +2364,7 @@ class BotRuntime:
                     nav_busy = True
             except Exception:
                 pass
+        combat_locked_before = _combat_action_lock_active(combat, now)
         decision = (
             self._brain.update(world, now, dt, nav_state=nav_state, nav_busy=nav_busy)
             if self._brain is not None
@@ -2344,6 +2393,36 @@ class BotRuntime:
             self._log_feature_states(
                 now, getattr(self._brain, "combat", None), decision, nav_reason
             )
+        # nav_busy 翻转时 Brain 会让 Combat 让位 Patrol 并跳过 Combat.update；但若技能前摇/
+        # 瞬移按键相位仍在进行中，必须继续用空 COMBAT 请求锁住按键且不推进 Navigator，
+        # 否则受击闪白漏检导致本帧无目标时，导航会在技能动画里误发下跳/起跳键并被游戏吞掉。
+        hold_for_combat_lock = (
+            decision is not None
+            and str(getattr(decision, "owner", "")) == "Patrol"
+            and combat_locked_before
+        )
+        if hold_for_combat_lock:
+            self._combat_action_lock_hold = True
+            if decision.safety_request is not None:
+                self._arbiter.submit(decision.safety_request)
+            self._arbiter.submit(KeyRequest(keys=(), priority=COMBAT, ttl=self._navigator_ttl()))
+            self._arbiter.tick()
+            priority = (
+                decision.safety_request.priority
+                if decision.safety_request is not None
+                else COMBAT
+            )
+            self._record(
+                packet,
+                world,
+                NavResult(self._navigator.state, (), 0, 0, reason="combat_action_lock"),
+                priority=priority,
+            )
+            return
+        if self._combat_action_lock_hold:
+            # 前摇/瞬移锁结束：清掉兜底的 COMBAT 优先级请求，避免残留空键再压住 NAV 0.2s。
+            self._arbiter.clear_priority(COMBAT)
+            self._combat_action_lock_hold = False
         if decision is not None and decision.handover_from and self._brain.handover_resets_nav:
             # 任何非 Patrol 层交还控制权默认清瞬态并重新规划；
             # 但 Combat 因够不到/无目标/转身失败轻微交还、角色仍在原路线平台时保留 RoutePlan，
@@ -3010,26 +3089,54 @@ class BotRuntime:
         if world.plat_id is None or world.rope_id is not None:
             return False
         cooldown = float(getattr(patrol, "reanchor_cooldown_sec", 0.0) or 0.0)
-        if float(now) - float(self._last_reanchor_at) < cooldown:
+        if float(now) - float(self._last_reanchor_at) < cooldown - 1e-9:
             return False
         plat_id = int(world.plat_id)
         repeat_cd = float(getattr(patrol, "reanchor_platform_cooldown_sec", 0.0) or 0.0)
         if repeat_cd > 0.0:
             last_same = float(self._reanchor_platform_at.get(plat_id, float("-inf")))
-            if float(now) - last_same < repeat_cd:
+            if float(now) - last_same < repeat_cd - 1e-9:
                 # 同一个平台刚重锚过：再被击退/掉落回来时不反复切回旧航点，避免局部循环。
+                return False
+        # 跨平台连续重锚节流：相邻两个平台 3~4s 内互踢连续重锚会跳过中间航点。
+        burst_window = float(getattr(patrol, "reanchor_burst_window_sec", 0.0) or 0.0)
+        burst_max = int(getattr(patrol, "reanchor_burst_max", 0) or 0)
+        if burst_window > 0.0 and burst_max > 0:
+            cutoff = float(now) - burst_window
+            self._reanchor_window = [t for t in self._reanchor_window if t > cutoff]
+            if len(self._reanchor_window) >= burst_max:
+                self._log_once(
+                    "reanchor_burst",
+                    f"{trigger}:{plat_id}",
+                    WARN,
+                    "patrol",
+                    "连续重锚过于频繁，暂时保留原航点按路径返回",
+                    trigger=trigger,
+                    plat_id=plat_id,
+                    window_sec=round(burst_window, 1),
+                    count=len(self._reanchor_window),
+                )
                 return False
         picker = getattr(patrol, "reanchor_to_platform", None)
         if not callable(picker):
             return False
         try:
-            moved = bool(picker(world))
+            moved = bool(picker(world, float(now)))
+        except TypeError:
+            try:
+                moved = bool(picker(world))
+            except Exception:
+                return False
         except Exception:
             return False
         if not moved:
             return False
         self._last_reanchor_at = float(now)
         self._reanchor_platform_at[plat_id] = float(now)
+        if burst_window > 0.0:
+            cutoff = float(now) - burst_window
+            self._reanchor_window = [t for t in self._reanchor_window if t > cutoff]
+        self._reanchor_window.append(float(now))
         self._waypoint_replans = 0
         self._route_failures = 0
         self._last_patrol_index = -1
@@ -3452,6 +3559,21 @@ class BotRuntime:
         fn = getattr(combat, "unrestricted_skill_names", None)
         if not callable(fn):
             return
+        diag_fn = getattr(combat, "skill_config_diagnostics", None)
+        if callable(diag_fn):
+            try:
+                diag = str(diag_fn() or "")
+            except Exception:
+                diag = ""
+            if diag:
+                self._log_once(
+                    "skill_config_diag",
+                    diag,
+                    INFO,
+                    "combat",
+                    "启动诊断：当前启用技能配置",
+                    detail=diag,
+                )
         try:
             names = tuple(str(name) for name in fn())
         except Exception:

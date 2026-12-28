@@ -153,7 +153,14 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     # 掉落/击退落到新平台后的重锚策略（可按配置关闭或调冷却防抖）。
     params["reanchor_on_drop"] = bool(section.get("reanchor_on_drop", True))
     params["reanchor_cooldown_sec"] = max(
-        0.0, float(section.get("reanchor_cooldown_sec", 3.0))
+        0.0, float(section.get("reanchor_cooldown_sec", 6.0))
+    )
+    # 跨平台连续重锚节流窗口：窗口内最多允许 N 次重锚，防止相邻平台互踢跳过航点。
+    params["reanchor_burst_window_sec"] = max(
+        0.0, float(section.get("reanchor_burst_window_sec", 15.0))
+    )
+    params["reanchor_burst_max"] = max(
+        0, int(section.get("reanchor_burst_max", 2))
     )
     # 同一平台重复重锚冷却：防止被反复击退回同一平台时在几个平台间原地循环。
     params["reanchor_platform_cooldown_sec"] = max(
@@ -249,7 +256,15 @@ class Patrol:
         )
         self._clear_y_extra = max(0.0, float(self._params.get("platform_clear_y_extra_px", 12.0)))
         self._reanchor_on_drop = bool(self._params.get("reanchor_on_drop", True))
-        self._reanchor_cd = max(0.0, float(self._params.get("reanchor_cooldown_sec", 3.0)))
+        self._reanchor_cd = max(0.0, float(self._params.get("reanchor_cooldown_sec", 6.0)))
+        self._reanchor_burst_window = max(
+            0.0, float(self._params.get("reanchor_burst_window_sec", 15.0))
+        )
+        self._reanchor_burst_max = max(
+            0, int(self._params.get("reanchor_burst_max", 2))
+        )
+        self._last_reanchor_ts = float("-inf")
+        self._reanchor_history: list[float] = []
         self._reanchor_platform_cd = max(
             0.0, float(self._params.get("reanchor_platform_cooldown_sec", 45.0))
         )
@@ -376,6 +391,8 @@ class Patrol:
         self._clear_since = None
         self._zone_since = None
         self._visited_at.clear()
+        self._last_reanchor_ts = float("-inf")
+        self._reanchor_history.clear()
         self._consecutive_skip = 0
         self._blocked_until.clear()
         self._last_hotspot_reason = ""
@@ -412,14 +429,24 @@ class Patrol:
         """两次掉落重锚之间的最小间隔（防高低台反复跳变）。"""
         return self._reanchor_cd
 
-    def reanchor_to_platform(self, world: WorldState) -> bool:
+    @property
+    def reanchor_burst_window_sec(self) -> float:
+        return self._reanchor_burst_window
+
+    @property
+    def reanchor_burst_max(self) -> int:
+        return self._reanchor_burst_max
+
+    def reanchor_to_platform(self, world: WorldState, now: float | None = None) -> bool:
         """掉落到新平台后：优先重锚到当前进度之后、前向距离合理的同平台航点。
 
         - 只做同平台匹配（绝不跨层强行找一个目标）；
         - 仅接受沿巡逻顺序前向步数不超过 ``reanchor_max_forward_frac * 路线长度`` 的候选，
           拒绝被拉回索引更小的旧航点，避免几个平台之间反复绕圈；
         - 最近已访问（``reanchor_platform_cooldown_sec`` 内）或无可接受候选时保持原航点，
-          由调用方走路径回来；返回 True 表示已切换航点索引并重置计时。
+          由调用方走路径回来；返回 True 表示已切换航点索引并重置计时；
+        - 全局冷却 ``reanchor_cooldown_sec`` 与跨平台连续重锚窗口双重节流，
+          防止相邻平台 3~4s 内互踢重锚跳过中间航点。
         """
         if not self._waypoints or world.plat_id is None or world.rope_id is not None:
             return False
@@ -428,11 +455,18 @@ class Patrol:
         if cur is not None and cur.plat_id is not None and int(cur.plat_id) == plat:
             # 仍在当前目标航点所在平台（同平台被击退）：不重锚，避免在同平台相邻航点间来回跳变。
             return False
+        wx = float(world.wx)
+        ts = float(self._last_now if now is None else now)
+        if ts - self._last_reanchor_ts < float(self._reanchor_cd) - 1e-9:
+            return False
+        if self._reanchor_burst_window > 0.0 and self._reanchor_burst_max > 0:
+            cutoff = ts - float(self._reanchor_burst_window)
+            self._reanchor_history = [t for t in self._reanchor_history if t > cutoff]
+            if len(self._reanchor_history) >= self._reanchor_burst_max:
+                return False
         total = len(self._waypoints)
         max_forward = max(1, int(math.floor(total * self._reanchor_max_forward_frac + 0.5)))
-        wx = float(world.wx)
-        now = float(self._last_now)
-        visit_cutoff = now - float(self._reanchor_platform_cd)
+        visit_cutoff = ts - float(self._reanchor_platform_cd)
         candidates: list[tuple[int, float, int]] = []
         for idx, wp in enumerate(self._waypoints):
             if wp.plat_id is None or int(wp.plat_id) != plat:
@@ -451,6 +485,11 @@ class Patrol:
         self._dwell_since = None
         self._clear_since = None
         self._zone_since = None
+        self._last_reanchor_ts = ts
+        if self._reanchor_burst_window > 0.0:
+            cutoff = ts - float(self._reanchor_burst_window)
+            self._reanchor_history = [t for t in self._reanchor_history if t > cutoff]
+            self._reanchor_history.append(ts)
         return True
 
     # ---- 动态聚怪定位 ---------------------------------------------------
@@ -471,7 +510,6 @@ class Patrol:
         return None
 
     def _visible_targets(self, world: WorldState) -> list[tuple[float, float]]:
-        names = self._hotspot.get("target_names") or ()
         result: list[tuple[float, float]] = []
         for item in world.monsters or ():
             if not isinstance(item, dict):
@@ -580,7 +618,6 @@ class Patrol:
         y_tol: float,
     ) -> list[dict]:
         """在给定高度/横向窗口内筛选仍算存活的目标（含闪白漏检中）。"""
-        names = self._hotspot.get("target_names") or ()
         result: list[dict] = []
         for item in world.monsters or ():
             if not isinstance(item, dict):

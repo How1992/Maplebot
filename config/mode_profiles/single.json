@@ -1,1 +1,10 @@
-{}
+{
+  "walk_speed": 111.8,
+  "obs_lag": -0.002,
+  "gravity": 1701.0,
+  "jump_vy0": -524.0,
+  "safe_margin": 25.0,
+  "feet_offset": 56.0,
+  "measurement_step_px": 16.06,
+  "uncalibrated": false
+}

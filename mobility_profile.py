@@ -52,6 +52,8 @@ _POLICY_FLOAT_DEFAULTS = {
     "up_post_hold_sec": 0.030,
     "vertical_prefer_min_rise_px": 75.0,
     "edge_cost_scale": 0.55,
+    # MP 迟滞回差：低于 min_mp_pct 关闭瞬移后，回升到 min_mp_pct + 该余量才恢复。
+    "mp_resume_margin_pct": 4.0,
 }
 
 
