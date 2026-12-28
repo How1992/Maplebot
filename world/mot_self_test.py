@@ -374,27 +374,64 @@ def live_to_dying_cross_class() -> str:
     return "live→dying 续 track_id、死亡态不复活、dying 轨迹缩短回收"
 
 
-def rebased_batch_does_not_refresh() -> str:
-    """batch_rebased/未推进 frame_id 的旧框不得给 MOT 轨迹重置 misses。"""
+def _batch_packet(detections, packet_ts: float, *, batch_ts: float, batch_fid: int, reset_reason: str = "") -> ObservationPacket:
+    packet = _packet(detections, packet_ts)
+    packet.vision.batch_ts = float(batch_ts)
+    packet.vision.batch_frame_id = int(batch_fid)
+    packet.vision.reset_reason = reset_reason
+    return packet
+
+
+def same_batch_reuse_keeps_freshness() -> str:
+    """60Hz 复用同一 YOLO 批次：既不算漏检也不续命，融合仍可攻击。"""
     tracker = _tracker()
-    first = tracker.update(_packet([_monster(700.0)], 1.0))
+    first = tracker.update(_batch_packet([_monster(700.0, ts=1.0)], 1.0, batch_ts=1.0, batch_fid=1))
     if first[0]["hits"] != 1 or first[0]["misses"] != 0:
         raise AssertionError(f"首帧命中计数错误: {first}")
-    rebased = _packet([_monster(700.0)], 1.0 + _FRAME)
-    rebased.vision.reset_reason = "batch_rebased"
-    second = tracker.update(rebased)
-    if second[0]["misses"] != 1 or second[0]["hits"] != 1:
-        raise AssertionError(f"batch_rebased 旧框不得刷新命中: {second}")
-    fresh = _packet([_monster(700.0)], 1.0 + 2 * _FRAME)
-    third = tracker.update(fresh)
-    if third[0]["misses"] != 0 or third[0]["hits"] != 2:
-        raise AssertionError(f"新批次应正常恢复命中: {third}")
-    repeated = _packet([_monster(700.0)], 1.0 + 3 * _FRAME)
-    repeated.vision.batch_frame_id = fresh.vision.batch_frame_id
-    fourth = tracker.update(repeated)
-    if fourth[0]["misses"] != 1 or fourth[0]["hits"] != 2:
-        raise AssertionError(f"frame_id 未推进的旧批次不得刷新命中: {fourth}")
-    return "batch_rebased 与重复 frame_id 批次只增 misses，不刷新 hits/last_ts"
+    packet = None
+    tracks = first
+    for step in range(1, 4):
+        packet = _batch_packet(
+            [_monster(700.0, ts=1.0)],
+            1.0 + step * _FRAME,
+            batch_ts=1.0,
+            batch_fid=1,
+        )
+        tracks = tracker.update(packet)
+        if tracks[0]["misses"] != 0 or tracks[0]["extrapolated"]:
+            raise AssertionError(f"同批次桥接帧不得变成漏检/外推: step={step} {tracks}")
+        if tracks[0]["hits"] != 1 or abs(tracks[0]["obs_ts"] - 1.0) > 1e-9:
+            raise AssertionError(f"同批次桥接帧不得刷新命中统计: step={step} {tracks}")
+    fused = _fusion_full().resolve(_world(), packet, tracks)
+    target = fused.monsters[0]
+    if not target["attackable"] or target["gate_reason"]:
+        raise AssertionError(f"同批次复用帧在 max_obs_age 内应保持可攻击: {target}")
+    if not target["is_fresh"] or target["extrapolated"]:
+        raise AssertionError(f"同批次复用帧应保持 fresh 且非外推: {target}")
+    # batch_rebased 即使坐标相同也必须记为漏检
+    rebased_packet = _batch_packet(
+        [_monster(700.0, ts=1.0)], 1.0 + 4 * _FRAME, batch_ts=1.0, batch_fid=1, reset_reason="batch_rebased"
+    )
+    rebased = tracker.update(rebased_packet)
+    if rebased[0]["misses"] != 1 or not rebased[0]["extrapolated"]:
+        raise AssertionError(f"batch_rebased 必须 misses+1/extrapolated: {rebased}")
+    if rebased[0]["hits"] != 1 or abs(rebased[0]["obs_ts"] - 1.0) > 1e-9:
+        raise AssertionError(f"batch_rebased 不得刷新 hits/obs_ts: {rebased}")
+    return "同批次复用不增 misses/不续命且融合可攻击；batch_rebased 正常累计漏检"
+
+
+def reset_accepts_lower_batch_fid() -> str:
+    """reset 清空上一批 frame/ts，切图后 frame_id 重新从 1 开始不得误判 stale。"""
+    tracker = _tracker()
+    tracker.update(_batch_packet([_monster(700.0, ts=1.0)], 1.0, batch_ts=1.0, batch_fid=10))
+    tracker.reset()
+    packet = _batch_packet([_monster(700.0, ts=1.1)], 1.1, batch_ts=1.1, batch_fid=1)
+    tracks = tracker.update(packet)
+    if len(tracks) != 1 or tracks[0]["misses"] != 0 or tracks[0]["hits"] != 1:
+        raise AssertionError(f"reset 后较小 frame_id 新批次应正常接纳: {tracks}")
+    if tracks[0]["extrapolated"]:
+        raise AssertionError(f"reset 后新批次不得被标外推: {tracks}")
+    return "reset 清空批次游标，新 batch_frame_id=1 正常接纳"
 
 
 def reset_clears() -> str:
@@ -465,7 +502,8 @@ _OFFLINE_TESTS = (
     ("recycle_time", recycle_confirmed_by_time),
     ("death", death_disappears),
     ("dying_cross", live_to_dying_cross_class),
-    ("rebased_batch", rebased_batch_does_not_refresh),
+    ("same_batch", same_batch_reuse_keeps_freshness),
+    ("reset_batch", reset_accepts_lower_batch_fid),
     ("fusion_ok", fusion_consumes_tracks),
     ("fusion_extrapolated", fusion_blocks_extrapolated),
     ("fusion_stale", fusion_blocks_stale),

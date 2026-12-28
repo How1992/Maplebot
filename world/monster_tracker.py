@@ -162,6 +162,8 @@ class MonsterTracker:
     def reset(self) -> None:
         """切图 / 瞬移：丢弃全部轨迹，避免跨图串轨。"""
         self._tracks.clear()
+        self._last_batch_frame_id = None
+        self._last_batch_ts = None
 
     # ---- 每帧更新 -------------------------------------------------------
 
@@ -169,13 +171,23 @@ class MonsterTracker:
         """吃一帧检测结果，返回全部存活轨迹（含外推框）的字典快照。"""
         ts = float(packet.ts)
         detections = [item for item in (packet.monsters or ()) if _valid(item)]
-        stale_batch = self._is_rebased_or_stale_batch(packet)
-        if stale_batch:
-            # 光流重基准/旧批次：零位移旧框不是新命中，只外推拖延 misses，不得续命。
+        batch_kind = self._classify_batch(packet, detections)
+        if batch_kind == "rebased":
+            # 光流重基准/无效旧帧：零位移旧框不是新命中，只外推拖延 misses，不得续命。
             for track in self._tracks:
                 self._predict(track, ts)
                 track.misses += 1
                 track._now = ts
+            self._recycle(ts)
+            return [track.to_dict() for track in self._tracks]
+        if batch_kind == "same":
+            # 同一批次正常复用帧（60Hz 桥接帧，20Hz YOLO）：既不是漏检也不给真实命中续命。
+            # 只推进 _now、用本帧桥接后的框位同步几何，misses/hits/obs_ts/last_ts 全部不动。
+            for track in self._tracks:
+                track._now = ts
+            pairs = self._associate(detections)
+            for track_index, det_index, _distance in pairs:
+                self._apply_same_batch(self._tracks[track_index], detections[det_index], ts)
             self._recycle(ts)
             return [track.to_dict() for track in self._tracks]
         self._remember_batch(packet)
@@ -183,7 +195,7 @@ class MonsterTracker:
             self._predict(track, ts)
 
         pairs = self._associate(detections)
-        matched_tracks: set[int] = set()
+        matched_tracks = set()
         matched_dets: set[int] = set()
         for track_index, det_index, _distance in pairs:
             self._apply(self._tracks[track_index], detections[det_index], ts)
@@ -204,35 +216,54 @@ class MonsterTracker:
         self._recycle(ts)
         return [track.to_dict() for track in self._tracks]
 
-    def _is_rebased_or_stale_batch(self, packet: ObservationPacket) -> bool:
-        """判断本帧挂载的视觉批次是否不可作为真实新命中（重基准/重复旧批次）。"""
+    def _classify_batch(self, packet: ObservationPacket, detections: list[dict]) -> str:
+        """把本帧批次分为 rebased / same / new 三种语义。"""
         vision = packet.vision
         if vision is None:
-            return False
+            return self._classify_without_meta(packet, detections)
         reason = str(getattr(vision, "reset_reason", "") or "")
         if reason:
-            # 任何非空 reset_reason（batch_rebased/flow 重置/切图/过期/无帧等）都代表
-            # 本帧挂载的是零位移或无效旧框，不得作为真实新命中给 MOT 续命。
-            return True
+            return "rebased"
         batch_fid = getattr(vision, "batch_frame_id", None)
-        if batch_fid is not None and self._last_batch_frame_id is not None:
-            if int(batch_fid) <= self._last_batch_frame_id:
-                return True
         batch_ts = getattr(vision, "batch_ts", None)
+        if batch_fid is None and batch_ts is None:
+            return self._classify_without_meta(packet, detections)
+        if batch_fid is not None and self._last_batch_frame_id is not None:
+            if int(batch_fid) < self._last_batch_frame_id:
+                return "rebased"
         if batch_ts is not None and self._last_batch_ts is not None:
-            if float(batch_ts) <= self._last_batch_ts + 1e-9:
-                return True
-        # vision 元数据缺失时，再退回检测框 obs_ts 是否相对上一批推进判断。
-        detections = [item for item in (packet.monsters or ()) if _valid(item)]
-        if (
-            detections
+            if float(batch_ts) < self._last_batch_ts - 1e-9:
+                return "rebased"
+        same_fid = (
+            batch_fid is not None
+            and self._last_batch_frame_id is not None
+            and int(batch_fid) == self._last_batch_frame_id
+        )
+        same_ts = (
+            batch_ts is not None
             and self._last_batch_ts is not None
-            and (vision is None or getattr(vision, "batch_ts", None) is None)
-        ):
+            and abs(float(batch_ts) - self._last_batch_ts) <= 1e-9
+        )
+        return "same" if (same_fid or same_ts) else "new"
+
+    def _classify_without_meta(self, packet: ObservationPacket, detections: list[dict]) -> str:
+        """vision 缺失 batch 元数据时保留旧的 obs_ts 回退判断。"""
+        if detections and self._last_batch_ts is not None:
             obs_list = [float(item.get("obs_ts", packet.ts)) for item in detections]
             if max(obs_list) <= self._last_batch_ts + 1e-9:
-                return True
-        return False
+                return "rebased"
+        return "new"
+
+    def _apply_same_batch(self, track: MobTrack, item: dict, ts: float) -> None:
+        """同批次复用帧：仅同步桥接后的几何与渲染标记，不刷新命中/时效统计。"""
+        track.cx = float(item["cx"])
+        track.cy = float(item["cy"])
+        track.bbox = tuple(float(value) for value in item["bbox"])
+        track.w = float(item.get("w", track.w))
+        track.h = float(item.get("h", track.h))
+        track.score = float(item.get("score", track.score))
+        track.bridged = bool(item.get("bridged", False))
+        track._now = ts
 
     def _remember_batch(self, packet: ObservationPacket) -> None:
         vision = packet.vision
