@@ -24,6 +24,7 @@ F12 急停：
 
 from __future__ import annotations
 
+import json
 import math
 import inspect
 import sys
@@ -568,6 +569,16 @@ class BotRuntime:
         self._reanchor_lock_index: int | None = None
         # 重锚后的首次 _start_route 必须跳过 hotspot 改写（不依赖时钟同源，兼容测试注入）。
         self._reanchor_lock_pending = False
+        # Navigator 刚报 finished/done 的同航点短暂防抖（以 Patrol 推进为优先）。
+        self._finished_waypoint_index = -1
+        self._finished_waypoint_until = 0.0
+        # 击退日志用上一帧世界坐标（用于记录本次触发实际位移 dx/dy）。
+        self._last_obs_wx: float | None = None
+        self._last_obs_wy: float | None = None
+        # MP 持续偏低节流提醒。
+        self._low_mp_since = 0.0
+        self._low_mp_last_warn = float("-inf")
+        self._low_mp_warn_cfg: dict | None = None
         # Navigator 失败重规划后的击退守卫豁免截止时刻。
         self._knockback_exempt_until = 0.0
         # 当前关键寻路步骤被 Combat 持续抢占的累计时长与步骤标识。
@@ -1071,6 +1082,124 @@ class BotRuntime:
                     _LOG.info("command", command.kind)
         self.command_log = self.command_log[-20:]
 
+    def _route_finish_grace_sec(self) -> float:
+        patrol = self._patrol
+        value = getattr(patrol, "route_finish_grace_sec", None)
+        if value is not None:
+            try:
+                return max(0.0, float(value))
+            except (TypeError, ValueError):
+                pass
+        params = getattr(patrol, "_params", {}) or {}
+        try:
+            return max(0.0, float(params.get("route_finish_grace_sec", 0.6)))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _finished_waypoint_grace_active(self, now: float) -> bool:
+        return bool(
+            self._finished_waypoint_until > float(now)
+            and int(self._finished_waypoint_index) == int(self._patrol.index)
+        )
+
+    def _note_navigation_finished(self, now: float) -> None:
+        """Navigator 刚报 IDLE/done：记录同航点短防抖并通知 Patrol 按已到达处理。"""
+        grace = self._route_finish_grace_sec()
+        if grace <= 0.0:
+            return
+        self._finished_waypoint_index = int(self._patrol.index)
+        self._finished_waypoint_until = float(now) + grace
+        note_fn = getattr(self._patrol, "note_route_finished", None)
+        if callable(note_fn):
+            arrive_tol = float(getattr(self._navigator, "arrive_px", 0.0) or 0.0)
+            try:
+                note_fn(float(now), arrive_tol)
+            except TypeError:
+                note_fn(float(now))
+
+    def _low_mp_warn_config(self) -> dict:
+        cached = self._low_mp_warn_cfg
+        if cached is not None:
+            return cached
+        cfg = {"sustain": 3.0, "interval": 30.0}
+        try:
+            payload = json.loads(
+                Path(self._safety_profile_path).read_text(encoding="utf-8")
+            )
+            section = payload.get("safety") if isinstance(payload, dict) else None
+            if isinstance(section, dict):
+                cfg["sustain"] = max(0.0, float(section.get("low_mp_warn_sec", 3.0)))
+                cfg["interval"] = max(
+                    1.0, float(section.get("low_mp_warn_interval_sec", 30.0))
+                )
+        except Exception:
+            pass
+        self._low_mp_warn_cfg = cfg
+        return cfg
+
+    def _maybe_warn_low_mp(self, world: WorldState, now: float) -> None:
+        """MP 持续低于喝药/瞬移阈值时节流提醒，便于排查蓝耗与蓝药库存。"""
+        bar = getattr(world, "status_bar", None)
+        if (
+            bar is None
+            or not bool(getattr(bar, "available", False))
+            or bool(getattr(bar, "occluded", False))
+        ):
+            self._low_mp_since = 0.0
+            return
+        mp = getattr(bar, "mp_pct", None)
+        if mp is None:
+            self._low_mp_since = 0.0
+            return
+        try:
+            mp_value = float(mp)
+        except (TypeError, ValueError):
+            self._low_mp_since = 0.0
+            return
+        thresholds: list[float] = []
+        safety = self._safety
+        if safety is not None:
+            try:
+                thr = getattr(safety, "_thresholds", {}).get("MP")
+                if thr is not None:
+                    thresholds.append(float(thr))
+            except Exception:
+                pass
+        try:
+            if mobility_kind(self._teleport_params) == "teleport":
+                thresholds.append(float(self._teleport_params.get("min_mp_pct", 0.0)))
+        except Exception:
+            pass
+        threshold = max(thresholds) if thresholds else 0.0
+        if threshold <= 0.0 or mp_value >= threshold - 1e-9:
+            self._low_mp_since = 0.0
+            return
+        if self._low_mp_since <= 0.0:
+            self._low_mp_since = float(now)
+        cfg = self._low_mp_warn_config()
+        waited = float(now) - float(self._low_mp_since)
+        if waited < float(cfg["sustain"]) - 1e-9:
+            return
+        if float(now) - float(self._low_mp_last_warn) < float(cfg["interval"]) - 1e-9:
+            return
+        self._low_mp_last_warn = float(now)
+        message = (
+            f"MP 持续偏低 mp_pct={mp_value:.1f}% < {threshold:.1f}%（持续 {waited:.1f}s）："
+            "请检查蓝药库存或上调 MP 喝药阈值"
+        )
+        log_event = getattr(_LOG, "log_event", None)
+        if callable(log_event):
+            log_event(
+                WARN,
+                "safety",
+                message,
+                mp_pct=round(mp_value, 1),
+                threshold_pct=round(threshold, 1),
+                sustained_sec=round(waited, 1),
+            )
+        else:
+            _LOG.warn("safety", message)
+
     def _potion_hold_log_fields(self, world: WorldState, decision) -> dict:
         """potion_hold 日志补充触发类型（HP/MP）与当前血蓝百分比。"""
         info: dict = {}
@@ -1145,18 +1274,33 @@ class BotRuntime:
         if combat is None or nav is None:
             return
         try:
-            remaining_fn = getattr(nav, "teleport_cooldown_remaining", None)
-            nav_remaining = float(remaining_fn()) if callable(remaining_fn) else 0.0
-            nav_remaining = max(0.0, nav_remaining)
+            deadline_fn = getattr(nav, "teleport_cooldown_deadline", None)
+            if callable(deadline_fn):
+                # 用绝对截止时刻按当前 now 计算，避免 Combat 掌权期间 Navigator 未 update、
+                # 内部 _now 冻结导致剩余冷却被误当成常量反复续期，交还后自等 teleport_cooldown_wait。
+                nav_remaining = max(0.0, float(deadline_fn()) - float(now))
+            else:
+                remaining_fn = getattr(nav, "teleport_cooldown_remaining", None)
+                nav_remaining = (
+                    float(remaining_fn()) if callable(remaining_fn) else 0.0
+                )
+                nav_remaining = max(0.0, nav_remaining)
             setter = getattr(combat, "set_teleport_cooldown_remaining", None)
             if callable(setter) and nav_remaining > 0.0:
                 setter(now, nav_remaining)
             remaining_fn = getattr(combat, "teleport_cooldown_remaining", None)
-            combat_remaining = float(remaining_fn(now)) if callable(remaining_fn) else 0.0
+            combat_remaining = (
+                float(remaining_fn(now)) if callable(remaining_fn) else 0.0
+            )
             combat_remaining = max(0.0, combat_remaining)
-            setter = getattr(nav, "set_teleport_cooldown_remaining", None)
-            if callable(setter) and combat_remaining > 0.0:
-                setter(combat_remaining)
+            if combat_remaining > 0.0:
+                deadline_setter = getattr(nav, "set_teleport_cooldown_deadline", None)
+                if callable(deadline_setter):
+                    deadline_setter(float(now) + combat_remaining)
+                else:
+                    setter = getattr(nav, "set_teleport_cooldown_remaining", None)
+                    if callable(setter):
+                        setter(combat_remaining)
         except Exception:
             # 冷却同步只是防重复按键的优化，任何桩对象/异常都不得影响主循环。
             pass
@@ -1257,14 +1401,18 @@ class BotRuntime:
             cluster_state = "lure"
         else:
             cluster_state = "idle"
+        cluster_diag = str(info.get("clustering_diag") or "").strip()
+        if not cluster_diag:
+            cluster_diag = "-"
         self._log_once(
             "cluster_state",
-            cluster_state,
+            f"{cluster_state}:{cluster_diag}",
             INFO,
             "cluster",
             "聚怪状态切换",
             state=cluster_state,
             reason=reason or "-",
+            detail=cluster_diag,
             stand_x=None if stand_x is None else round(float(stand_x), 1),
             cooldown_sec=round(cooldown_sec, 2),
             target_names=info.get("clustering_names", 0),
@@ -2286,6 +2434,28 @@ class BotRuntime:
             if not grounded or nav_reason != "align_walk":
                 return False
             return _far_from_takeoff()
+        if action == "TELEPORT":
+            # TELEPORT 步骤的 ALIGN 长距离走位/EXEC 瞬移序列属于关键路径：
+            # 只允许在远离起跳点的普通 align_walk 时被 Combat 抢权；horizontal
+            # walk_accel 正在发键、刚结束保护窗或已贴近 src_x/即将进 EXEC 时一律禁止，
+            # 消除 ALIGN 乒乓与 preempt_starved。
+            if not grounded or nav_state != "ALIGN" or nav_reason != "align_walk":
+                return False
+            active_fn = getattr(navigator, "walk_teleport_active", None)
+            if callable(active_fn):
+                try:
+                    if active_fn():
+                        return False
+                except Exception:
+                    return False
+            guard_fn = getattr(navigator, "teleport_guard_remaining", None)
+            if callable(guard_fn):
+                try:
+                    if float(guard_fn()) > 0.0:
+                        return False
+                except Exception:
+                    return False
+            return _far_from_takeoff()
         # 已发出起跳/抓绳/攀爬动作（ctx.jumped / ctx.grabbed）后，即使感知还没反映
         # 离台/挂绳，也绝不允许 Combat 插队覆盖按键（比枚举 reason 字符串更彻底）。
         if (
@@ -2396,6 +2566,10 @@ class BotRuntime:
             self._reanchor_lock_plat = None
             self._reanchor_lock_index = None
             self._reanchor_lock_pending = False
+            self._finished_waypoint_index = -1
+            self._finished_waypoint_until = 0.0
+            self._last_obs_wx = None
+            self._last_obs_wy = None
             self._step_preempt_key = None
             self._step_preempt_elapsed = 0.0
             if self._knockback is not None:
@@ -2404,6 +2578,7 @@ class BotRuntime:
         if self._phantom_filter is not None:
             world = self._phantom_filter.filter(world, now)
         self._update_teleport_availability(world)
+        self._maybe_warn_low_mp(world, now)
         self._sync_teleport_cooldown(now)
         self._check_stand_threshold_consistency()
         self._warn_unrestricted_skill_targets()
@@ -2438,6 +2613,13 @@ class BotRuntime:
             step=step,
             recent_completed_action=recent_action,
         )
+        obs_dx = 0.0
+        obs_dy = 0.0
+        if self._last_obs_wx is not None and self._last_obs_wy is not None:
+            obs_dx = float(world.wx) - float(self._last_obs_wx)
+            obs_dy = float(world.wy) - float(self._last_obs_wy)
+        self._last_obs_wx = float(world.wx)
+        self._last_obs_wy = float(world.wy)
         knockback_exempt = float(now) < float(self._knockback_exempt_until)
         if knockback_exempt and not self._knockback_hold and self._knockback is not None:
             # 抓绳失败/站错平台等下跳失败重规划后，角色正掉落/失衡；豁免期内持续刷新
@@ -2462,8 +2644,11 @@ class BotRuntime:
                     "knockback",
                     "击退守卫触发",
                     action=step_action,
+                    recent_action=recent_action or "-",
                     nav_state=self._navigator.state,
                     wx=round(float(world.wx), 1),
+                    dx=round(obs_dx, 1),
+                    dy=round(obs_dy, 1),
                 )
                 self._navigator.reset_transient_state_on_resume(now)
                 self._sync_teleport_cooldown(now)
@@ -2845,6 +3030,14 @@ class BotRuntime:
         else:
             result = self._navigator.update(nav_world, dt)
         action_text = "" if step is None else step.action
+        step_text = "-"
+        if result.step_total:
+            # done/finished 时 Navigator 返回 step_index == len(steps)，展示时夹到末步，
+            # 避免日志出现 step=N+1/N 的越界显示。
+            display_index = max(
+                0, min(int(result.step_index), int(result.step_total) - 1)
+            )
+            step_text = f"{display_index + 1}/{result.step_total}"
         self._log_once(
             "nav_reason",
             f"{result.state}:{result.reason}:{action_text}",
@@ -2854,10 +3047,10 @@ class BotRuntime:
             state=result.state,
             reason=result.reason,
             action=action_text,
-            step=f"{result.step_index + 1}/{result.step_total}"
-            if result.step_total
-            else "-",
+            step=step_text,
         )
+        if getattr(result, "finished", False):
+            self._note_navigation_finished(now)
         if result.replan:
             self._log_once(
                 "nav_replan",
@@ -3522,6 +3715,25 @@ class BotRuntime:
                 packet, world, NavResult("DWELL", (), 0, 0, reason="patrol_dwell")
             )
             return False
+        if decision.reason == "travel" and self._finished_waypoint_grace_active(now):
+            # Navigator 刚在本航点报 finished/done 的短防抖：即使测试桩/坐标滞后
+            # 让 Patrol 暂时判 travel，也禁止同帧又生成 steps=1 WALK 空路线。
+            self._log_once(
+                "route_finish_debounce",
+                str(self._patrol.index),
+                INFO,
+                "route",
+                "航点刚完成，短防抖等待 Patrol 推进（跳过同航点 1 步空规划）",
+                waypoint_index=self._patrol.index,
+            )
+            self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+            self._arbiter.tick()
+            self._record(
+                packet,
+                world,
+                NavResult("IDLE", (), 0, 0, reason="done_debounce"),
+            )
+            return False
         if self._patrol.index != self._wp_log_index:
             span = now - self._wp_log_at if self._wp_log_at > 0.0 else 0.0
             self._wp_log_index = self._patrol.index
@@ -3603,11 +3815,17 @@ class BotRuntime:
                 # 1 步 WALK->SETTLE->IDLE 空路线。热区比停步容差还窄时目标略越过中心，
                 # 保证从当前侧首次进入停步容差时已经落在热区内。
                 margin = min(4.0, max(0.0, radius * 0.25))
-                max_inset = radius - stop_tol - margin
-                if max_inset > 0.0:
-                    inset = min(max_inset, max(8.0, goal_tol + 8.0))
-                    target_x -= math.copysign(max(0.0, inset), delta)
+                if radius >= stop_tol:
+                    # 常规热区（radius >= 停步容差）：最多向接近侧内收半径余量；
+                    # 当热区仅与停步容差相等时保持航点中心，确保从路径落地后的
+                    # 任意一侧首次进入停步容差都落在热区内，避免跨平台尾步从反侧
+                    # 接近时停在热区外、下一帧又规划同航点 1 步 WALK。
+                    max_inset = radius - stop_tol - margin
+                    if max_inset > 0.0:
+                        inset = min(max_inset, max(8.0, goal_tol + 8.0))
+                        target_x -= math.copysign(max(0.0, inset), delta)
                 else:
+                    # 窄热区（radius < 停步容差）：目标略越过中心以抵消停步容差。
                     lead = max(0.0, stop_tol - radius + margin)
                     target_x += math.copysign(lead, delta)
         if waypoint.plat_id is not None:

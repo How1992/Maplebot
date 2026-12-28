@@ -2197,6 +2197,202 @@ def runtime_no_same_waypoint_replan() -> str:
     return "平台归属短暂为空直接 dwell；窄热区目标对齐停步容差，无同航点 1 步重复规划"
 
 
+def runtime_finished_done_no_duplicate_plan() -> str:
+    """IDLE/done 后下一帧不得为同一航点再规划 steps=1 WALK；dwell 到期后正常推进。"""
+    from motion.navigator import Navigator, load_navigator_params
+
+    compiled = _simple_compiled()
+    planner = PathPlanner(compiled)
+    engine = _FakeEngine()
+    now = [5.0]
+    patrol = Patrol(
+        [Waypoint(x=100.0, plat_id=0), Waypoint(x=400.0, plat_id=0)],
+        params=dict(_params(), arrive_hold_sec=0.05),
+    )
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=patrol,
+        planner_factory=lambda map_id: planner,
+        navigator=Navigator(params=load_navigator_params()),
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: now[0],
+    )
+    runtime.start()
+    try:
+        world = _world(300.0, y=300.0, plat_id=0)
+        engine.snapshot = _snapshot(world, map_id=1)
+        engine.pulse()
+        if runtime.plans != 1 or runtime.navigator.plan is None:
+            raise AssertionError(
+                f"首次应规划到 waypoint0: plans={runtime.plans} plan={runtime.navigator.plan}"
+            )
+        first_dst = float(runtime.navigator.plan.steps[0].dst_x)
+        if abs(first_dst - 100.0) > 1e-6:
+            raise AssertionError(
+                f"默认热区(radius14=arrive14)目标应保持航点中心，避免反侧停步超界: dst_x={first_dst}"
+            )
+        finished = False
+        x = 300.0
+        for _ in range(100):
+            x = max(100.0, x - 20.0)
+            world = _world(x, y=300.0, plat_id=0)
+            now[0] += 0.04
+            engine.snapshot = _snapshot(world, map_id=1)
+            engine.pulse()
+            if getattr(runtime.navigator.result(), "finished", False):
+                finished = True
+                break
+        if not finished:
+            raise AssertionError("模拟 WALK 推进后应到达 IDLE/done")
+        plans_at_done = runtime.plans
+        # 下一帧：Patrol 应进入 dwell，不得再规划同航点 1 步 WALK。
+        now[0] += 0.016
+        engine.snapshot = _snapshot(world, map_id=1)
+        engine.pulse()
+        if runtime.plans != plans_at_done:
+            raise AssertionError(
+                f"IDLE/done 后不应重复规划同航点: plans {plans_at_done}->{runtime.plans}"
+            )
+        if patrol.index != 0:
+            raise AssertionError(f"dwell 未到期不应提前推进: index={patrol.index}")
+        # dwell 到期后正常推进下一航点，只为新航点规划一次。
+        now[0] += 0.08
+        engine.snapshot = _snapshot(world, map_id=1)
+        engine.pulse()
+        if patrol.index != 1:
+            raise AssertionError(f"dwell 到期应推进到 waypoint1: index={patrol.index}")
+        if runtime.plans != plans_at_done + 1:
+            raise AssertionError(
+                f"只应为下一航点规划一次: plans={runtime.plans} expected={plans_at_done + 1}"
+            )
+    finally:
+        runtime.stop()
+    # 兜底短宽限：Navigator 刚 done 时即使坐标因观测滞后略超热区(15px>14px)，
+    # 也按已到达进入 dwell，不立即重规划同航点。
+    grace_patrol = Patrol([Waypoint(x=100.0, plat_id=0)], params=_params())
+    grace_patrol.note_route_finished(1.0, 14.0)
+    grace_decision = grace_patrol.update(
+        _world(115.0, y=300.0, plat_id=0), 1.1
+    )
+    if grace_decision.reason != "dwell":
+        raise AssertionError(
+            f"finished 短宽限内略超热区应进入 dwell 而非 travel: {grace_decision}"
+        )
+    return "IDLE/done 后进入 dwell 不再重复规划同航点；finished 短宽限兜底滞后坐标"
+
+
+def runtime_low_mp_warn_no_crash() -> str:
+    """低 MP 节流提醒使用 log_event 字段，不得因 LogBus.warn 不接受 kwargs 触发急停。"""
+    from types import SimpleNamespace
+    import runtime as runtime_mod
+
+    runtime = BotRuntime(
+        _FakeEngine(),
+        InputService(_RecorderTransport()),
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+    )
+    runtime._safety = SimpleNamespace(_thresholds={"MP": 15.0})  # noqa: SLF001
+    runtime._teleport_params = {  # noqa: SLF001
+        "kind": "teleport",
+        "enabled": True,
+        "key": "m",
+        "min_mp_pct": 12.0,
+    }
+    runtime._low_mp_warn_cfg = {"sustain": 0.0, "interval": 0.0}  # noqa: SLF001
+    events = []
+
+    class _StrictLog:
+        def log_event(self, level, source, event, **fields):
+            events.append((level, source, event, dict(fields)))
+
+        def warn(self, source, message):
+            # 旧实现传 kwargs 会在此被复现为 TypeError，避免回归再次触发 runtime 急停。
+            return None
+
+    world = SimpleNamespace(
+        status_bar=SimpleNamespace(available=True, occluded=False, mp_pct=1.1)
+    )
+    old_log = runtime_mod._LOG
+    runtime_mod._LOG = _StrictLog()
+    try:
+        runtime._maybe_warn_low_mp(world, 10.0)  # noqa: SLF001
+    finally:
+        runtime_mod._LOG = old_log
+    if not events:
+        raise AssertionError("低 MP 持续提醒未输出诊断日志")
+    fields = events[0][3]
+    if fields.get("mp_pct") != 1.1 or fields.get("threshold_pct") != 15.0:
+        raise AssertionError(f"低 MP 提醒字段不完整: {events[0]}")
+    return "低 MP 持续提醒走 log_event(mp_pct/threshold_pct/sustained_sec)，不再因 warn kwargs 急停"
+
+
+def runtime_teleport_align_preempt_guard() -> str:
+    """TELEPORT ALIGN：walk_accel 发键/保护窗/近起跳点期间禁止 Combat 抢权。"""
+    from motion.navigator import ALIGN, NavResult, Navigator, load_navigator_params
+
+    engine = _FakeEngine()
+    nav = Navigator(params=load_navigator_params())
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=100.0, plat_id=0)], params=_params()),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        navigator=nav,
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: 1.0,
+    )
+    step = RouteStep(
+        action="TELEPORT",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=200.0,
+        src_y=300.0,
+        dst_x=200.0,
+        dst_y=150.0,
+        takeoff_range=(190.0, 210.0),
+        land_x_range=(190.0, 210.0),
+        launch_span=0.0,
+        rope_id=None,
+        is_static=True,
+        cost=0.0,
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")  # noqa: SLF001
+    far = _world(0.0, y=300.0, plat_id=0)
+    near = _world(150.0, y=300.0, plat_id=0)
+    if not runtime._combat_may_preempt_runup(step, far):  # noqa: SLF001
+        raise AssertionError("远离起跳点且无瞬移发键/保护窗时应允许 Combat 抢权")
+    if runtime._combat_may_preempt_runup(step, near):  # noqa: SLF001
+        raise AssertionError("TELEPORT ALIGN 贴近 src_x/即将进 EXEC 时不得被 Combat 抢权")
+    nav._ctx.walk_tp_active = True  # noqa: SLF001
+    if runtime._combat_may_preempt_runup(step, far):  # noqa: SLF001
+        raise AssertionError("walk_accel 瞬移发键相位进行中不得被 Combat 抢权")
+    nav._ctx.walk_tp_active = False  # noqa: SLF001
+    nav._teleport_guard_until = nav._now + 0.4  # noqa: SLF001
+    if runtime._combat_may_preempt_runup(step, far):  # noqa: SLF001
+        raise AssertionError("walk_accel 刚结束的保护窗内不得被 Combat 抢权")
+    return "TELEPORT ALIGN 近 src_x / walk_accel 发键或保护窗内禁抢占；远距普通 ALIGN 放行"
+
+
 def runtime_reanchor_hotspot_lock() -> str:
     """重锚成功后短暂锁住当前平台/航点，同帧/锁内不被 hotspot 覆盖到其它航点。"""
     from motion.navigator import Navigator, load_navigator_params
@@ -3006,6 +3202,9 @@ _TESTS = (
     ("runtime_drop_reanchor", runtime_drop_reanchor_and_preempt),
     ("patrol_landing_transient", patrol_landing_platform_transient),
     ("runtime_no_dup_plan", runtime_no_same_waypoint_replan),
+    ("runtime_done_no_dup", runtime_finished_done_no_duplicate_plan),
+    ("runtime_low_mp_warn", runtime_low_mp_warn_no_crash),
+    ("runtime_tp_align_guard", runtime_teleport_align_preempt_guard),
     ("runtime_reanchor_lock", runtime_reanchor_hotspot_lock),
     ("runtime_grab_exempt", runtime_grab_lost_knockback_exempt),
     ("runtime_preempt_starvation", runtime_step_preempt_starvation),

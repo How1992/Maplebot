@@ -393,6 +393,11 @@ class Navigator:
     def walk_teleport_suppressed(self) -> bool:
         return bool(self._walk_teleport_suppressed)
 
+    def walk_teleport_active(self) -> bool:
+        """ALIGN/EXEC 水平机会式瞬移按键相位是否正在进行。"""
+        ctx = self._ctx
+        return bool(ctx is not None and ctx.walk_tp_active)
+
     def set_teleport_config(self, section: dict) -> None:
         """UI 热重载机动配置：保留当前路线与冷却，仅更新配置/开关。"""
         previous_enabled = self._teleport_enabled
@@ -414,6 +419,15 @@ class Navigator:
     def teleport_cooldown_remaining(self) -> float:
         """瞬移冷却剩余秒数（按 Navigator 内部时间基准）。"""
         return max(0.0, self._teleport_cooldown_until - self._now)
+
+    def teleport_cooldown_deadline(self) -> float:
+        """瞬移冷却截止绝对时刻（与 runtime 时钟同源，Combat 掌权未 update 时也能正确递减）。"""
+        return float(self._teleport_cooldown_until)
+
+    def set_teleport_cooldown_deadline(self, deadline: float) -> None:
+        value = float(deadline)
+        if value > 0.0:
+            self._teleport_cooldown_until = max(self._teleport_cooldown_until, value)
 
     def teleport_guard_remaining(self) -> float:
         """瞬移位移识别窗剩余秒数（按 Navigator 内部时间基准，供 Runtime 合并判定）。"""
@@ -797,10 +811,13 @@ class Navigator:
                 return self._tick_exec(world, ctx)
 
         if not step.is_static:
-            direction = _sign(target_x - world.wx)
+            direction = _sign(target_x - float(world.eff_x))
             # 上次起跳时速度不足：先退回助跑起点，重新跑满再进 EXEC。
             if ctx.need_runup:
-                if abs(target_x - world.wx) <= self._p["align_stop_px"]:
+                # 与 takeoff_window_past / _in_takeoff_window 统一用延迟补偿位置 eff_x：
+                # 用未补偿的 wx 会在高速/观测滞后时一边判已到助跑点进 EXEC、一边判
+                # 已越过起跳窗退回 ALIGN，形成 EXEC↔ALIGN 同帧无限递归。
+                if abs(target_x - float(world.eff_x)) <= self._p["align_stop_px"]:
                     ctx.need_runup = False
                     self._enter(ctx, EXEC)
                     return self._tick_exec(world, ctx)
@@ -1091,9 +1108,12 @@ class Navigator:
         if step.takeoff_range is None:
             return True
         low, high = step.takeoff_range
+        # 与 takeoff_window_past / _in_takeoff_window 同一 eff_x 基准，防止高速时
+        # 一侧认为仍在起跳窗内、另一侧认为已越过而 ALIGN↔EXEC 反复切换。
+        eff = float(world.eff_x)
         if self._travel_dir(step) > 0:
-            return world.wx <= high
-        return world.wx >= low
+            return eff <= high
+        return eff >= low
 
     # ---- EXEC -----------------------------------------------------------
 
@@ -1491,6 +1511,18 @@ class Navigator:
         raw_eff = float(getattr(world, "eff_x", world.wx))
         cur_x = raw_eff if math.isfinite(raw_eff) else float(world.wx)
         remaining = target - cur_x
+        if step.action == "TELEPORT" and emit_state == ALIGN:
+            # TELEPORT 步骤 ALIGN 只用水平瞬移赶长距离；距起跳点 src_x 已接近
+            # 一个瞬移步长（或即将进 EXEC）时禁止再发起机会式 walk_accel，
+            # 避免刚按完水平瞬移立刻进 EXEC | teleport_cooldown_wait 自等冷却。
+            dist_px = float(tp.get("horizontal_dist_px", 0.0) or 0.0)
+            margin_px = float(tp.get("walk_prefer_margin_px", 0.0) or 0.0)
+            src_x = getattr(step, "src_x", None)
+            near_remaining = (
+                float(src_x) - cur_x if src_x is not None else remaining
+            )
+            if dist_px > 0.0 and abs(near_remaining) <= dist_px + margin_px + 1e-9:
+                return None
         bounds = (
             self._platform_bounds(world.plat_id)
             if self._platform_bounds is not None

@@ -1,80 +1,72 @@
 {
   "char_w": 51,
-  "char_h": 72,
-  "feature_w": 29,
-  "feature_h": 22,
-  "offset_from_feet_y": 41,
-  "offset_from_center_x": 4.0,
+  "char_h": 73,
+  "feature_w": 23,
+  "feature_h": 21,
+  "offset_from_feet_y": 42,
+  "offset_from_center_x": 6.0,
   "calibrated_facing": "right",
   "feature_shape": "polygon",
   "feature_polygon_right": [
     [
-      14,
+      10,
       0
     ],
     [
-      2,
-      1
+      1,
+      6
     ],
     [
       0,
-      12
+      16
     ],
     [
-      5,
+      9,
       20
     ],
     [
-      16,
-      21
+      21,
+      20
     ],
     [
-      25,
-      21
+      22,
+      9
     ],
     [
-      28,
-      11
-    ],
-    [
-      24,
+      18,
       2
     ]
   ],
   "feature_polygon_left": [
     [
-      14,
+      12,
       0
     ],
     [
-      26,
-      1
+      21,
+      6
     ],
     [
-      28,
-      12
+      22,
+      16
     ],
     [
-      23,
+      13,
       20
     ],
     [
-      12,
-      21
-    ],
-    [
-      3,
-      21
+      1,
+      20
     ],
     [
       0,
-      11
+      9
     ],
     [
       4,
       2
     ]
   ],
-  "feature_mask_pixels": 528,
-  "created_at": "2026-12-21T19:21:50"
+  "feature_mask_pixels": 384,
+  "created_at": "2026-12-29T00:32:36"
 }

@@ -145,6 +145,7 @@
     "max_route_attempts": 3,
     "travel_grace_sec": 0.15,
     "route_preempt_max_sec": 2.5,
+    "route_finish_grace_sec": 0.6,
     "hotspot": {
       "enabled": true,
       "cluster_radius_px": 220.0,

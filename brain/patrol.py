@@ -180,6 +180,11 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     params["route_preempt_max_sec"] = max(
         0.0, float(section.get("route_preempt_max_sec", 2.5))
     )
+    # Navigator 报 IDLE/done 后的短到点确认宽限：平台归属/坐标滞后几十毫秒时
+    # 仍按当前航点已到达处理，禁止立即重规划同航点 1 步空 WALK。
+    params["route_finish_grace_sec"] = max(
+        0.0, float(section.get("route_finish_grace_sec", 0.6))
+    )
     return params
 
 
@@ -278,6 +283,9 @@ class Patrol:
         self._route_preempt_max_sec = max(
             0.0, float(self._params.get("route_preempt_max_sec", 2.5))
         )
+        self._finish_grace_until = 0.0
+        self._finish_grace_radius = 0.0
+        self._finish_grace_index = -1
         self._last_reanchor_ts = float("-inf")
         self._reanchor_history: list[float] = []
         self._reanchor_platform_cd = max(
@@ -411,6 +419,9 @@ class Patrol:
         self._consecutive_skip = 0
         self._blocked_until.clear()
         self._last_hotspot_reason = ""
+        self._finish_grace_until = 0.0
+        self._finish_grace_radius = 0.0
+        self._finish_grace_index = -1
 
     @property
     def reanchor_on_drop(self) -> bool:
@@ -460,6 +471,41 @@ class Patrol:
     def route_preempt_max_sec(self) -> float:
         """关键寻路步骤允许被 Combat 持续抢占的上限（0=关闭防饿死）。"""
         return self._route_preempt_max_sec
+
+    @property
+    def route_finish_grace_sec(self) -> float:
+        return max(0.0, float(self._params.get("route_finish_grace_sec", 0.6)))
+
+    def note_route_finished(self, now: float, arrive_tolerance_px: float = 0.0) -> None:
+        """Navigator 刚报 finished/done：短窗内把当前航点视作已到达，避免同航点重规划。"""
+        grace = self.route_finish_grace_sec
+        if grace <= 0.0:
+            return
+        self._finish_grace_until = float(now) + grace
+        self._finish_grace_radius = max(0.0, float(arrive_tolerance_px))
+        self._finish_grace_index = int(self._index)
+
+    def _in_finish_grace(self, world: WorldState, waypoint: Waypoint, now: float) -> bool:
+        if self._finish_grace_index != int(self._index):
+            return False
+        if float(now) > self._finish_grace_until + 1e-9:
+            return False
+        if waypoint.plat_id is not None:
+            if world.plat_id is not None:
+                if int(world.plat_id) != int(waypoint.plat_id):
+                    return False
+            else:
+                surface_y = self._waypoint_surface_y(waypoint, world)
+                if surface_y is None or abs(world.wy - surface_y) > self._ytol:
+                    return False
+        radius = (
+            float(waypoint.radius)
+            if waypoint.radius is not None
+            else float(getattr(self, "arrive_radius_px", 0.0) or 0.0)
+        )
+        return abs(float(world.wx) - float(waypoint.x)) <= (
+            radius + self._finish_grace_radius + 1e-6
+        )
 
     def reanchor_to_platform(self, world: WorldState, now: float | None = None) -> bool:
         """掉落到新平台后：优先重锚到当前进度之后、前向距离合理的同平台航点。
@@ -789,7 +835,10 @@ class Patrol:
             and next_wp.plat_id is not None
             and int(next_wp.plat_id) == int(waypoint.plat_id)
         )
-        if not self._inside(world, waypoint):
+        inside_now = self._inside(world, waypoint) or self._in_finish_grace(
+            world, waypoint, float(now)
+        )
+        if not inside_now:
             self._dwell_since = None
             self._clear_since = None
             self._zone_since = None

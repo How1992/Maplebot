@@ -192,6 +192,8 @@ _CLUSTER_DEFAULTS: dict[str, object] = {
     "lure_budget_sec": 2.2,
     "lure_cooldown_sec": 1.8,
     "lure_switch_guard_sec": 0.2,
+    "max_walk_cooldown_sec": 0.5,
+    "prefer_over_single": False,
     "use_teleport": True,
     "target_names": (),
 }
@@ -216,6 +218,10 @@ class ClusterParams:
     target_names: tuple[str, ...] = ()
     # 刚进入 cluster_lure 且目标/距离未实质变化时，禁止在保护窗内切去 aoe_reposition。
     lure_switch_guard_sec: float = 0.2
+    # abs(delta) > cluster_lure_max_walk_px 放弃聚怪时的短冷却（不拉满 lure_cooldown_sec）。
+    max_walk_cooldown_sec: float = 0.5
+    # 可控开关：单体技能可出招但 AoE 未达门槛/附近有有效簇时优先走位聚怪。
+    prefer_over_single: bool = False
 
     @classmethod
     def disabled(cls) -> "ClusterParams":
@@ -249,6 +255,10 @@ class ClusterParams:
                 lure_switch_guard_sec=max(
                     0.0, float(data.get("lure_switch_guard_sec", 0.2))
                 ),
+                max_walk_cooldown_sec=max(
+                    0.0, float(data.get("max_walk_cooldown_sec", 0.5))
+                ),
+                prefer_over_single=bool(data.get("prefer_over_single", False)),
                 use_teleport=bool(data["use_teleport"]),
                 target_names=tuple(
                     str(name) for name in names if str(name).strip()

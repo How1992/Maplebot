@@ -18,9 +18,9 @@
     "layers": {
       "attack_range": true,
       "monsters": true,
-      "yolo": false,
-      "cv": false,
-      "minimap": false
+      "yolo": true,
+      "cv": true,
+      "minimap": true
     }
   }
 }

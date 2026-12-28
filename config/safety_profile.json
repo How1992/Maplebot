@@ -159,7 +159,9 @@
       "click_cooldown_sec": 2.0,
       "max_clicks": 3
     },
-    "potion_confirm_sec": 0.1
+    "potion_confirm_sec": 0.1,
+    "low_mp_warn_sec": 3.0,
+    "low_mp_warn_interval_sec": 30.0
   },
   "reconnect": {
     "enabled": true,

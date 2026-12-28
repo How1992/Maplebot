@@ -2202,6 +2202,111 @@ def cluster_teleport_min_targets_relaxed() -> str:
     return "聚怪瞬移门槛按当前命中数放宽，落点可增加命中时允许发起"
 
 
+def cluster_diag_and_short_cooldown() -> str:
+    """聚怪跳过原因可观测；max_walk 只进短冷却；可控开关允许聚怪优先于远距单体。"""
+    section = {
+        "enabled": True,
+        "min_cluster_size": 3,
+        "window_half_width_px": 100.0,
+        "dy_min_px": -40.0,
+        "dy_max_px": 80.0,
+        "edge_margin_px": 36.0,
+        "switch_hysteresis_px": 35.0,
+        "min_gain_targets": 1,
+        "settle_hold_sec": 0.1,
+        "lure_budget_sec": 1.2,
+        "lure_cooldown_sec": 1.8,
+        "lure_switch_guard_sec": 0.2,
+        "max_walk_cooldown_sec": 0.5,
+        "prefer_over_single": False,
+        "use_teleport": False,
+        "target_names": [],
+    }
+    far = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+
+    rooted = _combat()
+    rooted.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    rooted.set_clustering_params(section)
+    rooted.set_nav_rooted(True)
+    rooted.update(_world(far), 1.0)
+    if rooted.runtime_state(1.0).get("clustering_diag") != "nav_rooted":
+        raise AssertionError(
+            f"nav_rooted 应记录 skip 原因: {rooted.runtime_state(1.0).get('clustering_diag')}"
+        )
+
+    no_ready = _combat()
+    no_ready.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    no_ready.set_clustering_params(section)
+    no_ready._cooldowns["aoe"] = 10.0  # noqa: SLF001
+    no_ready.update(_world(far), 1.0)
+    if no_ready.runtime_state(1.0).get("clustering_diag") != "no_ready_aoe":
+        raise AssertionError(
+            f"AoE 冷却时应记录 no_ready_aoe: {no_ready.runtime_state(1.0).get('clustering_diag')}"
+        )
+
+    no_cluster = _combat()
+    no_cluster.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    no_cluster.set_clustering_params(section)
+    no_cluster.update(_world([_monster(250.0, track_id=1)]), 1.0)
+    if no_cluster.runtime_state(1.0).get("clustering_diag") != "no_cluster":
+        raise AssertionError(
+            f"无合格簇应记录 no_cluster: {no_cluster.runtime_state(1.0).get('clustering_diag')}"
+        )
+
+    profile = _profile()
+    profile["combat"]["cluster_lure_max_walk_px"] = 40.0
+    max_walk = _combat(profile=profile)
+    max_walk.set_platform_bounds(
+        lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None
+    )
+    max_walk.set_clustering_params(section)
+    max_walk.update(_world(far), 1.0)
+    if max_walk.runtime_state(1.0).get("clustering_diag") != "max_walk":
+        raise AssertionError(
+            f"超过 max_walk 应记录 max_walk: {max_walk.runtime_state(1.0).get('clustering_diag')}"
+        )
+    cd = max_walk.runtime_state(1.0).get("clustering_cooldown_sec", 0.0)
+    if not (0.4 - 1e-6 <= float(cd) <= 0.5 + 1e-6):
+        raise AssertionError(f"max_walk 应只进入 0.5s 短冷却而非 1.8s: {cd}")
+
+    # 开关关闭：单体可出招时记录 single_override 并正常普攻。
+    single_profile = _profile()
+    for skill in single_profile["combat"]["skills"]:
+        if skill["name"] == "normal":
+            skill["reach_x_px"] = 280.0
+    single = _combat(profile=single_profile)
+    single.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    single.set_clustering_params(dict(section, prefer_over_single=False))
+    # 框内 1 只进单体，AoE 未达门槛且开关关闭：记录 single_override 并正常普攻。
+    single_res = single.update(_world([_monster(100.0, track_id=1)]), 1.0)
+    if single_res.reason != "cast:normal":
+        raise AssertionError(f"关闭开关时应回退单攻: {single_res}")
+    if single.runtime_state(1.0).get("clustering_diag") != "single_override":
+        raise AssertionError(
+            f"单体截胡应记录 single_override: {single.runtime_state(1.0).get('clustering_diag')}"
+        )
+
+    # 开关开启：远距单体可出招但存在有效 3 怪簇且 AoE 就绪时优先聚怪。
+    prefer = _combat(profile=single_profile)
+    prefer.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    prefer.set_clustering_params(dict(section, prefer_over_single=True))
+    prefer_res = prefer.update(_world(far), 1.0)
+    if prefer_res.reason != "cluster_lure":
+        raise AssertionError(f"开关开启时应优先聚怪而非单体截胡: {prefer_res}")
+    if prefer.runtime_state(1.0).get("clustering_diag") != "lure":
+        raise AssertionError(
+            f"聚怪激活应记录 lure: {prefer.runtime_state(1.0).get('clustering_diag')}"
+        )
+    return (
+        "聚怪 diag 可区分 nav_rooted/no_ready_aoe/no_cluster/max_walk/single_override/lure；"
+        "max_walk 仅 0.5s 短冷却；prefer_over_single 开启时聚怪优先于远距单体"
+    )
+
+
 def blind_recast_bridges_flash() -> str:
     profile = _profile()
     profile["combat"]["blind_recast"] = {
@@ -2303,6 +2408,7 @@ _OFFLINE_TESTS = (
     ("aoe_abort_no_cluster_tie", aoe_abort_does_not_chill_cluster),
     ("hold_post_lock_clue", hold_post_lock_requires_recent_clue),
     ("cluster_teleport_min", cluster_teleport_min_targets_relaxed),
+    ("cluster_diag", cluster_diag_and_short_cooldown),
     ("safety", safety_overrides_all),
     ("event", event_overrides_combat),
     ("combat", combat_overrides_patrol),

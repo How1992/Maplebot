@@ -86,7 +86,7 @@
     "aoe_reposition_budget_sec": 1.0,
     "aoe_reposition_cooldown_sec": 2.0,
     "aoe_reposition_max_walk_px": 80.0,
-    "cluster_lure_max_walk_px": 60.0,
+    "cluster_lure_max_walk_px": 140.0,
     "cast_lock_poll_sec": 0.016,
     "turn_deadband_px": 12.0,
     "turn_max_sec": 0.45,
@@ -104,6 +104,8 @@
       "lure_budget_sec": 1.2,
       "lure_cooldown_sec": 1.8,
       "lure_switch_guard_sec": 0.2,
+      "max_walk_cooldown_sec": 0.5,
+      "prefer_over_single": true,
       "use_teleport": true,
       "target_names": [
         "大幽灵",
@@ -216,5 +218,5 @@
     "travel_stop_min_targets": 1,
     "teleport_eval_flash_window_sec": 0.25
   },
-  "_comment_thresholds": "A/B 专用目标过滤配置（非全局默认）：基于 combat_profile.json，仅将群体治愈/聚怪的 target_names 配置为旧地图有效目标（大幽灵/小幽灵），用于验证无效目标不凑 aoe_min_targets；换地图请勿全局使用。群体治愈 aoe_min_targets=2，聚怪 min_cluster_size=1（无倒挂）。魔法双击 cast_lock_ms=500 与默认配置一致（经 WZ 320ms/实测接受间隔约 0.49s 校验），不属于 A/B 变量。"
+  "_comment_thresholds": "A/B 专用目标过滤配置（非全局默认）：基于 combat_profile.json，仅将群体治愈/聚怪的 target_names 配置为旧地图有效目标（大幽灵/小幽灵），用于验证无效目标不凑 aoe_min_targets；换地图请勿全局使用。群体治愈 aoe_min_targets=2，聚怪 min_cluster_size=2（与 aoe_min_targets 一致，无倒挂）；cluster_lure_max_walk_px=140 与全局默认同步（max_walk_cooldown_sec=0.5、prefer_over_single=true）；fusion.max_obs_age_sec=0.5 与 vision_profile.max_batch_age_sec=0.5 对齐。魔法双击 cast_lock_ms=500 与默认配置一致（经 WZ 320ms/实测接受间隔约 0.49s 校验），不属于 A/B 变量。"
 }

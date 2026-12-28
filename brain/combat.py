@@ -285,6 +285,8 @@ class Combat:
         self._cluster_lure_stand_x = 0.0
         self._cluster_lure_player_cx = 0.0
         self._cluster_lure_target_ids: tuple[tuple[int, str, bool], ...] = ()
+        # 最近一次聚怪跳过/中止原因（nav_rooted/no_ready_aoe/no_cluster/max_walk/single_override...）
+        self._cluster_diag_reason = ""
         # 出招后受击闪白/角色被技能特效遮挡时目标会短暂不可攻击：
         # 仅在原地未移动且按估算伤害尚未击杀时允许续放同一技能，避免空挥尸体。
         blind = self._params.get("blind_recast")
@@ -486,6 +488,7 @@ class Combat:
             self._cluster_params = ClusterParams.disabled()
         self._clear_cluster_transient()
         self._cluster_abort_until = 0.0
+        self._cluster_diag_reason = ""
 
     def _clear_cluster_transient(self) -> None:
         """清聚类走位瞬态（锁点/预算/到点等待），保留失败冷却由调用方决定。"""
@@ -657,6 +660,8 @@ class Combat:
             "clustering_settle_sec": round(max(0.0, self._cluster_settle_until - now), 2),
             "clustering_budget_sec": round(max(0.0, self._cluster_until - now), 2),
             "clustering_cooldown_sec": round(max(0.0, self._cluster_abort_until - now), 2),
+            "clustering_diag": str(self._cluster_diag_reason or "-"),
+            "clustering_prefer_over_single": bool(params.prefer_over_single),
             "skill_target_unrestricted": list(self.unrestricted_skill_names()),
             "skill_target_names": {
                 name: list(names) for name, names in self.skill_target_names().items()
@@ -709,6 +714,7 @@ class Combat:
         self._last_teleport_direction = ""
         self._clear_cluster_transient()
         self._cluster_abort_until = 0.0
+        self._cluster_diag_reason = ""
         self._damage.clear()
         self._damage_at.clear()
         self._clear_blind()
@@ -822,6 +828,16 @@ class Combat:
                 if assisted is not None:
                     choice = assisted
         if choice is not None and not choice.acts_as_aoe:
+            # 单群配合（可控开关）：单体(SINGLE_ONLY, 如 reach=280 魔法双击)可出招，
+            # 但附近存在有效怪簇且 AoE 可用/未达门槛时，允许优先走位聚怪；AoE 不可用/
+            # 冷却/无簇/冷却期则由 _cluster_lure 返回 None，继续回退原单体/站位流程。
+            if self._cluster_params.enabled and not self._nav_rooted:
+                if self._cluster_params.prefer_over_single:
+                    cluster_override = self._cluster_lure(world, targets, now)
+                    if cluster_override is not None:
+                        return cluster_override
+                else:
+                    self._cluster_diag_reason = "single_override"
             # 单体/群攻配合：只有 1 只进框时不要立刻单体，先检查是否能通过
             # 走位或聚怪让群攻覆盖 >= aoe_min_targets 只（典型：旁边还有可被群攻覆盖的怪）。
             preferred = self._prefer_aoe_position(world, targets, now)
@@ -1920,17 +1936,25 @@ class Combat:
         聚拢后也打不出 AoE，直接跳过避免白白走位/原地空等。
         """
         if self._nav_rooted:
+            self._cluster_diag_reason = "nav_rooted"
             return None
         params = self._cluster_params
-        if not params.enabled or now < self._cluster_abort_until:
+        if not params.enabled:
+            self._cluster_diag_reason = "disabled"
+            return None
+        if now < self._cluster_abort_until:
+            self._cluster_diag_reason = "cooldown"
             return None
         if self._teleport_active or self._in_teleport_eval(now):
             # 瞬移执行 / 落地评估窗内不启动/结算聚怪走位，避免预算/到点判罚误拉失败冷却。
+            self._cluster_diag_reason = "teleport_guard"
             return None
         if not self._has_ready_aoe(now):
+            self._cluster_diag_reason = "no_ready_aoe"
             return None
         player_cx = _player_cx(targets)
         if player_cx is None:
+            self._cluster_diag_reason = "no_player"
             return None
         plat_bounds = self._current_platform_bounds(world)
         plan = find_best_cluster(
@@ -1942,6 +1966,7 @@ class Combat:
             prev_world_x=self._cluster_world_x,
         )
         if plan is None:
+            self._cluster_diag_reason = "no_cluster"
             self._clear_cluster_transient()
             return None
         self._mark_cluster_lure_started(targets, player_cx, float(plan.stand_x), now)
@@ -1952,6 +1977,7 @@ class Combat:
             if self._cluster_settle_until <= 0.0:
                 self._cluster_settle_until = now + float(params.settle_hold_sec)
             if now < self._cluster_settle_until:
+                self._cluster_diag_reason = "settle"
                 return self._decision(
                     True, None, "cluster_settle", aoe_stand_x=float(plan.stand_x)
                 )
@@ -1959,6 +1985,7 @@ class Combat:
             # 下一帧又命中同一簇反复 cluster_lure → cluster_settle 空等。
             self._clear_cluster_transient()
             self._cluster_abort_until = now + float(params.lure_cooldown_sec)
+            self._cluster_diag_reason = "settle_expired"
             return None
         self._cluster_world_x = float(plan.world_x)
         if self._cluster_until <= 0.0:
@@ -1967,6 +1994,7 @@ class Combat:
             # 走位预算耗尽：放弃本次聚怪并进入失败冷却，避免顶着平台边缘空走。
             self._clear_cluster_transient()
             self._cluster_abort_until = now + float(params.lure_cooldown_sec)
+            self._cluster_diag_reason = "budget"
             return None
         if params.use_teleport:
             tp_spec = next(
@@ -2003,15 +2031,19 @@ class Combat:
                 min_targets=tp_min,
             )
             if tp is not None:
+                self._cluster_diag_reason = "teleport"
                 return tp
         max_walk = float(self._p.get("cluster_lure_max_walk_px", float("inf")))
         if abs(delta) > max_walk + 1e-9:
-            # 聚怪目标较远但瞬移不可用：放弃本次聚怪并进冷却，避免纯步行 1s 以上空走。
+            # 聚怪目标较远但瞬移不可用：放弃本次聚怪，只进入短冷却避免拖满整段
+            # lure_cooldown_sec 造成后续有近距离簇时仍被长时间锁死。
             self._clear_cluster_transient()
-            self._cluster_abort_until = now + float(params.lure_cooldown_sec)
+            self._cluster_abort_until = now + float(params.max_walk_cooldown_sec)
+            self._cluster_diag_reason = "max_walk"
             return None
         key = KEY_RIGHT if delta > 0 else KEY_LEFT
         request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
+        self._cluster_diag_reason = "lure"
         return self._decision(
             True, request, "cluster_lure", aoe_stand_x=float(plan.stand_x)
         )

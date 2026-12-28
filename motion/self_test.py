@@ -1566,6 +1566,68 @@ def mob_guard_ignores_unattackable() -> str:
     return "mob_guard 仅对可攻击怪等待，不可攻击目标不造成防僵持白等"
 
 
+def runup_effx_no_align_exec_recursion() -> str:
+    """高速观测滞后：need_runup 与 takeoff_window_past 必须同用 eff_x，禁止同帧无限递归。"""
+    step = _jump_step(
+        action="ROPE_GRAB",
+        src_x=640.0,
+        src_y=300.0,
+        dst_x=800.0,
+        dst_y=150.0,
+        takeoff=(640.0, 640.0),
+        land=(790.0, 810.0),
+        is_static=False,
+        rope_id=1,
+    )
+    nav = Navigator(params=_params())
+    nav.set_plan(RoutePlan(steps=[step]))
+    nav._ctx.need_runup = True  # noqa: SLF001
+    # wx 在助跑起跑点(624=640-runup16)，vx=150 经延迟补偿后 eff_x=654 已越过单点窗外扩边界646。
+    world = _world(624.0, 300.0, vx=150.0, eff_x=654.0, plat_id=0)
+    result = nav.update(world, _DT)
+    if result.reason != "runup_align":
+        raise AssertionError(f"应退回助跑对齐而非递归/抖动: {result}")
+    if result.keys != ("left",):
+        raise AssertionError(f"越过起跳窗后应向左退回助跑点: {result}")
+    return "need_runup/takeoff_window_past/对齐方向统一 eff_x，高速滞后不再 ALIGN↔EXEC 递归"
+
+
+def teleport_align_near_takeoff_no_walk_accel() -> str:
+    """TELEPORT 步骤 ALIGN 距起跳点 src_x 接近一个瞬移步长时禁用机会式 walk_accel。"""
+    cfg = _teleport_cfg(
+        horizontal_dist_px=130.0,
+        walk_min_dist_px=105.0,
+        walk_edge_margin_px=25.0,
+        walk_accel_enabled=True,
+    )
+    step = _teleport_step(src_x=200.0, takeoff=(190.0, 210.0))
+
+    def make_nav():
+        nav = Navigator(params=_params(), teleport=cfg)
+        nav.set_platform_bounds(lambda plat_id: (0.0, 800.0) if plat_id == 0 else None)
+        nav.set_plan(RoutePlan(steps=[step]))
+        return nav
+
+    # 距 src_x 剩余 100px <= horizontal_dist + margin：禁止触发 walk_accel，不预支 CD。
+    near = make_nav()
+    near_res = near.update(_world(100.0, 300.0, plat_id=0), _DT)
+    if near_res.reason != "align_walk" or "e" in near_res.keys:
+        raise AssertionError(f"距起跳点接近瞬移步长时不得发起 walk_accel: {near_res}")
+    if near.teleport_cooldown_remaining() > 0.0:
+        raise AssertionError("禁止 walk_accel 后不得提前进入瞬移冷却")
+    if near.walk_teleport_active():
+        raise AssertionError("近起跳点时不应启动水平瞬移按键相位")
+
+    # 远距离（剩余 200px）仍保留长距离加速能力。
+    far = make_nav()
+    far_res = far.update(_world(0.0, 300.0, plat_id=0), _DT)
+    if far_res.reason != "teleport" or "e" not in far_res.keys:
+        raise AssertionError(f"长距离 ALIGN 仍应允许 walk_accel 加速: {far_res}")
+    if not far.walk_teleport_active():
+        raise AssertionError("触发 walk_accel 后 active 标志应为真")
+    return "TELEPORT ALIGN 近 src_x 禁止 walk_accel 不预支 CD；远距离仍正常加速"
+
+
 _TESTS = (
     ("actions", actions_contract),
     ("teleport_cooldown_sync", teleport_cooldown_sync),
@@ -1583,6 +1645,8 @@ _TESTS = (
     ("clock_sync_single", sync_external_clock_single_decrement),
     ("teleport_phase", teleport_phase_timing),
     ("walk_teleport", walk_teleport_accel),
+    ("teleport_align_accel", teleport_align_near_takeoff_no_walk_accel),
+    ("runup_effx_recursion", runup_effx_no_align_exec_recursion),
     ("static_align", static_edge_alignment),
     ("static_brake", static_edge_brakes_first),
     ("static_eff_x", static_align_uses_eff_x),
