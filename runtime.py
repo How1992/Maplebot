@@ -145,12 +145,14 @@ def _knockback_step_action(
     combat_teleport_guard: bool,
     mobility_teleport_guard: bool = False,
     step,
+    recent_completed_action: str = "",
 ) -> str:
     """击退守卫用的动作归类：瞬移判定优先于 ALIGN→WALK 覆盖。
 
-    Combat 抢权执行瞬移时 Navigator 可能仍停在 ALIGN；若先按 ALIGN 改写成 WALK，
-    150px 瞬移位移会被 KnockbackGuard 误判为被击退，因此瞬移优先返回 TELEPORT。
-    瞬移按键序列结束后，渠道两侧各自的 guard 时间窗继续把位移归类为 TELEPORT。
+    - Combat 抢权执行瞬移时 Navigator 可能仍停在 ALIGN；先按 ALIGN 改写成 WALK
+      会把 150px 瞬移位移误判为击退，因此瞬移优先返回 TELEPORT；
+    - 计划内 JUMP/DOWN_JUMP/DROP/TELEPORT 等完成后会切到下一步 ALIGN/SETTLE，
+      落地宽限期内用最近完成动作归类，避免合法落地大位移被击退守卫误判。
     """
     if nav_reason in _MOBILITY_ACTION_REASONS:
         if step is not None and step.action in _MOBILITY_ACTIONS:
@@ -162,6 +164,13 @@ def _knockback_step_action(
         or mobility_teleport_guard
     ):
         return "TELEPORT"
+    if (
+        recent_completed_action
+        and navigator_state in ("ALIGN", "SETTLE")
+    ):
+        # 步骤刚完成后的宽限期（含 landing_wait / align_* 等过渡态）内，
+        # 位移仍归因于刚完成的合法动作，避免下跳/跳跃落地位移被误判为击退。
+        return str(recent_completed_action)
     if navigator_state == "ALIGN":
         return "WALK"
     return "" if step is None else step.action
@@ -486,6 +495,7 @@ class BotRuntime:
             except Exception as exc:
                 self.override_error = f"{type(exc).__name__}: {exc}"
         self._install_combat_bounds()
+        self._inject_patrol_target_filter()
         self._override_was_active = False
         # 软停手（待命/航点不可达/感知未就绪）期间若外部接管过，租约释放后自动恢复。
         self._soft_lease_active = False
@@ -511,6 +521,8 @@ class BotRuntime:
         self._waypoint_replans = 0
         self._waypoint_start_pending = False
         self._last_reanchor_at = float("-inf")
+        # 每个平台最近一次被重锚的时间：防止在几个平台之间被反复击退时原地打转。
+        self._reanchor_platform_at: dict[int, float] = {}
         self._last_patrol_index = -1
         self._nav_travel_until = 0.0
         # 航点推进计时日志：用于量化每段耗时（leg 耗时写 logs/maplebot_*.log）。
@@ -2099,6 +2111,7 @@ class BotRuntime:
         self._update_teleport_availability(world)
         self._sync_teleport_cooldown(now)
         self._check_stand_threshold_consistency()
+        self._warn_unrestricted_skill_targets()
 
         # T6.3 击退检测：突变且不在合法跳跃/爬绳/瞬移步骤中 → 进入恢复守卫。
         step = self._navigator.current_step()
@@ -2113,6 +2126,13 @@ class BotRuntime:
         combat_teleport_guard = bool(callable(guard_fn) and guard_fn(now))
         nav_guard_fn = getattr(self._navigator, "teleport_guard_remaining", None)
         nav_teleport_guard = bool(callable(nav_guard_fn) and float(nav_guard_fn()) > 0.0)
+        recent_action = ""
+        recent_fn = getattr(self._navigator, "recent_completed_action", None)
+        if callable(recent_fn):
+            try:
+                recent_action = str(recent_fn(now) or "")
+            except Exception:
+                recent_action = ""
         step_action = _knockback_step_action(
             navigator_state=self._navigator.state,
             nav_reason=nav_reason,
@@ -2120,6 +2140,7 @@ class BotRuntime:
             combat_teleport_guard=combat_teleport_guard,
             mobility_teleport_guard=nav_teleport_guard,
             step=step,
+            recent_completed_action=recent_action,
         )
         if not self._knockback_hold and self._knockback is not None:
             if self._knockback.observe(world, now, step_action):
@@ -2322,12 +2343,31 @@ class BotRuntime:
                 result = NavResult("KNOCKBACK", (), 0, 0, reason="knockback_guard")
                 self._record(packet, world, result, priority=NAV)
                 return
+            pre_step = self._navigator.current_step()
+            on_route_plat = (
+                pre_step is not None
+                and world.plat_id is not None
+                and getattr(pre_step, "src_plat_id", None) is not None
+                and int(pre_step.src_plat_id) == int(world.plat_id)
+            )
             self._navigator.reset_transient_state_on_resume(now)
             self._sync_teleport_cooldown(now)
             self._last_patrol_index = -1
             self._route_failures = 0
             self._knockback_hold = False
-            self._maybe_reanchor_after_drop(world, now, "knockback_end")
+            if on_route_plat:
+                # 仍在当前路线步骤的出发平台（例如计划内下跳后落到该步落脚平台）：
+                # 不按平台重锚回旧航点，保留当前航点由 Planner 从当前位置续规划，
+                # 避免多段跨平台路线被击退打断时反复退回几个已走过的航点。
+                self._log_once(
+                    "knockback",
+                    "keep_route",
+                    INFO,
+                    "knockback",
+                    "击退结束仍在路线当前平台，保留航点续规划",
+                )
+            else:
+                self._maybe_reanchor_after_drop(world, now, "knockback_end")
             self._log_once(
                 "knockback",
                 "release",
@@ -2376,6 +2416,7 @@ class BotRuntime:
                 priority=NAV,
             )
             return
+        self._update_walk_teleport_suppression(world, now, step)
         nav_world = self._predict_world_for_nav(snapshot, world, now)
         if self._nav_update_accepts_now():
             result = self._navigator.update(nav_world, dt, now=now)
@@ -2910,6 +2951,13 @@ class BotRuntime:
         cooldown = float(getattr(patrol, "reanchor_cooldown_sec", 0.0) or 0.0)
         if float(now) - float(self._last_reanchor_at) < cooldown:
             return False
+        plat_id = int(world.plat_id)
+        repeat_cd = float(getattr(patrol, "reanchor_platform_cooldown_sec", 0.0) or 0.0)
+        if repeat_cd > 0.0:
+            last_same = float(self._reanchor_platform_at.get(plat_id, float("-inf")))
+            if float(now) - last_same < repeat_cd:
+                # 同一个平台刚重锚过：再被击退/掉落回来时不反复切回旧航点，避免局部循环。
+                return False
         picker = getattr(patrol, "reanchor_to_platform", None)
         if not callable(picker):
             return False
@@ -2920,6 +2968,7 @@ class BotRuntime:
         if not moved:
             return False
         self._last_reanchor_at = float(now)
+        self._reanchor_platform_at[plat_id] = float(now)
         self._waypoint_replans = 0
         self._route_failures = 0
         self._last_patrol_index = -1
@@ -3250,6 +3299,32 @@ class BotRuntime:
             return False
         return self._has_nearby_live_monster(world)
 
+    def _inject_patrol_target_filter(self) -> None:
+        """把当前启用技能的目标白名单同步给 Patrol 平台清怪保护。
+
+        生产链路只认 YOLO 输出的类名；若某技能配置了 target_names，被它忽略的类名
+        不应阻塞航点推进/清怪防抖，避免在航点附近因不可作用目标长时间原地罚站。
+        未配置任何 target_names 时过滤恒放行，行为与旧逻辑一致。
+        """
+        setter = getattr(self._patrol, "set_target_filter", None)
+        if not callable(setter):
+            return
+        try:
+            setter(self._patrol_target_allowed)
+        except Exception:
+            pass
+
+    def _patrol_target_allowed(self, name: str) -> bool:
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        fn = getattr(combat, "any_skill_allows_name", None)
+        if not callable(fn):
+            return True
+        try:
+            return bool(fn(str(name or "")))
+        except Exception:
+            return True
+
     def _has_nearby_live_monster(self, world: WorldState | None) -> bool:
         """角色当前位置附近是否存在可攻击或刚受击闪白/漏检中的怪。"""
         patrol = self._patrol
@@ -3260,6 +3335,84 @@ class BotRuntime:
             except Exception:
                 return False
         return False
+
+    def _walk_teleport_suppression_active(
+        self, world: WorldState | None, now: float, step
+    ) -> bool:
+        """当前是否应短暂禁止 Navigator 的同平台 WALK 瞬移加速。
+
+        条件：当前只是同平台 WALK、刚真实出过招（recently_engaged）、且附近确有
+        存活/闪白怪。空平台或无附近存活怪时返回 False，仍可全程瞬移赶路。
+        """
+        if world is None or world.plat_id is None or world.rope_id is not None:
+            return False
+        if step is None:
+            return False
+        action = str(getattr(step, "action", "") or "")
+        if action != "WALK":
+            return False
+        dst = getattr(step, "dst_plat_id", None)
+        if dst is not None and int(dst) != int(world.plat_id):
+            return False
+        if not self._has_nearby_live_monster(world):
+            return False
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        fn = getattr(combat, "recently_engaged", None)
+        if not callable(fn):
+            return False
+        # 在 recently_engaged 窗口后再保留一个小的尾缓冲（取锁后缓冲配置），
+        # 覆盖「hold_attack 刚结束交还当帧 Navigator 立刻瞬移」的同毫秒逃离。
+        tail = 0.0
+        params = getattr(combat, "_p", None)
+        if isinstance(params, dict):
+            try:
+                tail = max(0.0, float(params.get("hold_attack_post_lock_sec", 0.0) or 0.0))
+            except (TypeError, ValueError):
+                tail = 0.0
+        try:
+            return bool(fn(float(now) - tail))
+        except Exception:
+            return False
+
+    def _update_walk_teleport_suppression(
+        self, world: WorldState | None, now: float, step
+    ) -> None:
+        setter = getattr(self._navigator, "set_walk_teleport_suppressed", None)
+        if not callable(setter):
+            return
+        active = False
+        try:
+            active = self._walk_teleport_suppression_active(world, now, step)
+        except Exception:
+            active = False
+        try:
+            setter(active)
+        except Exception:
+            pass
+
+    def _warn_unrestricted_skill_targets(self) -> None:
+        """技能目标过滤诊断：启用技能未配置 target_names 时日志明确提示一次。"""
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        fn = getattr(combat, "unrestricted_skill_names", None)
+        if not callable(fn):
+            return
+        try:
+            names = tuple(str(name) for name in fn())
+        except Exception:
+            return
+        if not names:
+            return
+        joined = "、".join(names)
+        self._log_once(
+            "skill_target_unrestricted",
+            joined,
+            WARN,
+            "combat",
+            "当前技能无 target_names 限制（适配所有目标；若技能只对特定怪物生效请配置白名单，否则无效目标会计入 aoe_min_targets）",
+            skills=joined,
+        )
 
     def _apply_teleport_to_combat(self) -> None:
         """把瞬移配置/可用性同步给 Combat（打怪位移加速用）。"""

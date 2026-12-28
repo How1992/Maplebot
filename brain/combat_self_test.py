@@ -1219,12 +1219,12 @@ def travel_flash_hold_policy() -> str:
     hold = c3.update(_world([flashed]), 1.45)
     if not hold.active or hold.reason != "hold_attack":
         raise AssertionError(f"已知伤害估算下的闪白等待不得被截断: {hold}")
-    expired = c3.update(_world([flashed]), 1.51)
+    expired = c3.update(_world([flashed]), 1.57)
     if expired.active:
         raise AssertionError(f"flash_hold（与前摇取 max）到期后不得继续原地等待: {expired}")
 
     # 4) 未知 skill_damage_pct：不得把命中目标无条件当存活，没目标时不得 hold_attack_empty；
-    #    即使目标闪白漏检，也不得被 flash_hold 拖住离台。
+    #    目标持续闪白也只在短缓冲内等待，超时后必须交还（不得无限罚站）。
     c4 = _combat(profile=profile(travel_allow_single_attack=True))
     c4.set_traveling(True)
     if not c4.update(_world(one), 1.0).reason.startswith("cast:"):
@@ -1236,10 +1236,181 @@ def travel_flash_hold_policy() -> str:
     c5 = _combat(profile=profile(travel_allow_single_attack=True))
     c5.set_traveling(True)
     c5.update(_world(one), 1.0)
-    flashed_gone = c5.update(_world([flashed]), 1.45)
+    flashed_hold = c5.update(_world([flashed]), 1.45)
+    if not flashed_hold.active or flashed_hold.reason != "hold_attack":
+        raise AssertionError(
+            f"目标仍在的闪白应由短 post-lock 缓冲保持掌权等待恢复: {flashed_hold}"
+        )
+    flashed_gone = c5.update(_world([flashed]), 1.57)
     if flashed_gone.active:
-        raise AssertionError(f"未知伤害不得靠 flash_hold 拖住已无攻击目标的离台: {flashed_gone}")
-    return "默认不停零散单怪/已知伤害闪白等待不截断且与前摇并行到期/未知伤害不罚站"
+        raise AssertionError(f"未知伤害不得靠 flash_hold 无限拖住离台: {flashed_gone}")
+    return "默认不停零散单怪/已知伤害闪白等待不截断且与前摇并行到期/未知伤害仅短缓冲不无限罚站"
+
+
+def hold_attack_post_lock_buffer() -> str:
+    """cast_lock 600ms + 锁后缓冲：闪白 200ms 不提前丢权；空平台无目标线索快速交还。"""
+    profile = _profile()
+    profile["combat"]["hold_attack_sec"] = 0.7
+    profile["combat"]["hold_attack_post_lock_sec"] = 0.25
+    profile["combat"]["skills"][0]["cast_lock_ms"] = 600.0
+    combat = _combat(profile=profile)
+    cast = combat.update(_world([_monster(100.0, track_id=1)]), 1.0)
+    if not cast.active or not cast.reason.startswith("cast:"):
+        raise AssertionError(f"应先出招: {cast}")
+    # 前摇锁到 1.6s；旧 hold_attack_sec=0.7 到 1.7s 只剩 100ms 缓冲。
+    # 闪白持续到 1.8s：1.78s 仍必须保持掌权等待恢复，不得提前交还。
+    flashed = _world([_monster(100.0, attackable=False, track_id=1)])
+    late = combat.update(flashed, 1.78)
+    if not late.active or late.reason not in ("hold_attack", "hold_attack_empty"):
+        raise AssertionError(f"前摇锁后 200ms 闪白期内不得提前丢权: {late}")
+    resumed = combat.update(_world([_monster(100.0, track_id=1)]), 1.82)
+    if not resumed.active or not resumed.reason.startswith("cast:"):
+        raise AssertionError(f"闪白恢复后应立即补刀出招: {resumed}")
+    # 空目标 + 已超过基础观察线索窗：不得因扩展缓冲继续原地站桩。
+    empty_combat = _combat(profile=profile)
+    empty_combat.update(_world([_monster(100.0, track_id=1)]), 1.0)
+    empty_gone = empty_combat.update(_world([]), 1.78)
+    if empty_gone.active:
+        raise AssertionError(f"空平台无目标线索不得被 post-lock 缓冲拖住交还: {empty_gone}")
+    return "cast_lock 600ms 后保留锁后缓冲，闪白 200ms 不丢权；空平台无线索 0.78s 即交还"
+
+
+def teleport_eval_cluster_budget() -> str:
+    """瞬移执行/落地评估窗不耗尽 AoE 预算、不误触发聚怪冷却，已出招即终止评估窗。"""
+    from brain.skills import SkillChoice
+    from world.monster_fusion import MonsterTarget
+
+    tp_cfg = {
+        "enabled": True,
+        "key": "e",
+        "horizontal_dist_px": 130.0,
+        "min_confirm_dist_px": 40.0,
+        "press_sec": 0.05,
+        "press_min_sec": 0.05,
+        "press_max_sec": 0.05,
+        "confirm_sec": 0.25,
+        "cooldown_sec": 0.6,
+        "cooldown_min_sec": 0.6,
+        "cooldown_max_sec": 0.6,
+        "walk_edge_margin_px": 30.0,
+        "walk_min_dist_px": 260.0,
+        "walk_speed_scale_min": 0.8,
+        "walk_prefer_margin_px": 8.0,
+        "guard_sec": 0.35,
+        "direction_pre_hold_sec": 0.0,
+        "up_pre_hold_sec": 0.0,
+        "up_post_hold_sec": 0.0,
+    }
+    targets = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    mtargets = [MonsterTarget.from_dict(item) for item in targets]
+    # 1) 评估窗内预算恰好过期：不得把聚怪拉入 1.8s 冷却。
+    guarded = _combat()
+    guarded.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    guarded.set_clustering_params(_cluster_params(enabled=True, use_teleport=False))
+    guarded.set_teleport_config(tp_cfg)
+    guarded.set_teleport_available(True)
+    guarded._aoe_until = 0.5  # noqa: SLF001
+    guarded._teleport_eval_until = 2.0  # noqa: SLF001
+    skill = guarded._skills.get("aoe")  # noqa: SLF001
+    choice = SkillChoice(skill=skill, targets=())
+    _move, _stand = guarded._reposition_for_aoe(  # noqa: SLF001
+        _world(targets), mtargets, choice, 1.0
+    )
+    if guarded._cluster_abort_until != 0.0:  # noqa: SLF001
+        raise AssertionError("teleport_eval 期间预算到期不得触发聚怪冷却")
+    if guarded._aoe_abort_until != 0.0:  # noqa: SLF001
+        raise AssertionError("teleport_eval 期间预算到期不得触发 AoE 走位冷却")
+    # 聚怪走位自身在 teleport_eval 窗口内也不得因预算/到点判定进入失败冷却。
+    eval_only = _combat()
+    eval_only.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    eval_only.set_clustering_params(_cluster_params(enabled=True, use_teleport=False))
+    eval_only.set_teleport_config(tp_cfg)
+    eval_only.set_teleport_available(True)
+    eval_only._teleport_eval_until = 2.0  # noqa: SLF001
+    eval_only._cluster_until = 0.5  # noqa: SLF001
+    expired_eval = eval_only.update(_world(targets), 1.0)
+    if eval_only._cluster_abort_until != 0.0:  # noqa: SLF001
+        raise AssertionError(f"teleport_eval 期间聚怪走位不得触发失败冷却: {expired_eval}")
+    if expired_eval.reason in ("cluster_lure", "cluster_settle"):
+        raise AssertionError(f"评估窗内不得启动聚怪走位: {expired_eval}")
+
+    # 2) 完整瞬移按键→评估窗链路：预算被顺延 paused + confirm_sec，不误触发聚怪冷却。
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(_cluster_params(enabled=True, use_teleport=False))
+    combat.set_teleport_config(tp_cfg)
+    combat.set_teleport_available(True)
+    combat._aoe_until = 1.01  # noqa: SLF001
+    tp = combat._teleport_toward(  # noqa: SLF001
+        _world(targets), 130.0, 1.0, skill="aoe", prefer_teleport=True,
+        tolerance=10.0, targets=mtargets, min_targets=2,
+    )
+    if tp is None or tp.reason != "combat:teleport":
+        raise AssertionError(f"应触发 AoE 瞬移: {tp}")
+    ended = combat.update(_world([]), 1.06)
+    if ended.reason != "teleport_eval":
+        raise AssertionError(f"瞬移按键结束后应进入 teleport_eval: {ended}")
+    if combat._cluster_abort_until != 0.0:  # noqa: SLF001
+        raise AssertionError("瞬移落地进入评估窗不得触发聚怪冷却")
+    if combat._aoe_until <= 1.31:  # noqa: SLF001
+        raise AssertionError(f"AoE 预算应顺延覆盖执行+评估窗，实际 _aoe_until={combat._aoe_until}")
+    # 评估窗内出现足够有效目标：立即终止评估窗并出招，不再白等。
+    cast = combat.update(_world([_monster(60.0, track_id=7)]), 1.12)
+    if not cast.active or not cast.reason.startswith("cast:"):
+        raise AssertionError(f"评估窗内出现目标应立即出招: {cast}")
+    if combat._in_teleport_eval(1.12):  # noqa: SLF001
+        raise AssertionError("出招后应立即终止 teleport_eval 评估窗")
+    return "瞬移执行+落地评估窗顺延预算且不触发聚怪冷却；评估窗内出招立即结束评估窗"
+
+
+def teleport_landing_filter() -> str:
+    """瞬移落点校验：AoE 计数按 spec.allows 过滤无效目标，并扣除保守落点余量。"""
+    from world.monster_fusion import MonsterTarget
+
+    def target(dx: float, name: str, tid: int) -> MonsterTarget:
+        data = _monster(dx, track_id=tid)
+        data["name"] = name
+        return MonsterTarget.from_dict(data)
+
+    prof = _profile()
+    prof["combat"]["skills"][1]["target_names"] = ["幽灵"]
+    combat = _combat(profile=prof)
+    # 落点 730：三个目标都在 aoe 框内，但 325 是「青蛇」不被 aoe 技能允许。
+    targets = [
+        target(260.0, "幽灵", 1),
+        target(300.0, "幽灵", 2),
+        target(325.0, "青蛇", 3),
+    ]
+    if not combat._teleport_landing_worthwhile(  # noqa: SLF001
+        1, 130.0, skill_name="aoe", targets=targets, min_targets=2
+    ):
+        raise AssertionError("两个有效目标应满足 min_targets=2 的落点门槛")
+    if combat._teleport_landing_worthwhile(  # noqa: SLF001
+        1, 130.0, skill_name="aoe", targets=targets, min_targets=3
+    ):
+        raise AssertionError("spec.allows=False 的无效目标不得计入 AoE 落点达标数")
+
+    # 保守余量：标称落点恰好够 3 只，扣除余量 20px 后第 3 只出框，应拒绝。
+    all_valid = [
+        target(260.0, "幽灵", 1),
+        target(300.0, "幽灵", 2),
+        target(325.0, "幽灵", 3),
+    ]
+    combat._teleport_landing_margin_px = 0.0  # noqa: SLF001
+    if not combat._teleport_landing_worthwhile(  # noqa: SLF001
+        1, 130.0, skill_name="aoe", targets=all_valid, min_targets=3
+    ):
+        raise AssertionError("零余量时 3 只有效目标应通过落点校验")
+    combat._teleport_landing_margin_px = 20.0  # noqa: SLF001
+    if combat._teleport_landing_worthwhile(  # noqa: SLF001
+        1, 130.0, skill_name="aoe", targets=all_valid, min_targets=3
+    ):
+        raise AssertionError("扣除保守余量后第 3 只出框，应拒绝该无收益瞬移")
+    return "AoE 落点计数过滤 spec.allows=False 目标；保守余量会拒绝临界无收益瞬移"
 
 
 def combat_teleport_landing_and_eval() -> str:
@@ -1649,7 +1820,9 @@ def clustering_lure_flow() -> str:
         raise AssertionError("settle 到期后应进入再触发冷却，避免下一帧原地重进 cluster_settle")
 
     # use_teleport=True 且满足安全边距：复用 _teleport_toward() 打怪瞬移。
-    tp_combat = _combat(profile=profile)
+    # 目标过滤生效后需用允许这些目标名的技能配置，避免全部被 spec.allows 过滤。
+    tp_profile = _profile()
+    tp_combat = _combat(profile=tp_profile)
     tp_combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
     tp_combat.set_clustering_params(dict(section, use_teleport=True))
     tp_combat.set_teleport_config(
@@ -1682,7 +1855,7 @@ def clustering_lure_flow() -> str:
     if tuple(tp_move.request.keys) != ("right", "e") or tp_move.aoe_stand_x is None:
         raise AssertionError(f"聚类瞬移键/站位错误: {tp_move}")
     # 聚怪距离未达到 prefer 门槛（120 <= 150 + max(8, 16)）时不瞬移，改走路防折返。
-    tp_combat2 = _combat(profile=profile)
+    tp_combat2 = _combat(profile=tp_profile)
     tp_combat2.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
     tp_combat2.set_teleport_config(dict(tp_combat._teleport_cfg))
     tp_combat2.set_teleport_available(True)
@@ -1807,6 +1980,9 @@ _OFFLINE_TESTS = (
     ("combat_teleport_job_gate", combat_teleport_job_gate),
     ("skill_modes", skill_modes_generic),
     ("travel_flash", travel_flash_hold_policy),
+    ("hold_post_lock", hold_attack_post_lock_buffer),
+    ("teleport_eval_cluster", teleport_eval_cluster_budget),
+    ("teleport_landing_filter", teleport_landing_filter),
     ("combat_teleport_guard", combat_teleport_guard),
     ("aoe_turn_timer", aoe_turn_timer_isolated),
     ("clustering_filters", clustering_filters),

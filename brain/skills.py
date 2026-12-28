@@ -59,11 +59,15 @@ class SkillSpec:
     aoe_min_targets: int
     target_names: tuple[str, ...] = ()
 
-    def allows(self, target) -> bool:
-        """可选目标名白名单：群体治愈只对亡灵怪生效，避免把蛇类计入 AoE 门槛。"""
+    def allows_name(self, name: str) -> bool:
+        """按目标类名判断是否在可选白名单内；空列表表示适配所有目标。"""
         if not self.target_names:
             return True
-        return str(getattr(target, "name", "") or "") in self.target_names
+        return str(name or "") in self.target_names
+
+    def allows(self, target) -> bool:
+        """可选目标名白名单：群体治愈只对亡灵怪生效，避免把蛇类计入 AoE 门槛。"""
+        return self.allows_name(str(getattr(target, "name", "") or ""))
 
     @classmethod
     def from_dict(cls, data: dict) -> "SkillSpec":

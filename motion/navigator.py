@@ -138,6 +138,11 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     # 可选字段：抓绳/下跳/攀爬的 ALIGN 对齐走位阶段，离起跳点超过该距离时放行
     # Combat 原地出招（0 表示关闭）；贴近起跳点后重新锁定，避免长途对齐白走不攻击。
     params["align_preempt_gap_px"] = max(0.0, float(section.get("align_preempt_gap_px", 80.0)))
+    # 可选字段：计划内跳跃/下跳/瞬移/抓绳落地后短暂把位移归类为原动作，
+    # 避免落地大位移或切到下一步 ALIGN 的瞬间被击退守卫误判为被怪击退。
+    params["landing_knockback_grace_sec"] = max(
+        0.0, float(section.get("landing_knockback_grace_sec", 0.35))
+    )
     if params["settle_frames"] < 1:
         raise ValueError("navigator.settle_frames 必须 ≥ 1")
     if params["watchdog_sec"] <= 0 or params["step_timeout_sec"] <= 0:
@@ -306,8 +311,14 @@ class Navigator:
         self._plan: RoutePlan | None = None
         self._ctx: _StepCtx | None = None
         self._last = NavResult(IDLE, (), 0, 0)
+        # 最近完成的路线步骤动作与完成时刻：供击退守卫在落地宽限期内忽略合法大位移。
+        self._last_completed_action = ""
+        self._last_completed_at = 0.0
         # 攻击后摇锁：Combat 出招后的短时间内禁止起跳/抓绳（移动与对齐不受影响）。
         self._jump_block_until = 0.0
+        # 同平台 WALK 机会瞬移抑制：刚出招且附近仍有存活/闪白怪时由组合根短暂置真，
+        # 允许 Patrol 继续普通步行但禁止瞬移加速把角色从怪堆旁拉开。
+        self._walk_teleport_suppressed = False
         # 平台边界查询（可选，(plat_id) -> (x_min, x_max)）：用于判断落点是否贴台沿。
         self._platform_bounds = None
 
@@ -322,6 +333,34 @@ class Navigator:
     def set_teleport_landing_check(self, provider) -> None:
         """注入水平瞬移落点安全检查 ``provider(plat_id, target_x) -> bool``（避开其它小平台吸附）。"""
         self._teleport_landing_safe = provider if callable(provider) else None
+
+    def recent_completed_action(self, now: float | None = None) -> str:
+        """落地宽限期内返回最近完成的步骤动作，否则返回空串。
+
+        用于击退守卫：DOWN_JUMP/DROP/JUMP/瞬移/抓绳完成后 Navigator 可能已切到
+        下一步 ALIGN/SETTLE，但感知的大位移仍是该合法动作造成的，不能算被击退。
+        """
+        action = str(self._last_completed_action or "")
+        if not action:
+            return ""
+        grace = max(0.0, float(self._p.get("landing_knockback_grace_sec", 0.0)))
+        if grace <= 0.0:
+            return ""
+        current = self._now if now is None else float(now)
+        if abs(current - float(self._last_completed_at)) <= grace + 1e-9:
+            return action
+        return ""
+
+    def set_walk_teleport_suppressed(self, active: bool) -> None:
+        """组合根注入：刚出招且附近有存活/闪白怪时短暂禁止同平台 WALK 机会瞬移。
+
+        只抑制新发起的水平瞬移加速，不影响已按下按键的相位释放，也不影响普通行走。
+        """
+        self._walk_teleport_suppressed = bool(active)
+
+    @property
+    def walk_teleport_suppressed(self) -> bool:
+        return bool(self._walk_teleport_suppressed)
 
     def set_teleport_config(self, section: dict) -> None:
         """UI 热重载机动配置：保留当前路线与冷却，仅更新配置/开关。"""
@@ -404,6 +443,8 @@ class Navigator:
 
     def set_plan(self, plan: RoutePlan | None) -> None:
         guard = 0.0 if self._ctx is None else self._ctx.guard_until
+        self._last_completed_action = ""
+        self._last_completed_at = 0.0
         self._plan = plan
         if plan is None or not plan.steps:
             self._ctx = None
@@ -417,6 +458,8 @@ class Navigator:
         self._plan = None
         self._ctx = None
         self._last = NavResult(IDLE, (), 0, 0)
+        self._last_completed_action = ""
+        self._last_completed_at = 0.0
         self._now = 0.0
         self._jump_block_until = 0.0
         self._teleport_cooldown_until = 0.0
@@ -1353,6 +1396,9 @@ class Navigator:
             # 水平瞬移无后置保持：瞬移键松开后立即回普通行走，由冷却阻断连按。
             self._clear_walk_teleport(ctx)
             return None
+        if self._walk_teleport_suppressed:
+            # 刚出招且附近仍有存活/闪白怪：允许普通步行，但不发起瞬移逃离怪堆。
+            return None
         if not tp["walk_accel_enabled"] or not self._teleport_ready():
             return None
         if self._now < self._jump_block_until:
@@ -1921,6 +1967,8 @@ class Navigator:
     def _advance(self, ctx: _StepCtx) -> NavResult:
         plan = self._plan
         assert plan is not None
+        self._last_completed_action = str(getattr(ctx.step, "action", "") or "")
+        self._last_completed_at = float(self._now)
         next_index = ctx.index + 1
         if next_index >= len(plan.steps):
             self._ctx = None

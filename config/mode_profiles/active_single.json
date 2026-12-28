@@ -105,6 +105,7 @@
     "edge_jump_lead_px": 14,
     "runup_guard_px": 8,
     "align_preempt_gap_px": 80.0,
+    "landing_knockback_grace_sec": 0.35,
     "down_hold_sec": 0.08,
     "down_jump_confirm_sec": 0.65,
     "inertia_vx_floor_px": 120,
@@ -157,7 +158,8 @@
     "platform_clear_hold_sec": 0.2,
     "platform_clear_y_extra_px": 12.0,
     "reanchor_on_drop": true,
-    "reanchor_cooldown_sec": 3.0
+    "reanchor_cooldown_sec": 3.0,
+    "reanchor_platform_cooldown_sec": 15.0
   },
   "vendor_internal": [
     "dt_clamp_sec",

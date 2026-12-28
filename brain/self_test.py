@@ -676,7 +676,71 @@ def runtime_knockback_step_action() -> str:
     )
     if guarded != "TELEPORT":
         raise AssertionError(f"Navigator 瞬移位移识别窗内应归类为 TELEPORT: {guarded}")
-    return "ALIGN+Combat瞬移/位移识别窗 优先判 TELEPORT；其余保持 ALIGN→WALK / 步骤动作"
+    # 计划内 DOWN_JUMP 刚完成、Navigator 已切到下一步 ALIGN：宽限期内按 DOWN_JUMP 归类，
+    # 否则落地大位移会被误判为被怪击退。
+    landed = _knockback_step_action(
+        navigator_state="ALIGN",
+        nav_reason="next_step",
+        combat_reason="",
+        combat_teleport_guard=False,
+        step=SimpleNamespace(action="WALK"),
+        recent_completed_action="DOWN_JUMP",
+    )
+    if landed != "DOWN_JUMP":
+        raise AssertionError(f"下跳落地宽限期内应归类为 DOWN_JUMP 而非 WALK: {landed}")
+    # 落地后的 landing_wait / align_* 过渡态同样处于宽限期，不能退回 WALK 触发假击退。
+    landed_wait = _knockback_step_action(
+        navigator_state="ALIGN",
+        nav_reason="landing_wait",
+        combat_reason="",
+        combat_teleport_guard=False,
+        step=SimpleNamespace(action="DOWN_JUMP"),
+        recent_completed_action="DOWN_JUMP",
+    )
+    if landed_wait != "DOWN_JUMP":
+        raise AssertionError(f"landing_wait 宽限期内应归类为 DOWN_JUMP: {landed_wait}")
+    nav_grace = Navigator(params=load_navigator_params())
+    down = RouteStep(
+        action="DOWN_JUMP",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=100.0,
+        src_y=100.0,
+        dst_x=100.0,
+        dst_y=200.0,
+        takeoff_range=(90.0, 110.0),
+        land_x_range=(90.0, 110.0),
+        launch_span=0.0,
+        rope_id=None,
+        is_static=True,
+        cost=0.0,
+    )
+    walk = RouteStep(
+        action="WALK",
+        src_plat_id=1,
+        dst_plat_id=1,
+        src_x=100.0,
+        src_y=200.0,
+        dst_x=300.0,
+        dst_y=200.0,
+        takeoff_range=None,
+        land_x_range=None,
+        launch_span=200.0,
+        rope_id=None,
+        is_static=True,
+        cost=0.0,
+    )
+    nav_grace.set_plan(RoutePlan(steps=[down, walk]))
+    if nav_grace._ctx is None:
+        raise AssertionError("测试路线应建立 ctx")
+    nav_grace._advance(nav_grace._ctx)
+    if nav_grace.recent_completed_action(nav_grace._now) != "DOWN_JUMP":
+        raise AssertionError("步骤完成后宽限期内应返回 DOWN_JUMP")
+    grace = float(nav_grace._p.get("landing_knockback_grace_sec", 0.0))
+    nav_grace._now += grace + 0.05
+    if nav_grace.recent_completed_action(nav_grace._now):
+        raise AssertionError("超过落地宽限期后不应再返回旧动作")
+    return "ALIGN+Combat瞬移/位移识别窗 优先判 TELEPORT；下跳落地宽限期按 DOWN_JUMP 归类；其余保持 ALIGN→WALK"
 
 
 def runtime_teleport_availability() -> str:
@@ -1703,7 +1767,36 @@ def patrol_platform_clear() -> str:
     )
     if not d6.arrived:
         raise AssertionError(f"邻层怪不应阻塞离台推进: {d6} params={params}")
-    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端/邻层目标不阻塞；离台确认窗并行计时生效"
+
+    # 技能目标白名单注入：被当前技能忽略的类名（如未训练/不可伤害目标）不阻塞离台。
+    p7 = Patrol(
+        [Waypoint(x=300.0, plat_id=5), Waypoint(x=100.0, plat_id=6)], params=params
+    )
+    p7.set_platform_bounds(lambda pid: (0.0, 600.0) if pid == 5 else None)
+    p7.set_target_filter(lambda name: name in ("小幽灵",))
+    ignored = {
+        "name": "青蛇",
+        "dx": 10.0,
+        "dy": 30.0,
+        "attackable": True,
+        "obs_age": 0.02,
+        "misses": 0,
+    }
+    p7.update(replace(world, monsters=[ignored]), 0.0)
+    d7 = p7.update(replace(world, monsters=[ignored]), max(hold, clear_hold) + 0.02)
+    if not d7.arrived:
+        raise AssertionError(f"被技能 target_names 忽略的目标不应阻塞离台推进: {d7}")
+    p8 = Patrol(
+        [Waypoint(x=300.0, plat_id=5), Waypoint(x=100.0, plat_id=6)], params=params
+    )
+    p8.set_platform_bounds(lambda pid: (0.0, 600.0) if pid == 5 else None)
+    p8.set_target_filter(lambda name: name in ("小幽灵",))
+    allowed_live = dict(ignored, name="小幽灵")
+    p8.update(replace(world, monsters=[allowed_live]), 0.0)
+    d8 = p8.update(replace(world, monsters=[allowed_live]), max(hold, clear_hold) + 0.02)
+    if d8.arrived:
+        raise AssertionError(f"技能白名单内仍存活的怪必须继续阻塞离台: {d8}")
+    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端/邻层/技能忽略目标不阻塞；离台确认窗并行计时生效"
 
 
 def runtime_drop_reanchor_and_preempt() -> str:
@@ -1760,6 +1853,19 @@ def runtime_drop_reanchor_and_preempt() -> str:
         raise AssertionError("当前平台无航点时不应强行重锚")
     if patrol.index != idx_before:
         raise AssertionError("无匹配航点时索引应保持不变")
+    # 同一平台重复重锚冷却：刚重锚过的平台不让再次退回，防止被反复击退形成局部循环。
+    if runtime._maybe_reanchor_after_drop(
+        _world(620.0, y=400.0, plat_id=1), 12.0, "knockback_end"
+    ):
+        raise AssertionError("同一平台重锚冷却期内不应重复退回该平台")
+    if patrol.index != idx_before:
+        raise AssertionError("同平台重锚冷却期内索引应保持不变")
+    if not runtime._maybe_reanchor_after_drop(
+        _world(620.0, y=400.0, plat_id=1), 18.0, "knockback_end"
+    ):
+        raise AssertionError("超过同平台重锚冷却后应允许重锚")
+    if patrol.index != 2:
+        raise AssertionError(f"重锚应选 plat1 最近航点 index=2，实际 {patrol.index}")
 
     # 回程/行进步骤：只在长距离 ALIGN 行走且离起跳点足够远时允许 Combat 抢权；
     # 距起跳窗很近或已进入发射瞬态（grab_runup/jumped）一律禁止。
@@ -1965,6 +2071,95 @@ def runtime_platform_hold_gate() -> str:
     return "离台等待仅限 EXEC 发射前+真实出招+附近存活/闪白怪；无怪/ALIGN/SETTLE/同平台/赶路瞬移/过期均不 hold"
 
 
+def runtime_walk_teleport_suppression() -> str:
+    """刚出招+附近有存活/闪白怪时，同平台 WALK 禁止瞬移逃离怪堆；空平台仍正常瞬移。"""
+    engine = _FakeEngine()
+    service = InputService(_RecorderTransport())
+    patrol = Patrol(
+        [Waypoint(x=600.0, plat_id=0), Waypoint(x=600.0, plat_id=1)],
+        params=_params(),
+    )
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled(1)),
+        enable_hotkey=False,
+        enable_buff=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_watchdog=False,
+        enable_override=False,
+    )
+    combat = getattr(getattr(runtime, "_brain", None), "combat", None)
+    if combat is None:
+        raise AssertionError("测试夹具应加载 Combat")
+    # 技能目标过滤诊断：默认真实配置中群体治愈 target_names 为空，应能列出并告警。
+    unrestricted = getattr(combat, "unrestricted_skill_names", lambda: ())()
+    if "群体治愈" not in unrestricted:
+        raise AssertionError(f"未配置 target_names 的群体治愈应进入诊断名单: {unrestricted}")
+    runtime._warn_unrestricted_skill_targets()  # noqa: SLF001
+    if "群体治愈" not in str(runtime._log_state.get("skill_target_unrestricted", "")):  # noqa: SLF001
+        raise AssertionError("未配置 target_names 时应在日志状态中留下诊断告警")
+
+    nav = runtime._navigator  # noqa: SLF001
+    cfg = getattr(nav, "_teleport", {})
+    if not cfg.get("enabled"):
+        raise AssertionError(f"真实角色配置应启用瞬移: {cfg}")
+    step = RouteStep(
+        action="WALK",
+        src_plat_id=0,
+        dst_plat_id=0,
+        src_x=100.0,
+        src_y=300.0,
+        dst_x=600.0,
+        dst_y=300.0,
+        takeoff_range=None,
+        land_x_range=None,
+        launch_span=500.0,
+        rope_id=None,
+        is_static=True,
+        cost=500.0,
+    )
+    cross_step = replace(step, dst_plat_id=1)
+    nav.set_platform_bounds(lambda pid: (0.0, 800.0) if pid == 0 else None)
+    # 测试夹具无地图拓扑：落点安全检查恒放行，验证 WALK 瞬移开关本身。
+    nav.set_teleport_landing_check(lambda plat_id, land_x: True)
+    world = _world(100.0, 300.0, plat_id=0)
+    world.monsters = [
+        {"dx": 10.0, "dy": 30.0, "attackable": False, "obs_age": 0.2, "misses": 2}
+    ]
+    combat._last_attack_at = 10.0  # noqa: SLF001
+    combat._last_cast_lock_sec = 0.6  # noqa: SLF001
+    combat._last_target_seen_at = 10.0  # noqa: SLF001
+    if not runtime._walk_teleport_suppression_active(world, 10.2, step):  # noqa: SLF001
+        raise AssertionError("同平台 WALK + 刚出招 + 附近闪白怪应短暂抑制瞬移")
+    if runtime._walk_teleport_suppression_active(world, 10.2, cross_step):  # noqa: SLF001
+        raise AssertionError("跨平台 WALK 不属于同平台瞬移抑制范围")
+    nav.set_plan(RoutePlan(steps=[step]))
+    runtime._update_walk_teleport_suppression(world, 10.2, step)  # noqa: SLF001
+    if not nav.walk_teleport_suppressed:
+        raise AssertionError("应把抑制标志注入 Navigator")
+    suppressed = nav.update(world, 1.0 / 60.0)
+    if "teleport" in suppressed.reason or suppressed.reason == "teleport_pre_hold":
+        raise AssertionError(f"刚出招后同平台 WALK 不得立即瞬移离开: {suppressed}")
+    if suppressed.reason != "walk":
+        raise AssertionError(f"抑制瞬移后应继续普通步行: {suppressed}")
+
+    # 空平台无附近存活怪：不抑制，正常瞬移推进。
+    empty = replace(world, monsters=[])
+    if runtime._walk_teleport_suppression_active(empty, 10.2, step):  # noqa: SLF001
+        raise AssertionError("空平台无怪时不得抑制 WALK 瞬移")
+    nav.set_plan(RoutePlan(steps=[step]))
+    runtime._update_walk_teleport_suppression(empty, 10.2, step)  # noqa: SLF001
+    if nav.walk_teleport_suppressed:
+        raise AssertionError("空平台应解除瞬移抑制")
+    moved = nav.update(empty, 1.0 / 60.0)
+    if not ("teleport" in moved.reason or moved.reason == "teleport_pre_hold"):
+        raise AssertionError(f"空平台应正常发起同平台瞬移: {moved}")
+    return "刚出招+附近存活/闪白怪抑制同平台 WALK 瞬移；空平台/跨平台不受影响；目标过滤诊断已告警"
+
+
 def patrol_start_index_generic() -> str:
     """自动/手写航点起点选择：同平台优先、横向最近；无同平台航点时全图横向最近。"""
     params = _params()
@@ -2025,6 +2220,7 @@ _TESTS = (
     ("patrol_clear", patrol_platform_clear),
     ("runtime_preempt", runtime_preempt_tightening),
     ("runtime_hold_gate", runtime_platform_hold_gate),
+    ("runtime_walk_tp_suppress", runtime_walk_teleport_suppression),
     ("runtime_drop_reanchor", runtime_drop_reanchor_and_preempt),
     ("hotkey", hotkey_dry_run),
     ("purity", module_purity),

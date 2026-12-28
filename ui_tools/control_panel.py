@@ -874,6 +874,11 @@ class ControlPanel(QtWidgets.QWidget):
                 widget.valueChanged.connect(lambda value, c=column: self._write_skill_detail(c, value))
             detail_form.addRow(detail_labels[column], widget)
         detail_layout.addLayout(detail_form)
+        self._skill_target_note = self._hint(
+            "当前技能无 target_names 限制（适配所有目标；仅对特定怪物生效的技能请配置白名单，否则无效目标会计入群攻门槛）"
+        )
+        self._skill_target_note.setWordWrap(True)
+        detail_layout.addWidget(self._skill_target_note)
         skill_body.addWidget(detail)
         self._skill_count_label = self._hint("已启用 0 / 共 0")
         skill_body.addWidget(self._skill_count_label)
@@ -887,6 +892,7 @@ class ControlPanel(QtWidgets.QWidget):
             self._hint(
                 "技能前摇（cast_lock_ms）与射程直接决定“会不会背对怪空放”；"
                 "客户端 WZ 缺少范围的技能会标为 0，启用前需手填一次。"
+                "技能可在配置中设置 target_names 白名单；留空表示适配所有目标（无目标过滤）。"
             )
         )
 
@@ -1557,6 +1563,26 @@ class ControlPanel(QtWidgets.QWidget):
                     widget.setValue(float(value))
             widget.setEnabled(has_row)
             widget.blockSignals(False)
+        note = getattr(self, "_skill_target_note", None)
+        if note is not None:
+            names: list[str] = []
+            meta_list = getattr(self, "_skill_meta", None)
+            if has_row and isinstance(meta_list, list) and row < len(meta_list):
+                raw = (meta_list[row] or {}).get("target_names") or []
+                if isinstance(raw, (list, tuple)):
+                    names = [str(item).strip() for item in raw if str(item).strip()]
+                else:
+                    names = [
+                        part.strip()
+                        for part in str(raw).replace("，", ",").split(",")
+                        if part.strip()
+                    ]
+            if names:
+                note.setText("目标过滤：仅作用于 " + "、".join(names) + "（target_names）")
+            else:
+                note.setText(
+                    "当前技能无 target_names 限制（适配所有目标；仅对特定怪物生效的技能请配置白名单，否则无效目标会计入群攻门槛）"
+                )
 
     def _write_skill_detail(self, column: int, value: float) -> None:
         """详情编辑器改值 → 写回技能表对应隐藏列（保存/采集仍读同一张表）。"""

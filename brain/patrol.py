@@ -150,6 +150,10 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     params["reanchor_cooldown_sec"] = max(
         0.0, float(section.get("reanchor_cooldown_sec", 3.0))
     )
+    # 同一平台重复重锚冷却：防止被反复击退回同一平台时在几个平台间原地循环。
+    params["reanchor_platform_cooldown_sec"] = max(
+        0.0, float(section.get("reanchor_platform_cooldown_sec", 15.0))
+    )
     return params
 
 
@@ -233,6 +237,12 @@ class Patrol:
         self._clear_y_extra = max(0.0, float(self._params.get("platform_clear_y_extra_px", 12.0)))
         self._reanchor_on_drop = bool(self._params.get("reanchor_on_drop", True))
         self._reanchor_cd = max(0.0, float(self._params.get("reanchor_cooldown_sec", 3.0)))
+        self._reanchor_platform_cd = max(
+            0.0, float(self._params.get("reanchor_platform_cooldown_sec", 15.0))
+        )
+        # 可选目标过滤回调 (name: str) -> bool：由组合根注入当前技能可作用类名白名单，
+        # 被技能忽略的怪（如未训练/不可伤害目标）不阻塞离台清怪保护。
+        self._target_filter = None
         self._clear_since: float | None = None
         self._hotspot = _parse_hotspot(self._params.get("hotspot"))
         self._surface_lookup = None
@@ -355,6 +365,28 @@ class Patrol:
         """掉落/击退落到新平台后是否允许把当前航点重锚到所在平台。"""
         return self._reanchor_on_drop
 
+    def set_target_filter(self, provider) -> None:
+        """注入目标白名单过滤回调；None 表示不过滤（旧行为）。"""
+        self._target_filter = provider if callable(provider) else None
+
+    def _monster_target_allowed(self, item: dict) -> bool:
+        """热点白名单 + 组合根技能目标过滤双重校验。"""
+        name = str(item.get("name", "") or "")
+        names = self._hotspot.get("target_names") or ()
+        if names and name not in names:
+            return False
+        if self._target_filter is not None:
+            try:
+                if not bool(self._target_filter(name)):
+                    return False
+            except Exception:
+                pass
+        return True
+
+    @property
+    def reanchor_platform_cooldown_sec(self) -> float:
+        return float(self._reanchor_platform_cd)
+
     @property
     def reanchor_cooldown_sec(self) -> float:
         """两次掉落重锚之间的最小间隔（防高低台反复跳变）。"""
@@ -417,7 +449,7 @@ class Patrol:
                 continue
             if not bool(item.get("attackable", False)):
                 continue
-            if names and str(item.get("name", "")) not in names:
+            if not self._monster_target_allowed(item):
                 continue
             try:
                 dx = float(item.get("dx", 0.0))
@@ -514,7 +546,7 @@ class Patrol:
                 continue
             if not self._monster_alive_hint(item):
                 continue
-            if names and str(item.get("name", "")) not in names:
+            if not self._monster_target_allowed(item):
                 continue
             try:
                 dx = float(item.get("dx", 0.0))
