@@ -1,0 +1,1344 @@
+--- a/brain/combat.py
++++ b/brain/combat.py
+@@ -226,6 +226,9 @@
+         # 瞬移位移识别窗截止时刻：发键时覆盖按键序列，结束后额外保留 guard_sec 宽限，
+         # 防止感知滞后把一次瞬移的大位移拆成多帧到位时误触发击退守卫。
+         self._teleport_guard_until = 0.0
++        # 瞬移按键序列结束后的短期有效出招评估窗：落地后目标短暂离开微调区时
++        # 先完成一次出招评估，不立刻交还 Patrol 造成「瞬移-交还」乒乓。
++        self._teleport_eval_until = 0.0
+         self._last_teleport_at = float("-inf")
+         self._last_teleport_direction = ""
+         self._teleport_landing_safe = None
+@@ -262,6 +265,8 @@
+         self._blind_plat: int | None = None
+         self._blind_until = 0.0
+         self._blind_count = 0
++        # 闪白延长等待的绝对截止时刻：与前摇锁并行计时（取 max），绝不串行叠加。
++        self._flash_hold_until = 0.0
+         # 闪白漏检辅助选技：单体可选但群攻框内还有近期闪白漏检目标时改选群攻，
+         # 不新增空放（仍需 ≥1 个可攻击目标）也不改变单次施法节奏。
+         self._flash_assist_enabled = bool(self._params.get("flash_assist_enabled", False))
+@@ -271,13 +276,12 @@
+         self._flash_assist_max_misses = max(
+             0, int(self._params.get("flash_assist_max_misses", 8))
+         )
+-        # 闪白延长等待：刚出招且按估算仍有存活目标时，原地等闪白恢复再续招（不盲放），
+-        # 避免 hold_attack_sec 到期就把还站在框里的受伤怪交给 Patrol 走掉。
++        # 闪白延长等待：仅当技能配置了逐技能估算伤害且累计伤害 < 100% 时才延长等待，
++        # 未知伤害不无条件保留命中目标（否则每次出招都会无差别罚站，拖慢离台）。
+         self._flash_hold_sec = max(0.0, float(self._params.get("flash_hold_sec", 0.0)))
+-        # 行进途中的战斗策略（配置化）：默认不强行一刀切屏蔽所有非群攻目标，
+-        # 允许停下清掉框内目标（避免为赶回上层路线而无视脚下怪物挨打）；
+-        # 若把 travel_allow_single_attack 设为 false，则仅当框内目标数 ≥ travel_stop_min_targets 才停步。
+-        self._travel_allow_single = bool(self._params.get("travel_allow_single_attack", True))
++        # 行进途中的战斗策略（配置化）：默认不停步清单个零散目标（优先清有价值怪簇），
++        # 避免移动途中被单怪反复拽停打断助跑；需要时可显式开启 travel_allow_single_attack。
++        self._travel_allow_single = bool(self._params.get("travel_allow_single_attack", False))
+         self._travel_stop_min = max(1, int(self._params.get("travel_stop_min_targets", 1)))
+ 
+     # ---- 只读状态 -------------------------------------------------------
+@@ -311,16 +315,17 @@
+     def set_traveling(self, active: bool) -> None:
+         """寻路移动途中（Navigator 正在执行路线）：是否愿意停步出招由配置决定。
+ 
+-        ``travel_allow_single_attack``（默认 True）为真时框内有目标就停下清掉；
+-        为假时仅当框内目标数 ≥ ``travel_stop_min_targets`` 才停步（保持群攻/清扫节奏）。
++        ``travel_allow_single_attack``（默认 False）为真时框内有目标就停下清掉；
++        为假时至少需要 ``max(2, travel_stop_min_targets)`` 只目标（有价值的怪簇）才停步，
++        避免移动途中被零散单怪反复拽停打断助跑。
+         """
+         self._traveling = bool(active)
+ 
+     def _travel_allows(self, choice: SkillChoice) -> bool:
+         """行进途中是否允许为当前选技停下出招。"""
+-        if len(choice.targets) >= self._travel_stop_min:
+-            return True
+-        return bool(self._travel_allow_single)
++        if self._travel_allow_single:
++            return len(choice.targets) >= self._travel_stop_min
++        return len(choice.targets) >= max(2, self._travel_stop_min)
+ 
+     def set_teleport_landing_check(self, provider) -> None:
+         """注入水平瞬移落点安全检查 ``provider(plat_id, target_x) -> bool``。
+@@ -436,24 +441,22 @@
+         return now < self._teleport_guard_until
+ 
+     def recently_engaged(self, now: float) -> bool:
+-        """近期是否刚出招或刚瞬移：供组合根在目标闪白/落地抖动时暂缓离台。
+-
+-        窗口 = ``hold_attack_sec + attack_recovery_sec``，全部来自 combat_profile：
+-        群体治愈等 AoE 命中后怪物会短暂闪白/漏检、瞬移后估计器也会有 1~2 帧抖动，
+-        这段窗口内即使 Combat 暂时交还，也不应让 Patrol 立刻规划去下一平台。
++        """近期是否真实出过招：供组合根在目标闪白时暂缓离台。
++
++        只基于真实出招时间 ``_last_attack_at``（窗口取 ``departure_quiet_sec``），
++        常规赶路/走位瞬移不得触发离台冻结，否则跑图节奏会被 ``combat_hold_wait`` 拖死。
+         """
+         if "departure_quiet_sec" in self._p:
+             quiet = max(0.0, float(self._p["departure_quiet_sec"]))
+         else:
+             quiet = max(
+                 0.0,
+-                float(self._p["hold_attack_sec"]) + float(self._p["attack_recovery_sec"]),
++                float(self._p.get("hold_attack_sec", 0.0)) + float(self.attack_recovery_sec),
+             )
+         last_attack = float(self._last_attack_at)
+         if last_attack != last_attack or last_attack < -1e12:  # NaN 或初始 -inf
+             last_attack = -1e18
+-        last = max(last_attack, float(self._last_teleport_at))
+-        return (float(now) - last) <= quiet
++        return (float(now) - last_attack) <= quiet
+ 
+     def teleport_cooldown_remaining(self, now: float) -> float:
+         """瞬移物理冷却剩余秒数（供组合根与 Navigator 同步，避免交还后白按）。"""
+@@ -592,6 +595,7 @@
+         self._blind_plat = None
+         self._blind_until = 0.0
+         self._blind_count = 0
++        self._flash_hold_until = 0.0
+ 
+     def release_control(self) -> None:
+         """正常交还 Patrol：只清瞬态，保留技能冷却、前摇锁与防抖截止时刻。
+@@ -663,6 +667,10 @@
+             # 没有任何融合目标：在 hold-attack 宽限内继续掌权原地等受击闪白恢复。
+             if self._in_hold_attack(now) or self._flash_hold_active(world, now):
+                 return self._decision(True, None, "hold_attack_empty")
++            if self._in_teleport_eval(now):
++                # 瞬移按键刚结束：给感知/目标位置一个短期有效出招评估窗，
++                # 不因落地瞬间目标暂离视野就立刻交还 Patrol。
++                return self._decision(True, None, "teleport_eval")
+             self._clear_target()
+             return self._decision(False, None, "no_target")
+ 
+@@ -690,7 +698,12 @@
+                 if pref_choice is not None:
+                     choice = pref_choice
+                     aoe_stand = pref_stand
+-            if self._traveling and choice is not None and not self._travel_allows(choice):
++            if (
++                self._traveling
++                and choice is not None
++                and not self._travel_allows(choice)
++                and not self._in_teleport_eval(now)
++            ):
+                 # 移动途中配置为不停步时：交还 Patrol 继续沿路线推进。
+                 return self._decision(False, None, "out_of_range")
+         if choice is None:
+@@ -699,7 +712,9 @@
+             # 若先判 traveling 会直接把刚打完/闪白中的怪交给 Patrol 走掉。
+             if self._flash_hold_active(world, now):
+                 return self._decision(True, None, "hold_attack")
+-            if self._traveling:
++            # 瞬移落地后的短期评估窗内继续走常规评估（追怪/微调/出招），不提前交还；
++            # 窗口结束后仍移动途中才按 traveling 策略退出。
++            if self._traveling and not self._in_teleport_eval(now):
+                 # 移动途中刚出招后的 hold-attack 宽限/补刀窗口同样不得被截断（保留原地续打）。
+                 if self._in_hold_attack(now):
+                     return self._decision(True, None, "hold_attack")
+@@ -733,6 +748,8 @@
+                 return chase
+             if self._in_hold_attack(now):
+                 return self._decision(True, None, "hold_attack")
++            if self._in_teleport_eval(now):
++                return self._decision(True, None, "teleport_eval")
+             self._clear_target()
+             return self._decision(False, None, "out_of_range")
+ 
+@@ -841,11 +858,19 @@
+             self._damage.pop(tid, None)
+             self._damage_at.pop(tid, None)
+ 
++    def _in_teleport_eval(self, now: float) -> bool:
++        """瞬移按键结束后的短期出招评估窗是否仍生效。"""
++        return float(now) < self._teleport_eval_until
++
+     def _flash_hold_active(self, world: WorldState, now: float) -> bool:
+-        """闪白延长等待是否生效：仅原地、刚出招、且按估算仍有存活目标。"""
++        """闪白延长等待是否生效：仅原地、刚出招、且按已配置伤害估算仍有存活目标。
++
++        有效截止时刻与前摇锁并行（``max(cast_lock_sec, flash_hold_sec)``），
++        不在前摇结束后再串行叠一段原地空等。
++        """
+         if self._flash_hold_sec <= 0.0 or not self._blind_ids:
+             return False
+-        if now - self._last_attack_at > self._flash_hold_sec:
++        if self._flash_hold_until <= 0.0 or now > self._flash_hold_until:
+             self._clear_blind()
+             return False
+         if self._blind_plat is None or world.plat_id != self._blind_plat:
+@@ -866,7 +891,11 @@
+         world: WorldState,
+         now: float,
+     ) -> None:
+-        """正常出招后记录各目标累计估算伤害，供闪白/遮挡时判断能否盲续放/延长等待。"""
++        """正常出招后记录各目标累计估算伤害，供闪白/遮挡时判断能否盲续放/延长等待。
++
++        未知伤害（未配置 ``skill_damage_pct``）不写入必存活目标：无法判断是否已击杀时
++        不能无条件保留全部命中目标，否则每次出招都会无差别原地罚站、拖慢离台与巡逻。
++        """
+         if not (self._blind_enabled or self._flash_hold_sec > 0.0):
+             return
+         self._prune_damage(now)
+@@ -883,10 +912,7 @@
+                 self._damage_at[tid] = now
+                 if total < 100.0:
+                     survivors.append(tid)
+-            elif self._flash_hold_sec > 0.0:
+-                # 未配置逐技能伤害估算：保守认为刚打到的目标仍可能存活，仅在 flash_hold
+-                # 窗口内保持掌权等待闪白恢复/补刀（不参与盲续放的伤害累计）。
+-                survivors.append(tid)
++            # detail_known=False：不把未知是否存活的目标写入 _blind_ids。
+         self._blind_ids = tuple(survivors)
+         self._blind_skill_name = skill.name if survivors else ""
+         self._blind_x = float(world.wx)
+@@ -894,6 +920,11 @@
+         self._blind_plat = world.plat_id
+         self._blind_until = now + self._blind_window
+         self._blind_count = 0
++        # 闪白等待与前摇锁并行计时：取两者较大值作为绝对截止时刻，绝不串行叠加。
++        if survivors and self._flash_hold_sec > 0.0:
++            self._flash_hold_until = now + max(skill.cast_lock_sec, self._flash_hold_sec)
++        else:
++            self._flash_hold_until = 0.0
+ 
+     def _try_blind_recast(
+         self, world: WorldState, targets: list[MonsterTarget], now: float
+@@ -1338,6 +1369,8 @@
+             aoe_stand_x=stand.x,
+             prefer_teleport=True,
+             tolerance=max(1.0, float(self._p["aoe_scan_step_px"])),
++            targets=targets,
++            min_targets=required,
+         )
+         if tp is not None:
+             return tp, stand
+@@ -1368,6 +1401,7 @@
+         self._teleport_press_sec = 0.0
+         self._teleport_x0 = 0.0
+         self._teleport_dir = 0
++        self._teleport_eval_until = 0.0
+ 
+     def _teleport_toward(
+         self,
+@@ -1380,6 +1414,8 @@
+         aoe_stand_x: float | None = None,
+         prefer_teleport: bool = False,
+         tolerance: float = 0.0,
++        targets: list[MonsterTarget] | None = None,
++        min_targets: int = 0,
+     ) -> CombatDecision | None:
+         """追怪 / AoE 走位距离足够远时，用一次同平台水平瞬移替代逐帧走路。
+ 
+@@ -1388,7 +1424,8 @@
+         - 聚怪/AoE（``prefer_teleport=True``）：放宽到
+           ``horizontal_dist_px + max(walk_prefer_margin_px, tolerance)``，
+           且预测落点不得越过目标超过 ``tolerance``。
+-        任一条件不满足（或拿不到平台边界）返回 None，回退原来的方向键走路。
++        发起前还会校验落点处目标（或目标簇）仍处于技能射程/追击可达预期内，
++        不可收益的瞬移直接返回 None 回退走路，避免「瞬移后立刻 out_of_range 交还」。
+         """
+         if self._nav_rooted:
+             return None
+@@ -1420,9 +1457,19 @@
+         )
+         if direction == 0:
+             return None
++        distance = float(cfg["horizontal_dist_px"])
++        if not self._teleport_landing_worthwhile(
++            direction,
++            distance,
++            target=target,
++            skill_name=skill,
++            targets=targets,
++            min_targets=min_targets,
++        ):
++            return None
+         if self._teleport_landing_safe is not None:
+             # 与 horizontal_teleport_direction() 同一坐标基准：用已校验有限值的 eff_x（cur_x）。
+-            land_x = cur_x + direction * float(cfg["horizontal_dist_px"])
++            land_x = cur_x + direction * distance
+             try:
+                 if not bool(self._teleport_landing_safe(int(world.plat_id), land_x)):
+                     return None
+@@ -1467,6 +1514,67 @@
+             skill=skill,
+             aoe_stand_x=aoe_stand_x,
+         )
++
++    def _teleport_landing_worthwhile(
++        self,
++        direction: int,
++        distance: float,
++        *,
++        target: MonsterTarget | None = None,
++        skill_name: str = "",
++        targets: list[MonsterTarget] | None = None,
++        min_targets: int = 0,
++    ) -> bool:
++        """校验瞬移落点是否值得发起：目标/目标簇在落点附近仍处于射程或可达预期内。
++
++        - 追击目标：落点后必须更靠近目标，且目标落入任一技能框或仍在追击可达范围内；
++        - AoE/聚怪：按落点重算技能框内可攻击目标数，必须达到所需门槛（否则跳完就丢目标）。
++        """
++        if target is not None:
++            try:
++                old_dx = float(target.dx)
++                dy = float(target.dy)
++                facing = str(target.facing)
++            except (TypeError, ValueError):
++                return True
++            new_dx = old_dx - float(direction) * float(distance)
++            if abs(new_dx) >= abs(old_dx) - 1e-6:
++                return False
++            for spec in self._skills.skills:
++                if spec.allows(target) and _offset_in_box(spec.box, new_dx, dy, facing):
++                    return True
++            chase_range = float(self._p.get("chase_range_px", 0.0) or 0.0)
++            return chase_range > 0.0 and abs(new_dx) <= chase_range + 1e-6
++        spec = self._skills.get(skill_name) if skill_name else None
++        if spec is None or not targets:
++            return True
++        player_cx = _player_cx(targets)
++        if player_cx is None:
++            return True
++        landing_x = float(player_cx) + float(direction) * float(distance)
++        required = int(min_targets)
++        if required <= 0:
++            required = (
++                max(1, int(spec.aoe_min_targets))
++                if spec.mode in (MODE_AOE, MODE_COEXIST)
++                else 1
++            )
++        box = spec.box
++        count = 0
++        for item in targets:
++            if not item.attackable:
++                continue
++            dy = float(item.dy)
++            if dy > box.reach_y_up or dy < -box.reach_y_down:
++                continue
++            dx = float(item.cx) - landing_x
++            right_ok = dx <= box.reach_x and dx >= -box.behind_x
++            left_ok = (-dx) <= box.reach_x and (-dx) >= -box.behind_x
++            if right_ok or left_ok:
++                count += 1
++                if count >= required:
++                    return True
++        return count >= required
+ 
+     def _tick_teleport_confirm(
+         self, world: WorldState, now: float
+@@ -1503,8 +1611,12 @@
+             )
+             return self._decision(True, request, "combat:teleport_hold")
+         # 按键序列结束：直接交回常规追怪/攻击决策，不再等待位移确认窗；
+-        # 冷却 + 位移识别窗防止连按和击退误判。
++        # 冷却 + 位移识别窗防止连按和击退误判。同时开启短期有效出招评估窗：
++        # 落地后目标短暂离开微调区时先完成一次出招评估，不立刻交还造成瞬移-交还乒乓。
+         self._clear_teleport_active()
++        confirm_sec = max(0.0, float(cfg.get("confirm_sec", 0.0)))
++        if confirm_sec > 0.0:
++            self._teleport_eval_until = max(self._teleport_eval_until, now + confirm_sec)
+         return None
+ 
+     # ---- 同平台一维聚怪定位（Clustering / Cluster Lure） ----------------
+@@ -1611,13 +1723,25 @@
+             self._cluster_abort_until = now + float(params.lure_cooldown_sec)
+             return None
+         if params.use_teleport:
++            tp_skill = next(
++                (
++                    skill.name
++                    for skill in self._skills.skills
++                    if skill.mode in (MODE_AOE, MODE_COEXIST)
++                    and now >= self._cooldowns.get(skill.name, 0.0)
++                ),
++                "",
++            )
+             tp = self._teleport_toward(
+                 world,
+                 delta,
+                 now,
++                skill=tp_skill,
+                 aoe_stand_x=float(plan.stand_x),
+                 prefer_teleport=True,
+                 tolerance=arrive_tol,
++                targets=targets,
++                min_targets=1,
+             )
+             if tp is not None:
+                 return tp
+@@ -1663,3 +1787,14 @@
+     for target in targets:
+         return target.cx - target.dx
+     return None
++
++
++def _offset_in_box(box, dx: float, dy: float, facing: str) -> bool:
++    """给定相对偏移与朝向判断是否落在技能判定框内（与 ``in_skill_box`` 同口径）。"""
++    forward = dx if facing == "right" else (-dx if facing == "left" else abs(dx))
++    if facing in ("right", "left"):
++        if forward > box.reach_x or forward < -box.behind_x:
++            return False
++    elif abs(dx) > box.reach_x:
++        return False
++    return -box.reach_y_down <= dy <= box.reach_y_up
+--- a/runtime.py
++++ b/runtime.py
+@@ -206,9 +206,10 @@
+     """
+     if step_action == "DROP":
+         return nav_phase == CRESTING
+-    # 抓绳/攀爬/下跳的整段动作（含 ALIGN/助跑）都必须连续执行：Combat 出招会抢占
+-    # 移动键并让抓绳助跑超时失败（实测一次抓绳被战斗打断后重试耗时 5~7s）。
+-    if step_action in ("ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP", "ROPE_CHAIN"):
++    # 起跳/抓绳/攀爬/下跳的整段动作（含 ALIGN/助跑）默认连续执行：
++    # Combat 出招会抢占移动键并让助跑超时失败；ALIGN 的长途走位由
++    # ``_combat_may_preempt_runup`` 按距离门限单独放行，贴近起跳窗的微调阶段保持锁定。
++    if step_action in ("JUMP", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP", "ROPE_CHAIN"):
+         return nav_phase in ("ALIGN", "EXEC", "CRESTING")
+     return step_action in _NAV_BUSY_ACTIONS and nav_phase in (EXEC, CRESTING)
+ 
+@@ -1924,30 +1925,79 @@
+                 print(f"[error] emergency_stop failed: {type(stop_exc).__name__}: {stop_exc}")
+ 
+     def _combat_may_preempt_runup(self, step, world: WorldState) -> bool:
+-        """惯性 JUMP/ROPE_GRAB 助跑：离起跳窗足够远时允许 Combat 先手清怪；
+-        进入最后 ``runup_px`` 距离后禁止抢占，避免起跳键被战斗取消或借惯性滑出台沿。"""
++        """起跳/抓绳/下跳/攀爬步骤是否允许 Combat 抢权。
++
++        - 仅长距离 ALIGN 行走（``align_walk`` / ``down_align_walk`` 且距起跳点超过
++          ``align_preempt_gap_px``）、角色站稳时放行，避免移动途中被零散目标反复拽停；
++        - ``grab_runup`` / ``down_hold`` / ``align_tap`` / ``align_coast`` /
++          ``align_brake`` / ``down_align_brake`` / ``runup_align`` 等起跳窗附近微调
++          （或已发键瞬态/CRESTING）一律禁止抢权，防止起跳键被战斗取消；
++        - 惯性 JUMP 助跑仍保留只保护 ``src_x`` 前 ``runup_guard_px`` 的语义。
++        """
+         if step is None:
+             return True
+         navigator = self._navigator
+         nav_state = str(getattr(navigator, "state", "") or "")
+         launch_fn = getattr(navigator, "launch_in_progress", None)
+         launching = bool(callable(launch_fn) and launch_fn())
+-        if step.action in ("ROPE_CHAIN", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
+-            # 真正发射瞬态（已按跳/抓绳/下跳键）或已进入空中/爬升 CRESTING 才禁止抢权；
+-            # 其余站位/对齐阶段允许 Combat 原地出招清贴脸怪，避免回程路上无视脚下怪挨打。
+-            return not launching and nav_state != CRESTING
++        result_fn = getattr(navigator, "result", None)
++        nav_reason = ""
++        if callable(result_fn):
++            try:
++                nav_reason = str(getattr(result_fn(), "reason", "") or "")
++            except Exception:
++                nav_reason = ""
++        if launching or nav_state == CRESTING:
++            return False
++        action = str(getattr(step, "action", "") or "")
++        grounded = world.plat_id is not None and world.rope_id is None
++        if grounded:
++            brain = getattr(self, "_brain", None)
++            combat = getattr(brain, "combat", None) if brain is not None else None
++            try:
++                max_vy = float(getattr(combat, "stand_max_vy_px", 40.0))
++            except (TypeError, ValueError):
++                max_vy = 40.0
++            try:
++                grounded = abs(float(world.vy)) <= max_vy
++            except (TypeError, ValueError):
++                grounded = False
++        params = getattr(navigator, "_params", {}) or {}
++        align_gap = float(params.get("align_preempt_gap_px", 0.0) or 0.0)
++
++        def _far_from_takeoff() -> bool:
++            if align_gap <= 0.0 or getattr(step, "src_x", None) is None:
++                return False
++            try:
++                eff = float(getattr(world, "eff_x", world.wx))
++                return abs(eff - float(step.src_x)) > align_gap
++            except (TypeError, ValueError):
++                return False
++
++        if action in ("ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
++            # 只允许长距离足地行走对齐时抢权；grab_runup/down_hold/down_align_brake/
++            # align_tap/align_coast/runup_align 等助跑或贴窗微调阶段全部禁止。
++            if not grounded or nav_state != "ALIGN":
++                return False
++            if nav_reason not in ("align_walk", "down_align_walk"):
++                return False
++            return _far_from_takeoff()
++        if action == "JUMP" and nav_state == "ALIGN":
++            if not grounded or nav_reason != "align_walk":
++                return False
++            return _far_from_takeoff()
+         # 已发出起跳/抓绳/攀爬动作（ctx.jumped / ctx.grabbed）后，即使感知还没反映
+         # 离台/挂绳，也绝不允许 Combat 插队覆盖按键（比枚举 reason 字符串更彻底）。
+         if (
+             (
+-                step.action in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "DOWN_JUMP")
+-                or step.action in _MOBILITY_ACTIONS
++                action in ("JUMP", "CLIMB", "CLIMB_DOWN", "ROPE_GRAB", "DOWN_JUMP")
++                or action in _MOBILITY_ACTIONS
+             )
+             and nav_state == EXEC
+             and launching
+         ):
+             return False
+-        if step.action not in ("JUMP", "ROPE_GRAB") or step.is_static:
++        if action != "JUMP" or step.is_static:
+             return True
+         if step.takeoff_range is None:
+             return True
+@@ -1957,7 +2007,6 @@
+             direction = -1
+         else:
+             return True
+-        params = getattr(self._navigator, "_params", {})
+         # 旧的保护距离取 runup_px=60 且贴窗口边缘计算：惯性助跑通常正好从
+         # 「窗口边缘 - 60」开始，等于整段助跑全被锁死，途中遇怪也无法抢权。
+         # 现在只保护「预判起跳点 src_x」前 runup_guard_px 的最后一小段，
+@@ -2176,27 +2225,6 @@
+             and self._combat_may_preempt_runup(step, world)
+         ):
+             nav_busy = False
+-        elif (
+-            nav_busy
+-            and step_action in ("ROPE_GRAB", "ROPE_CHAIN", "DOWN_JUMP", "CLIMB", "CLIMB_DOWN")
+-            and str(self._navigator.state) == "ALIGN"
+-            and nav_result_reason in ("align_walk", "down_align_walk", "runup_align")
+-            and step is not None
+-            and getattr(step, "src_x", None) is not None
+-            and world.plat_id is not None
+-            and world.rope_id is None
+-            and abs(float(world.vy)) <= stand_max_vy
+-        ):
+-            # 抓绳/下跳/攀爬在 ALIGN 阶段可能要从落点走数百像素到起跳点：
+-            # 离起跳点超过配置门限时放行 Combat 原地出招清怪，贴近后重新锁定，
+-            # 避免整段长途对齐走位白白不攻击（实测单段最长 3~4s）。
+-            align_gap = float(getattr(self._navigator, "align_preempt_gap_px", 0.0) or 0.0)
+-            try:
+-                takeoff_gap = abs(float(world.wx) - float(step.src_x))
+-            except (TypeError, ValueError):
+-                takeoff_gap = 0.0
+-            if align_gap > 0.0 and takeoff_gap > align_gap:
+-                nav_busy = False
+         # 显式以 Combat.can_attack(world) 作为最终站姿门禁：空中/挂绳/竖直速度过大时
+         # 即使上面的助跑/宽限逻辑一时放行，也不允许 Combat 抢权把角色卡在空中停步。
+         can_attack_fn = getattr(combat, "can_attack", None)
+@@ -2336,8 +2364,8 @@
+         )
+         if (
+             leaves_platform
+-            and self._navigator.state in ("IDLE", "ALIGN", "SETTLE", "EXEC")
+-            and self._combat_platform_hold_active(world, now)
++            and self._navigator.state in ("ALIGN", "SETTLE", "EXEC")
++            and self._combat_platform_hold_active(world, now, step=step)
+         ):
+             self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+             self._arbiter.tick()
+@@ -2910,18 +2938,6 @@
+ 
+     def _start_route(self, world: WorldState, packet=None) -> bool:
+         """空路线时选下一个航点并规划。返回 True 表示本帧可以继续执行。"""
+-        # 刚攻击/刚瞬移后的短暂窗口：怪物可能因受击闪白/感知抖动全丢，
+-        # 先原地空键等待 Combat 重新接管，不推进航点，避免提前规划去下一平台。
+-        if self._combat_platform_hold_active(world, self._clock()):
+-            self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+-            self._arbiter.tick()
+-            self._record(
+-                packet,
+-                world,
+-                NavResult("IDLE", (), 0, 0, reason="combat_hold_wait"),
+-                priority=NAV,
+-            )
+-            return False
+         if self._waypoint_start_pending and world.plat_id is not None:
+             picker = getattr(self._patrol, "select_start_index", None)
+             if callable(picker):
+@@ -3197,9 +3213,30 @@
+             nav_landing(teleport_landing_safe)
+         self._apply_teleport_to_combat()
+ 
+-    def _combat_platform_hold_active(self, world: WorldState | None, now: float) -> bool:
+-        """刚出招/刚瞬移后的平台停留保护：目标可能闪白漏检，禁止立刻离台/推进航点。"""
++    def _combat_platform_hold_active(
++        self, world: WorldState | None, now: float, step=None
++    ) -> bool:
++        """离台前短暂战斗保护：仅在即将真正发起离台动作、刚真实出过招且附近确实存在
++        闪白/存活怪时等待；无怪或 ALIGN/SETTLE 阶段一律不提交空键 ``combat_hold_wait``。"""
+         if world is None or world.plat_id is None or world.rope_id is not None:
++            return False
++        if step is None:
++            return False
++        nav = self._navigator
++        nav_state = str(getattr(nav, "state", "") or "")
++        launch_fn = getattr(nav, "launch_in_progress", None)
++        launching = bool(callable(launch_fn) and launch_fn())
++        # 已经发键离台/空中阶段不再拦停（否则会冻结导航按键）；只保护发射前 EXEC。
++        if launching or nav_state != EXEC:
++            return False
++        action = str(getattr(step, "action", "") or "")
++        if action == "WALK":
++            dst = getattr(step, "dst_plat_id", None)
++            if dst is None or int(dst) == int(world.plat_id):
++                return False
++        elif action == "DROP" or action in _NAV_BUSY_ACTIONS:
++            pass
++        else:
+             return False
+         brain = getattr(self, "_brain", None)
+         combat = getattr(brain, "combat", None) if brain is not None else None
+@@ -3207,9 +3244,22 @@
+         if not callable(fn):
+             return False
+         try:
+-            return bool(fn(now))
++            if not bool(fn(now)):
++                return False
+         except Exception:
+             return False
++        return self._has_nearby_live_monster(world)
++
++    def _has_nearby_live_monster(self, world: WorldState | None) -> bool:
++        """角色当前位置附近是否存在可攻击或刚受击闪白/漏检中的怪。"""
++        patrol = self._patrol
++        fn = getattr(patrol, "has_nearby_live_monster", None)
++        if callable(fn):
++            try:
++                return bool(fn(world))
++            except Exception:
++                return False
++        return False
+ 
+     def _apply_teleport_to_combat(self) -> None:
+         """把瞬移配置/可用性同步给 Combat（打怪位移加速用）。"""
+--- a/brain/patrol.py
++++ b/brain/patrol.py
+@@ -138,11 +138,12 @@
+     )
+     # 离台清怪防抖确认窗：连续确认当前平台无存活怪达到该时长才允许推进到下一平台。
+     params["platform_clear_hold_sec"] = max(
+-        0.0, float(section.get("platform_clear_hold_sec", 0.3))
++        0.0, float(section.get("platform_clear_hold_sec", 0.2))
+     )
+-    # 垂直判定额外容差：怪物受击/击退瞬间轻微腾空时仍算同平台存活怪。
++    # 垂直判定额外容差：怪物受击/击退瞬间轻微腾空时仍算同平台存活怪；
++    # 默认收紧到 12px，避免邻层怪物误判为同平台存活怪阻塞离台。
+     params["platform_clear_y_extra_px"] = max(
+-        0.0, float(section.get("platform_clear_y_extra_px", 24.0))
++        0.0, float(section.get("platform_clear_y_extra_px", 12.0))
+     )
+     # 掉落/击退落到新平台后的重锚策略（可按配置关闭或调冷却防抖）。
+     params["reanchor_on_drop"] = bool(section.get("reanchor_on_drop", True))
+@@ -228,8 +229,8 @@
+             self._params.get("platform_clear_center_offset_px", 0.0)
+         )
+         self._clear_radius = max(1.0, float(self._params.get("platform_clear_radius_px", 420.0)))
+-        self._clear_hold = max(0.0, float(self._params.get("platform_clear_hold_sec", 0.3)))
+-        self._clear_y_extra = max(0.0, float(self._params.get("platform_clear_y_extra_px", 24.0)))
++        self._clear_hold = max(0.0, float(self._params.get("platform_clear_hold_sec", 0.2)))
++        self._clear_y_extra = max(0.0, float(self._params.get("platform_clear_y_extra_px", 12.0)))
+         self._reanchor_on_drop = bool(self._params.get("reanchor_on_drop", True))
+         self._reanchor_cd = max(0.0, float(self._params.get("reanchor_cooldown_sec", 3.0)))
+         self._clear_since: float | None = None
+@@ -495,6 +496,40 @@
+             return False
+         return obs_age <= self._clear_obs_age + 1e-9 and misses <= self._clear_max_misses
+ 
++    def _alive_items_in_window(
++        self,
++        world: WorldState,
++        *,
++        surface: float,
++        lo: float,
++        hi: float,
++        center_offset: float,
++        y_tol: float,
++    ) -> list[dict]:
++        """在给定高度/横向窗口内筛选仍算存活的目标（含闪白漏检中）。"""
++        names = self._hotspot.get("target_names") or ()
++        result: list[dict] = []
++        for item in world.monsters or ():
++            if not isinstance(item, dict):
++                continue
++            if not self._monster_alive_hint(item):
++                continue
++            if names and str(item.get("name", "")) not in names:
++                continue
++            try:
++                dx = float(item.get("dx", 0.0))
++                dy = float(item.get("dy", 0.0))
++            except (TypeError, ValueError):
++                continue
++            foot_y = float(world.wy) - dy + center_offset
++            if abs(foot_y - surface) > y_tol + 1e-6:
++                continue
++            monster_x = float(world.wx) + dx
++            if monster_x < lo - 1e-6 or monster_x > hi + 1e-6:
++                continue
++            result.append(item)
++        return result
++
+     def _platform_alive_items(self, world: WorldState, waypoint: Waypoint) -> list[dict]:
+         """返回当前平台上、清怪判定窗口内仍算存活的目标列表（含闪白漏检中）。"""
+         if waypoint.plat_id is None:
+@@ -507,7 +542,7 @@
+         if surface is None:
+             surface = float(world.wy)
+         center_offset = float(self._clear_center_offset)
+-        # 兼容 dy 基准差异 + 受击/击退瞬间轻微腾空：垂直容差放宽 platform_clear_y_extra_px。
++        # 兼容 dy 基准差异 + 受击/击退瞬间轻微腾空：垂直容差按 platform_clear_y_extra_px 放宽。
+         y_tol = max(float(self._ytol), abs(center_offset)) + float(self._clear_y_extra)
+         bounds = None
+         if self._bounds_lookup is not None:
+@@ -540,28 +575,33 @@
+                     lo, hi = near_lo, near_hi
+             else:
+                 lo, hi = near_lo, near_hi
+-        names = self._hotspot.get("target_names") or ()
+-        result: list[dict] = []
+-        for item in world.monsters or ():
+-            if not isinstance(item, dict):
+-                continue
+-            if not self._monster_alive_hint(item):
+-                continue
+-            if names and str(item.get("name", "")) not in names:
+-                continue
+-            try:
+-                dx = float(item.get("dx", 0.0))
+-                dy = float(item.get("dy", 0.0))
+-            except (TypeError, ValueError):
+-                continue
+-            foot_y = float(world.wy) - dy + center_offset
+-            if abs(foot_y - surface) > y_tol + 1e-6:
+-                continue
+-            monster_x = float(world.wx) + dx
+-            if monster_x < lo - 1e-6 or monster_x > hi + 1e-6:
+-                continue
+-            result.append(item)
+-        return result
++        return self._alive_items_in_window(
++            world,
++            surface=surface,
++            lo=lo,
++            hi=hi,
++            center_offset=center_offset,
++            y_tol=y_tol,
++        )
++
++    def has_nearby_live_monster(self, world: WorldState | None) -> bool:
++        """角色当前位置附近是否存在可攻击或刚闪白漏检中的怪（供离台等待门禁复用）。"""
++        if world is None or world.plat_id is None or world.rope_id is not None:
++            return False
++        center_offset = float(self._clear_center_offset)
++        y_tol = max(float(self._ytol), abs(center_offset)) + float(self._clear_y_extra)
++        radius = max(1.0, float(self._clear_radius))
++        wx = float(world.wx)
++        return bool(
++            self._alive_items_in_window(
++                world,
++                surface=float(world.wy),
++                lo=wx - radius,
++                hi=wx + radius,
++                center_offset=center_offset,
++                y_tol=y_tol,
++            )
++        )
+ 
+     def _platform_monster_alive(self, world: WorldState, waypoint: Waypoint) -> bool:
+         """当前所在热点平台上是否仍有存活怪（含闪白漏检中）；防止怪未清完就推进到下一平台。
+@@ -633,14 +673,16 @@
+         if not same_platform_next:
+             if live_monsters:
+                 # 已进入热区但下一步要离台且怪还没清完：保持 dwell 并清空防抖起点；
+-                # 清怪后必须重新站满 arrive_hold_sec + platform_clear_hold_sec 才推进。
++                # 清怪后重新起算离台确认窗。
+                 self._dwell_since = None
+                 self._clear_since = None
+                 return PatrolDecision(waypoint, self._index, reason="dwell")
++            # arrive_hold_sec 与 platform_clear_hold_sec 从同一时刻并行计时（取较大值），
++            # 绝不串行累加罚站；无怪离台只需满足两者中较长的一个。
++            if self._dwell_since is None:
++                self._dwell_since = now
+             if self._clear_since is None:
+                 self._clear_since = now
+-                if self._dwell_since is None:
+-                    self._dwell_since = now
+             if now - self._clear_since < self._clear_hold:
+                 return PatrolDecision(waypoint, self._index, reason="dwell")
+         else:
+--- a/config/combat_profile.json
++++ b/config/combat_profile.json
+@@ -53,11 +53,11 @@
+     "stand_max_vy_px": 40.0,
+     "min_targets": 1,
+     "hold_attack_sec": 0.7,
+-    "departure_quiet_sec": 1.1,
++    "departure_quiet_sec": 0.6,
+     "flash_assist_enabled": true,
+     "flash_assist_max_obs_age_sec": 0.75,
+     "flash_assist_max_misses": 8,
+-    "flash_hold_sec": 0.5,
++    "flash_hold_sec": 0.0,
+     "blind_recast": {
+       "enabled": false,
+       "window_sec": 1.4,
+@@ -203,7 +203,7 @@
+         "aoe_min_targets": 1
+       }
+     ],
+-    "travel_allow_single_attack": true,
++    "travel_allow_single_attack": false,
+     "travel_stop_min_targets": 1
+   }
+ }
+--- a/config/physics_profile.json
++++ b/config/physics_profile.json
+@@ -47,7 +47,7 @@
+   },
+   "teleport": {
+     "enabled": false,
+-    "key": "e",
++    "key": "m",
+     "horizontal_dist_px": 130.0,
+     "vertical_enabled": false,
+     "vertical_up_dist_px": 130.0,
+@@ -76,7 +76,7 @@
+     "direction_pre_hold_sec": 0.025,
+     "up_pre_hold_sec": 0.03,
+     "up_post_hold_sec": 0.03,
+-    "_comment": "旧版只读兼容回退段（仅当 character_profile.mobility 缺失时生效）；character_profile.mobility 为唯一真源，数值已与之对齐；此处 enabled 保持 false 表示默认不单独启用。"
++    "_comment": "旧版只读兼容回退段（仅当 character_profile.mobility 缺失时生效）；character_profile.mobility 为唯一真源，数值（含 key=m）已与之对齐；此处 enabled 保持 false 表示默认不单独启用。"
+   },
+   "path_planner": {
+     "y_gate_px": 50,
+@@ -132,7 +132,7 @@
+   },
+   "patrol": {
+     "arrive_radius_px": 14,
+-    "arrive_hold_sec": 0.25,
++    "arrive_hold_sec": 0.15,
+     "plat_y_tolerance_px": 20,
+     "max_consecutive_skip": 3,
+     "max_route_attempts": 3,
+@@ -154,8 +154,8 @@
+     "platform_clear_max_misses": 8,
+     "platform_clear_center_offset_px": 30.0,
+     "platform_clear_radius_px": 420.0,
+-    "platform_clear_hold_sec": 0.3,
+-    "platform_clear_y_extra_px": 24.0,
++    "platform_clear_hold_sec": 0.2,
++    "platform_clear_y_extra_px": 12.0,
+     "reanchor_on_drop": true,
+     "reanchor_cooldown_sec": 3.0
+   },
+--- a/config/mode_profiles/active_single.json
++++ b/config/mode_profiles/active_single.json
+@@ -47,7 +47,7 @@
+   },
+   "teleport": {
+     "enabled": false,
+-    "key": "e",
++    "key": "m",
+     "horizontal_dist_px": 130.0,
+     "vertical_enabled": false,
+     "vertical_up_dist_px": 130.0,
+@@ -76,7 +76,7 @@
+     "direction_pre_hold_sec": 0.025,
+     "up_pre_hold_sec": 0.03,
+     "up_post_hold_sec": 0.03,
+-    "_comment": "旧版只读兼容回退段（仅当 character_profile.mobility 缺失时生效）；character_profile.mobility 为唯一真源，数值已与之对齐；此处 enabled 保持 false 表示默认不单独启用。"
++    "_comment": "旧版只读兼容回退段（仅当 character_profile.mobility 缺失时生效）；character_profile.mobility 为唯一真源，数值（含 key=m）已与之对齐；此处 enabled 保持 false 表示默认不单独启用。"
+   },
+   "path_planner": {
+     "y_gate_px": 50,
+@@ -132,7 +132,7 @@
+   },
+   "patrol": {
+     "arrive_radius_px": 14,
+-    "arrive_hold_sec": 0.25,
++    "arrive_hold_sec": 0.15,
+     "plat_y_tolerance_px": 20,
+     "max_consecutive_skip": 3,
+     "max_route_attempts": 3,
+@@ -154,8 +154,8 @@
+     "platform_clear_max_misses": 8,
+     "platform_clear_center_offset_px": 30.0,
+     "platform_clear_radius_px": 420.0,
+-    "platform_clear_hold_sec": 0.3,
+-    "platform_clear_y_extra_px": 24.0,
++    "platform_clear_hold_sec": 0.2,
++    "platform_clear_y_extra_px": 12.0,
+     "reanchor_on_drop": true,
+     "reanchor_cooldown_sec": 3.0
+   },
+--- a/brain/combat_self_test.py
++++ b/brain/combat_self_test.py
+@@ -978,16 +978,35 @@
+     aoe.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
+     aoe.set_teleport_config(tp_cfg)
+     aoe.set_teleport_available(True)
++    # 落点后能让 3 只目标全部入框的站位才允许瞬移。
+     targets = [
+-        _monster(250.0, track_id=1),
++        _monster(260.0, track_id=1),
+         _monster(300.0, track_id=2),
+-        _monster(350.0, track_id=3),
++        _monster(325.0, track_id=3),
+     ]
+     aoe_res = aoe.update(_world(targets), 1.0)
+     if aoe_res.reason != "combat:teleport" or aoe_res.skill != "aoe":
+         raise AssertionError(f"AoE 聚怪走位应优先触发瞬移: {aoe_res}")
+     if aoe_res.aoe_stand_x is None:
+         raise AssertionError("AoE 瞬移应携带目标站位")
++    # 落点后无法覆盖足够目标的 AoE 瞬移（原 250/300/350 跳后仅 2 只入框）必须拒绝，
++    # 回退普通走路，避免「瞬移完成后立刻 out_of_range 交还」的无收益空跳。
++    bad_aoe = _combat()
++    bad_aoe.set_platform_bounds(lambda plat_id: bounds_box[0] if plat_id == 1 else None)
++    bad_aoe.set_teleport_config(tp_cfg)
++    bad_aoe.set_teleport_available(True)
++    bad_targets = [
++        _monster(250.0, track_id=1),
++        _monster(300.0, track_id=2),
++        _monster(350.0, track_id=3),
++    ]
++    bad_res = bad_aoe.update(_world(bad_targets), 1.0)
++    if bad_res.reason.startswith("combat:teleport") or (
++        bad_res.request is not None and "e" in bad_res.request.keys
++    ):
++        raise AssertionError(f"落点后目标未入框的无收益瞬移应被拒绝: {bad_res}")
++    if bad_res.reason != "aoe_reposition" or bad_res.request is None:
++        raise AssertionError(f"拒绝无收益瞬移后应回退 AoE 走位: {bad_res}")
+ 
+     # 攻击后摇内不得瞬移（按键会被吞、白耗冷却）
+     recovery = _combat()
+@@ -1151,8 +1170,8 @@
+ 
+ 
+ def travel_flash_hold_policy() -> str:
+-    """行进途中策略：默认允许停下清单个目标；关闭开关时按最小目标数停步；
+-    刚出招后的闪白等待（flash_hold）在 traveling=True 时也不被截断。"""
++    """行进途中策略：默认不为零散单怪停步；显式开启才停；
++    闪白等待（flash_hold）仅按已知伤害估算触发、与前摇并行计时、traveling 不截断。"""
+     def profile(**overrides) -> dict:
+         data = _profile()
+         data["combat"]["flash_hold_sec"] = 0.5
+@@ -1161,23 +1180,37 @@
+         return data
+ 
+     one = [_monster(60.0, track_id=1)]
+-    # 1) 默认 travel_allow_single_attack=True：移动途中 1 怪也停下出招
+-    c1 = _combat(profile=profile())
++    # 1) 显式开启 travel_allow_single_attack=True：移动途中 1 怪也停下出招
++    c1 = _combat(profile=profile(travel_allow_single_attack=True))
+     c1.set_traveling(True)
+     r1 = c1.update(_world(one), 1.0)
+     if r1.skill != "normal" or not r1.reason.startswith("cast:"):
+-        raise AssertionError(f"默认移动途中应允许停下清单个目标: {r1}")
+-
+-    # 2) travel_allow_single_attack=False：1 怪不停步交还 Patrol
+-    c2 = _combat(profile=profile(travel_allow_single_attack=False, travel_stop_min_targets=2))
++        raise AssertionError(f"显式开启单目标停步后移动途中应停下清单个目标: {r1}")
++
++    # 2) 默认/关闭 travel_allow_single_attack：即使 travel_stop_min_targets=1，
++    #    1 只零散目标也不停步交还 Patrol。
++    prof_off = profile(travel_allow_single_attack=False, travel_stop_min_targets=1)
++    c2 = _combat(profile=prof_off)
++    if c2._travel_allow_single:  # noqa: SLF001
++        raise AssertionError("travel_allow_single_attack=false 应关闭单目标停步")
+     c2.set_traveling(True)
+     r2 = c2.update(_world(one), 1.0)
+     if r2.reason != "out_of_range" or r2.active:
+         raise AssertionError(f"关闭单目标停步时 1 怪应继续行进: {r2}")
+ 
+-    # 3) traveling=True 刚出招后怪闪白漏检：flash_hold 窗口内保持掌权等待恢复，
+-    #    不得被 traveling 早退截断。
+-    c3 = _combat(profile=profile())
++    # 3) 已配置逐技能伤害估算 + 刚出招后闪白漏检：flash_hold 窗口内保持掌权等待恢复，
++    #    不得被 traveling 早退截断；窗口到期后必须交还。
++    known = profile(
++        travel_allow_single_attack=True,
++        blind_recast={
++            "enabled": False,
++            "window_sec": 1.2,
++            "max_casts": 3,
++            "move_tolerance_px": 20.0,
++            "skill_damage_pct": {"normal": 40.0},
++        },
++    )
++    c3 = _combat(profile=known)
+     c3.set_traveling(True)
+     cast = c3.update(_world(one), 1.0)
+     if cast.skill != "normal":
+@@ -1185,8 +1218,87 @@
+     flashed = _monster(60.0, attackable=False, track_id=1)
+     hold = c3.update(_world([flashed]), 1.45)
+     if not hold.active or hold.reason != "hold_attack":
+-        raise AssertionError(f"traveling 刚出招后的闪白等待不得被截断: {hold}")
+-    return "traveling 默认允许清单怪/可配置最小目标数/闪白等待不被提前截断"
++        raise AssertionError(f"已知伤害估算下的闪白等待不得被截断: {hold}")
++    expired = c3.update(_world([flashed]), 1.51)
++    if expired.active:
++        raise AssertionError(f"flash_hold（与前摇取 max）到期后不得继续原地等待: {expired}")
++
++    # 4) 未知 skill_damage_pct：不得把命中目标无条件当存活，没目标时不得 hold_attack_empty；
++    #    即使目标闪白漏检，也不得被 flash_hold 拖住离台。
++    c4 = _combat(profile=profile(travel_allow_single_attack=True))
++    c4.set_traveling(True)
++    if not c4.update(_world(one), 1.0).reason.startswith("cast:"):
++        raise AssertionError("未知伤害用例应先出招")
++    gone = c4.update(_world([]), 1.45)
++    if gone.active or gone.reason in ("hold_attack_empty", "hold_attack", "teleport_eval"):
++        raise AssertionError(f"未知伤害击杀后不得无条件保留目标原地罚站: {gone}")
++
++    c5 = _combat(profile=profile(travel_allow_single_attack=True))
++    c5.set_traveling(True)
++    c5.update(_world(one), 1.0)
++    flashed_gone = c5.update(_world([flashed]), 1.45)
++    if flashed_gone.active:
++        raise AssertionError(f"未知伤害不得靠 flash_hold 拖住已无攻击目标的离台: {flashed_gone}")
++    return "默认不停零散单怪/已知伤害闪白等待不截断且与前摇并行到期/未知伤害不罚站"
++
++
++def combat_teleport_landing_and_eval() -> str:
++    """瞬移落点校验 + 落地短期评估窗；赶路瞬移不触发 recently_engaged。"""
++    tp_cfg = {
++        "enabled": True,
++        "key": "e",
++        "horizontal_dist_px": 130.0,
++        "min_confirm_dist_px": 40.0,
++        "press_sec": 0.05,
++        "press_min_sec": 0.05,
++        "press_max_sec": 0.05,
++        "confirm_sec": 0.25,
++        "cooldown_sec": 0.6,
++        "cooldown_min_sec": 0.6,
++        "cooldown_max_sec": 0.6,
++        "walk_edge_margin_px": 30.0,
++        "walk_min_dist_px": 260.0,
++        "walk_speed_scale_min": 0.8,
++        "walk_prefer_margin_px": 8.0,
++        "guard_sec": 0.35,
++        "direction_pre_hold_sec": 0.0,
++        "up_pre_hold_sec": 0.0,
++        "up_post_hold_sec": 0.0,
++    }
++    combat = _combat()
++    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
++    combat.set_teleport_config(tp_cfg)
++    combat.set_teleport_available(True)
++    far = _monster(300.0, track_id=9)
++    tp = combat.update(_world([far]), 1.0)
++    if tp.reason != "combat:teleport":
++        raise AssertionError(f"应触发追怪瞬移: {tp}")
++    if combat.recently_engaged(1.05):
++        raise AssertionError("仅瞬移（未出招）不得算作 recently_engaged，避免赶路被离台冻结")
++    # 按键 0.05s 结束；1.06 进入短期评估窗，目标暂失也不立刻交还。
++    ended = combat.update(_world([]), 1.06)
++    if not ended.active or ended.reason != "teleport_eval":
++        raise AssertionError(f"落地后目标暂失应先进入短期有效出招评估窗: {ended}")
++    # 评估窗内即使 traveling 关闭单目标停步，框内目标也应完成一次有效出招。
++    combat.set_traveling(True)
++    cast = combat.update(_world([_monster(60.0, track_id=3)]), 1.12)
++    if cast.skill != "normal" or not cast.reason.startswith("cast:"):
++        raise AssertionError(f"评估窗内 traveling 也应完成有效出招评估: {cast}")
++    # 评估窗与攻击宽限都过期且无目标后交还。
++    after = combat.update(_world([]), 1.6)
++    if after.active:
++        raise AssertionError(f"评估窗到期后仍无目标应交还 Patrol: {after}")
++
++    # 真实出招才触发 recently_engaged，窗口按 departure_quiet_sec 到期。
++    prof = _profile()
++    prof["combat"]["departure_quiet_sec"] = 0.6
++    atk = _combat(profile=prof)
++    atk.update(_world([_monster(60.0, track_id=1)]), 1.0)
++    if not atk.recently_engaged(1.1):
++        raise AssertionError("真实出招后 departure_quiet_sec 内 recently_engaged 应为 True")
++    if atk.recently_engaged(1.61):
++        raise AssertionError("超过 departure_quiet_sec 后 recently_engaged 应为 False")
++    return "落点校验拒绝无收益瞬移；落地评估窗防瞬移-交还乒乓；recently_engaged 仅认真实出招"
+ 
+ 
+ def combat_teleport_guard() -> str:
+@@ -1691,6 +1803,7 @@
+ 
+ _OFFLINE_TESTS = (
+     ("combat_teleport", combat_teleport),
++    ("combat_teleport_landing_eval", combat_teleport_landing_and_eval),
+     ("combat_teleport_job_gate", combat_teleport_job_gate),
+     ("skill_modes", skill_modes_generic),
+     ("travel_flash", travel_flash_hold_policy),
+--- a/brain/self_test.py
++++ b/brain/self_test.py
+@@ -1660,7 +1660,8 @@
+     if not d4.arrived:
+         raise AssertionError(f"超出清怪半径的远端怪不应阻塞离台推进: {d4}")
+ 
+-    # 离台清怪防抖确认窗：平台无怪也要连续确认满 platform_clear_hold_sec 才允许推进。
++    # 离台清怪防抖确认窗：平台无怪时 arrive_hold_sec 与 platform_clear_hold_sec
++    # 并行计时（取 max），不得串行叠加成 hold + clear_hold。
+     clear_hold = float(params.get("platform_clear_hold_sec", 0.0))
+     if clear_hold > 0.0:
+         p5 = Patrol(
+@@ -1672,16 +1673,43 @@
+         early = p5.update(empty, clear_hold * 0.5)
+         if early.arrived:
+             raise AssertionError(f"清空确认窗未满不得离台: {early}")
+-        late = p5.update(empty, max(hold, clear_hold) + 0.02)
++        parallel_at = max(hold, clear_hold) + 0.02
++        if parallel_at >= hold + clear_hold - 1e-6:
++            raise AssertionError("测试参数应满足并行 max 小于串行累加 hold+clear_hold")
++        late = p5.update(empty, parallel_at)
+         if not late.arrived:
+-            raise AssertionError(f"清空确认窗满后应允许离台: {late}")
+-    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端超半径目标不阻塞；离台清空防抖确认窗生效"
++            raise AssertionError(f"并行确认窗满（max 而非串行叠加）后应允许离台: {late}")
++
++    # 邻层怪（垂直偏移超出 platform_clear_y_extra_px 容差）不得阻塞离台。
++    adjacent_dy = float(params["platform_clear_center_offset_px"]) + float(
++        max(float(params["plat_y_tolerance_px"]), abs(float(params["platform_clear_center_offset_px"])))
++        + float(params["platform_clear_y_extra_px"])
++        + 8.0
++    )
++    adjacent = {
++        "dx": 10.0,
++        "dy": adjacent_dy,
++        "attackable": True,
++        "obs_age": 0.02,
++        "misses": 0,
++    }
++    p6 = Patrol(
++        [Waypoint(x=300.0, plat_id=5), Waypoint(x=100.0, plat_id=6)], params=params
++    )
++    p6.set_platform_bounds(lambda pid: (0.0, 600.0) if pid == 5 else None)
++    p6.update(replace(world, monsters=[adjacent]), 0.0)
++    d6 = p6.update(
++        replace(world, monsters=[adjacent]), max(hold, clear_hold) + 0.02
++    )
++    if not d6.arrived:
++        raise AssertionError(f"邻层怪不应阻塞离台推进: {d6} params={params}")
++    return "热点关闭仍清怪保护；闪白存活怪阻止推进；过期/远端/邻层目标不阻塞；离台确认窗并行计时生效"
+ 
+ 
+ def runtime_drop_reanchor_and_preempt() -> str:
+     """掉落到新平台：重锚同平台最近航点（带冷却防抖）；回程未发射瞬态允许原地清怪抢权。"""
+     from contracts import RoutePlan, RouteStep
+-    from motion.navigator import EXEC, Navigator, load_navigator_params
++    from motion.navigator import ALIGN, EXEC, NavResult, Navigator, load_navigator_params
+ 
+     engine = _FakeEngine()
+     service = InputService(_RecorderTransport())
+@@ -1733,8 +1761,8 @@
+     if patrol.index != idx_before:
+         raise AssertionError("无匹配航点时索引应保持不变")
+ 
+-    # 回程/行进步骤：未进入发射瞬态且非 CRESTING 时允许 Combat 原地清贴脸怪；
+-    # 一旦 launch_in_progress（已按下跳/抓绳键）则禁止抢权。
++    # 回程/行进步骤：只在长距离 ALIGN 行走且离起跳点足够远时允许 Combat 抢权；
++    # 距起跳窗很近或已进入发射瞬态（grab_runup/jumped）一律禁止。
+     step = RouteStep(
+         action="ROPE_GRAB",
+         src_plat_id=0,
+@@ -1753,15 +1781,188 @@
+     nav = Navigator(params=load_navigator_params())
+     runtime._navigator = nav
+     nav.set_plan(RoutePlan(steps=[step]))
+-    align_world = _world(200.0, y=100.0, plat_id=0)
+-    if not runtime._combat_may_preempt_runup(step, align_world):
+-        raise AssertionError("抓绳对齐/走位未发射时应允许 Combat 原地清怪")
++    nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")
++    far_world = _world(20.0, y=100.0, plat_id=0)
++    if not runtime._combat_may_preempt_runup(step, far_world):
++        raise AssertionError("抓绳长距离 align_walk（超过 align_preempt_gap_px）应允许 Combat 清怪")
++    near_world = _world(190.0, y=100.0, plat_id=0)
++    if runtime._combat_may_preempt_runup(step, near_world):
++        raise AssertionError("抓绳距起跳窗很近的微调阶段不得允许战斗抢权")
+     if nav._ctx is not None:
+         nav._ctx.jumped = True
+         nav._enter(nav._ctx, EXEC)
+-    if runtime._combat_may_preempt_runup(step, align_world):
++    if runtime._combat_may_preempt_runup(step, far_world):
+         raise AssertionError("抓绳/下跳发射瞬态不得允许战斗抢权")
+-    return "掉落新平台重锚同平台最近航点/冷却防抖/无匹配保持；回程未发射可原地清怪、发射瞬态禁抢权"
++    return "掉落新平台重锚同平台最近航点/冷却防抖/无匹配保持；长距离对齐可抢权、微调/发射瞬态禁抢权"
++
++
++def runtime_preempt_tightening() -> str:
++    """收紧起跳/抓绳/下跳抢权：只放行长距离 align_walk/down_align_walk，微调与发射瞬态禁抢权。"""
++    from types import SimpleNamespace
++
++    from motion.navigator import ALIGN, CRESTING, EXEC, NavResult, Navigator, load_navigator_params
++    from runtime import _nav_busy_for
++
++    nav = Navigator(params=load_navigator_params())
++    runtime_stub = SimpleNamespace(_navigator=nav)
++
++    def make_step(action: str, *, is_static: bool = False) -> RouteStep:
++        return RouteStep(
++            action=action,
++            src_plat_id=0,
++            dst_plat_id=1,
++            src_x=200.0,
++            src_y=100.0,
++            dst_x=260.0,
++            dst_y=100.0,
++            takeoff_range=(190.0, 210.0),
++            land_x_range=(240.0, 280.0),
++            launch_span=0.0,
++            rope_id=1 if action in ("ROPE_GRAB", "CLIMB") else None,
++            is_static=is_static,
++            cost=0.0,
++        )
++
++    def set_nav(step, state: str, reason: str, *, jumped: bool = False) -> None:
++        nav.set_plan(RoutePlan(steps=[step]))
++        if nav._ctx is not None:
++            nav._ctx.jumped = bool(jumped)
++            nav._enter(nav._ctx, state)
++        nav._last = NavResult(state, (), 0, 1, reason=reason)
++
++    far = _world(20.0, y=100.0, plat_id=0)   # 距 src_x 180px > align_preempt_gap_px
++    near = _world(150.0, y=100.0, plat_id=0)  # 距 src_x 50px < 门限
++
++    rope = make_step("ROPE_GRAB")
++    cases = (
++        (ALIGN, "align_walk", far, False, True),
++        (ALIGN, "align_walk", near, False, False),
++        (ALIGN, "align_tap", far, False, False),
++        (ALIGN, "align_coast", far, False, False),
++        (ALIGN, "align_brake", far, False, False),
++        (ALIGN, "runup_align", far, False, False),
++        (EXEC, "grab_runup", far, False, False),
++        (EXEC, "grab_jump", far, True, False),
++        (CRESTING, "grab_air", far, True, False),
++    )
++    for state, reason, world, jumped, expected in cases:
++        set_nav(rope, state, reason, jumped=jumped)
++        got = BotRuntime._combat_may_preempt_runup(runtime_stub, rope, world)
++        if got != expected:
++            raise AssertionError(
++                f"ROPE_GRAB 抢权判定错误 state={state} reason={reason} "
++                f"x={world.wx}: 期望 {expected} 实际 {got}"
++            )
++    # 角色腾空/竖直速度过大（未站稳）时即使长距离 align_walk 也禁止抢权。
++    set_nav(rope, ALIGN, "align_walk")
++    air_world = _world(20.0, y=100.0, plat_id=0)
++    air_world = replace(air_world, vy=120.0)
++    if BotRuntime._combat_may_preempt_runup(runtime_stub, rope, air_world):
++        raise AssertionError("角色未站稳（vy 超阈值）时长距离 align_walk 也不得抢权")
++
++    down = make_step("DOWN_JUMP", is_static=True)
++    down_cases = (
++        (ALIGN, "down_align_walk", far, False, True),
++        (ALIGN, "down_align_walk", near, False, False),
++        (ALIGN, "align_tap", far, False, False),
++        (ALIGN, "down_align_brake", far, False, False),
++        (EXEC, "down_hold", far, False, False),
++        (EXEC, "down_jump", far, True, False),
++    )
++    for state, reason, world, jumped, expected in down_cases:
++        set_nav(down, state, reason, jumped=jumped)
++        got = BotRuntime._combat_may_preempt_runup(runtime_stub, down, world)
++        if got != expected:
++            raise AssertionError(
++                f"DOWN_JUMP 抢权判定错误 state={state} reason={reason}: 期望 {expected} 实际 {got}"
++            )
++
++    jump = make_step("JUMP", is_static=False)
++    if not _nav_busy_for("JUMP", "ALIGN"):
++        raise AssertionError("JUMP ALIGN 应纳入默认保护，由距离门限决定是否放行抢权")
++    set_nav(jump, ALIGN, "align_walk")
++    if not BotRuntime._combat_may_preempt_runup(runtime_stub, jump, far):
++        raise AssertionError("JUMP 长距离 align_walk 应允许抢权")
++    set_nav(jump, ALIGN, "align_tap")
++    if BotRuntime._combat_may_preempt_runup(runtime_stub, jump, far):
++        raise AssertionError("JUMP 贴窗 align_tap 微调阶段不得抢权")
++    return "ROPE_GRAB/DOWN_JUMP/JUMP 仅长距离对齐可抢权；grab_runup/down_hold/align_tap/brake/runup_align 均禁抢权"
++
++
++def runtime_platform_hold_gate() -> str:
++    """离台等待门禁：仅 EXEC 发射前 + 刚真实出招 + 附近有闪白/存活怪才 hold；赶路瞬移不触发。"""
++    from types import SimpleNamespace
++
++    from motion.navigator import ALIGN, EXEC, SETTLE, NavResult, Navigator, load_navigator_params
++
++    engine = _FakeEngine()
++    service = InputService(_RecorderTransport())
++    patrol = Patrol(
++        [Waypoint(x=200.0, plat_id=0), Waypoint(x=300.0, plat_id=1)],
++        params=_params(),
++    )
++    nav = Navigator(params=load_navigator_params())
++    runtime = BotRuntime(
++        engine,
++        service,
++        patrol=patrol,
++        planner_factory=lambda map_id: PathPlanner(_simple_compiled(1)),
++        navigator=nav,
++        enable_hotkey=False,
++    )
++    combat = getattr(getattr(runtime, "_brain", None), "combat", None)
++    if combat is None:
++        raise AssertionError("测试夹具应加载 Combat")
++    quiet = float(getattr(combat, "_p", {}).get("departure_quiet_sec", 0.6))
++    walk_leave = SimpleNamespace(action="WALK", dst_plat_id=1, src_plat_id=0)
++    walk_same = SimpleNamespace(action="WALK", dst_plat_id=0, src_plat_id=0)
++    rope = SimpleNamespace(action="ROPE_GRAB", dst_plat_id=1, src_plat_id=0)
++
++    nav.set_plan(RoutePlan(steps=[RouteStep(action="WALK", src_plat_id=0, dst_plat_id=1, src_x=300.0, src_y=100.0, dst_x=700.0, dst_y=100.0)]))
++    nav._last = NavResult(EXEC, (), 0, 1, reason="walk")
++    world = _world(300.0, y=100.0, plat_id=0)
++    world.monsters = [
++        {"dx": 10.0, "dy": 30.0, "attackable": False, "obs_age": 0.2, "misses": 2}
++    ]
++    combat._last_attack_at = 10.0  # noqa: SLF001
++    combat._last_teleport_at = float("-inf")  # noqa: SLF001
++    if not runtime._combat_platform_hold_active(world, 10.1, step=walk_leave):
++        raise AssertionError("EXEC 即将离台 + 刚真实出招 + 附近闪白怪应短暂等待")
++    if not runtime._combat_platform_hold_active(world, 10.1, step=rope):
++        raise AssertionError("EXEC 即将抓绳离台 + 附近存活怪应短暂等待")
++
++    # 附近无怪：ALIGN/SETTLE/EXEC 一律不得空等 combat_hold_wait。
++    empty = replace(world, monsters=[])
++    for state in (ALIGN, SETTLE, EXEC):
++        nav._last = NavResult(state, (), 0, 1, reason="walk")
++        if runtime._combat_platform_hold_active(empty, 10.1, step=walk_leave):
++            raise AssertionError(f"无怪时 {state} 阶段不得 hold")
++    # EXEC 有怪但 ALIGN/SETTLE/同平台 WALK 仍不得等待。
++    for state in (ALIGN, SETTLE):
++        nav._last = NavResult(state, (), 0, 1, reason="walk")
++        if runtime._combat_platform_hold_active(world, 10.1, step=walk_leave):
++            raise AssertionError(f"{state} 阶段不是即将离台，不得提交 combat_hold_wait")
++    nav._last = NavResult(EXEC, (), 0, 1, reason="walk")
++    if runtime._combat_platform_hold_active(world, 10.1, step=walk_same):
++        raise AssertionError("同平台 WALK 不算离台，不得 hold")
++    # 过期漏检怪不算存活：不得 hold。
++    stale = replace(
++        world,
++        monsters=[{"dx": 10.0, "dy": 30.0, "attackable": False, "obs_age": 5.0, "misses": 99}],
++    )
++    if runtime._combat_platform_hold_active(stale, 10.1, step=walk_leave):
++        raise AssertionError("过期漏检怪不应阻塞离台")
++    # 仅赶路瞬移（_last_teleport_at）不得触发离台冻结：departure_quiet_sec 只认真实出招。
++    combat._last_attack_at = float("-inf")  # noqa: SLF001
++    combat._last_teleport_at = 20.0  # noqa: SLF001
++    if runtime._combat_platform_hold_active(world, 20.1, step=walk_leave):
++        raise AssertionError("赶路瞬移不得触发 combat_hold_wait")
++    # 真实出招保护窗到期后不再 hold。
++    combat._last_attack_at = 30.0  # noqa: SLF001
++    combat._last_teleport_at = float("-inf")  # noqa: SLF001
++    if runtime._combat_platform_hold_active(world, 30.0 + quiet + 0.05, step=walk_leave):
++        raise AssertionError("departure_quiet_sec 到期后不得继续 hold")
++    return "离台等待仅限 EXEC 发射前+真实出招+附近存活/闪白怪；无怪/ALIGN/SETTLE/同平台/赶路瞬移/过期均不 hold"
+ 
+ 
+ def patrol_start_index_generic() -> str:
+@@ -1822,6 +2023,8 @@
+     ("runtime_cross_map", runtime_cross_map_patrol_degradation),
+     ("patrol_start", patrol_start_index_generic),
+     ("patrol_clear", patrol_platform_clear),
++    ("runtime_preempt", runtime_preempt_tightening),
++    ("runtime_hold_gate", runtime_platform_hold_gate),
+     ("runtime_drop_reanchor", runtime_drop_reanchor_and_preempt),
+     ("hotkey", hotkey_dry_run),
+     ("purity", module_purity),
