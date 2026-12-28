@@ -191,6 +191,7 @@ _CLUSTER_DEFAULTS: dict[str, object] = {
     "settle_hold_sec": 0.25,
     "lure_budget_sec": 2.2,
     "lure_cooldown_sec": 1.8,
+    "lure_switch_guard_sec": 0.2,
     "use_teleport": True,
     "target_names": (),
 }
@@ -213,6 +214,8 @@ class ClusterParams:
     lure_cooldown_sec: float = 1.8
     use_teleport: bool = True
     target_names: tuple[str, ...] = ()
+    # 刚进入 cluster_lure 且目标/距离未实质变化时，禁止在保护窗内切去 aoe_reposition。
+    lure_switch_guard_sec: float = 0.2
 
     @classmethod
     def disabled(cls) -> "ClusterParams":
@@ -243,6 +246,9 @@ class ClusterParams:
                 settle_hold_sec=max(0.0, float(data["settle_hold_sec"])),
                 lure_budget_sec=max(0.0, float(data["lure_budget_sec"])),
                 lure_cooldown_sec=max(0.0, float(data["lure_cooldown_sec"])),
+                lure_switch_guard_sec=max(
+                    0.0, float(data.get("lure_switch_guard_sec", 0.2))
+                ),
                 use_teleport=bool(data["use_teleport"]),
                 target_names=tuple(
                     str(name) for name in names if str(name).strip()

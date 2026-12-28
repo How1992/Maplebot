@@ -723,6 +723,87 @@ def aoe_reposition_bounds_guard() -> str:
     return "wx 与平台一致才钳位；wx 未同步时退回无边界扫描"
 
 
+def nav_rooted_blocks_reposition_allows_cast() -> str:
+    """寻路对齐保护(nav_rooted)：禁止 AoE/聚怪/追击位移，但允许原地出招。"""
+    combat = _combat()
+    combat.set_nav_rooted(True)
+    stationary = combat.update(_world([_monster(100.0, track_id=1)]), 1.0)
+    if not stationary.active or stationary.reason != "cast:normal":
+        raise AssertionError(f"rooted 期间原地有目标应允许出招: {stationary}")
+    reposition = _combat()
+    reposition.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    reposition.set_clustering_params(
+        _cluster_params(
+            enabled=True,
+            min_cluster_size=3,
+            window_half_width_px=120.0,
+            use_teleport=False,
+        )
+    )
+    reposition.set_nav_rooted(True)
+    targets = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    blocked = reposition.update(_world(targets), 1.0)
+    if blocked.reason in ("aoe_reposition", "cluster_lure", "cluster_settle"):
+        raise AssertionError(f"rooted 期间不得发起 aoe_reposition/cluster_lure: {blocked}")
+    return "nav_rooted 禁止聚怪/AoE 走位拉离对齐窗，但允许原地正常出招"
+
+
+def cluster_lure_switch_guard() -> str:
+    """刚进入 cluster_lure 且目标/距离未实质变化时，短窗内不切去 aoe_reposition。"""
+    profile = _profile()
+    for skill in profile["combat"]["skills"]:
+        if skill["name"] == "normal":
+            skill["reach_x_px"] = 220.0
+    section = {
+        "enabled": True,
+        "min_cluster_size": 3,
+        "window_half_width_px": 100.0,
+        "dy_min_px": -40.0,
+        "dy_max_px": 80.0,
+        "edge_margin_px": 36.0,
+        "switch_hysteresis_px": 35.0,
+        "min_gain_targets": 1,
+        "settle_hold_sec": 0.1,
+        "lure_budget_sec": 1.2,
+        "lure_cooldown_sec": 1.5,
+        "lure_switch_guard_sec": 0.2,
+        "use_teleport": False,
+        "target_names": [],
+    }
+    combat = _combat(profile=profile)
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(section)
+    far = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    first = combat.update(_world(far), 1.0)
+    if first.reason != "cluster_lure":
+        raise AssertionError(f"首帧无框内技能应进入聚怪走位: {first}")
+    # 相同 track_id/name/attackable + 角色站位未变，仅目标1移动进普攻框：
+    # 这是历史上 93ms 内 cluster_lure→aoe_reposition 抖动的场景。
+    near = [
+        _monster(190.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    guarded = combat.update(_world(near), 1.05)
+    if guarded.reason == "aoe_reposition":
+        raise AssertionError(f"聚怪保护窗内目标/距离未实质变化不得切 aoe_reposition: {guarded}")
+    if not guarded.active or guarded.reason != "cast:normal":
+        raise AssertionError(f"保护窗内应回退原地普攻而非拉位: {guarded}")
+    # 保护窗（0.2s）过期后允许正常切回 AoE 走位。
+    later = combat.update(_world(near), 1.4)
+    if later.reason != "aoe_reposition":
+        raise AssertionError(f"聚怪保护窗过期后应恢复 aoe_reposition: {later}")
+    return "cluster_lure 进入后 0.2s 内目标/站位未变不切 aoe_reposition；过期恢复正常"
+
+
 # ---------------------------------------------------------------------------
 # 配置与纯度
 # ---------------------------------------------------------------------------
@@ -2097,6 +2178,8 @@ _OFFLINE_TESTS = (
     ("aoe_turn_at_stand", aoe_turn_to_best_facing),
     ("aoe_pending", aoe_reposition_when_threshold_unmet),
     ("aoe_bounds_guard", aoe_reposition_bounds_guard),
+    ("nav_rooted_cast", nav_rooted_blocks_reposition_allows_cast),
+    ("cluster_lure_guard", cluster_lure_switch_guard),
     ("config", config_loads),
     ("skill_enabled", skill_enabled_filter),
     ("reach_box", reach_box_exposed),

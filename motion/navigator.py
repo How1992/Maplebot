@@ -166,6 +166,11 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     params["down_align_brake_lead_sec"] = max(
         0.0, float(section.get("down_align_brake_lead_sec", 0.12))
     )
+    # 可选：Navigator 因 grab_lost / off_src_platform / down_jump_stalled 重规划后，
+    # 击退守卫短暂豁免，避免抓绳失败掉落的大位移被误判成被怪击退。
+    params["replan_knockback_grace_sec"] = max(
+        0.0, float(section.get("replan_knockback_grace_sec", 0.5))
+    )
     if params["settle_frames"] < 1:
         raise ValueError("navigator.settle_frames 必须 ≥ 1")
     if params["watchdog_sec"] <= 0 or params["step_timeout_sec"] <= 0:
@@ -427,6 +432,16 @@ class Navigator:
     def align_preempt_gap_px(self) -> float:
         """ALIGN 长途走位放行 Combat 抢权的距离门限（0=关闭）。"""
         return float(self._p.get("align_preempt_gap_px", 0.0))
+
+    @property
+    def replan_knockback_grace_sec(self) -> float:
+        """Navigator 重规划后击退守卫的短暂豁免时长。"""
+        return max(0.0, float(self._p.get("replan_knockback_grace_sec", 0.5)))
+
+    @property
+    def arrive_px(self) -> float:
+        """WALK 步骤水平到点容差（供组合根对齐 Patrol 热区规划目标）。"""
+        return max(0.0, float(self._p.get("arrive_px", 0.0)))
 
     def release_keys(self) -> None:
         """仅提交松键请求，不清路线；供 Combat 轻微交还时保留 RoutePlan 继续导航。"""

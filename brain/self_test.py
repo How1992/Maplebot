@@ -2050,6 +2050,489 @@ def runtime_drop_reanchor_and_preempt() -> str:
     return "掉落新平台重锚同平台最近航点/冷却防抖/无匹配保持；长距离对齐可抢权、微调/发射瞬态禁抢权"
 
 
+def patrol_landing_platform_transient() -> str:
+    """落地瞬间 platform 归属短暂为空时，用拓扑表面 Y 复核热区，避免重复规划同航点。"""
+    params = _params()
+    patrol = Patrol([Waypoint(x=100.0, plat_id=5)], params=params)
+    patrol.set_surface_lookup(lambda plat_id, x: 300.0 if int(plat_id) == 5 else None)
+    world = _world(100.0, y=300.0, plat_id=None)
+    decision = patrol.update(world, 0.0)
+    if decision.reason != "dwell":
+        raise AssertionError(f"平台归属短暂为空但高度匹配热区，应直接进入 dwell: {decision}")
+    hold = float(params["arrive_hold_sec"])
+    arrived = patrol.update(world, hold + 0.02)
+    if not arrived.arrived:
+        raise AssertionError(f"停留满 arrive_hold_sec 后应正常到达: {arrived}")
+    mismatch = _world(100.0, y=900.0, plat_id=None)
+    patrol2 = Patrol([Waypoint(x=100.0, plat_id=5)], params=params)
+    patrol2.set_surface_lookup(lambda plat_id, x: 300.0 if int(plat_id) == 5 else None)
+    if patrol2.update(mismatch, 0.0).reason == "dwell":
+        raise AssertionError("高度不匹配时不得误判到达/进入 dwell")
+    return "平台归属短暂为空时按表面 Y 复核进入 dwell，不误触发同航点空规划"
+
+
+def runtime_no_same_waypoint_replan() -> str:
+    """到达航点后的下一帧不得对同一 waypoint_index 再规划 1 步 WALK 空路线。"""
+    from motion.navigator import Navigator, load_navigator_params
+
+    compiled = _simple_compiled()
+
+    class _TopologyEngine(_FakeEngine):
+        def __init__(self, planner: PathPlanner) -> None:
+            super().__init__()
+            self._topology_source = planner.compiled
+
+        def topology(self, map_id: int | None):
+            return self._topology_source
+
+    planner = PathPlanner(compiled)
+    engine = _TopologyEngine(planner)
+    now = [1.0]
+    patrol = Patrol(
+        [Waypoint(x=100.0, plat_id=0), Waypoint(x=400.0, plat_id=0)],
+        params=_params(),
+    )
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=patrol,
+        planner_factory=lambda map_id: planner,
+        navigator=Navigator(params=load_navigator_params()),
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: now[0],
+    )
+    runtime.start()
+    # 刚落地瞬间 platform 归属为空，但 wx/wy 已落在航点热区内。
+    engine.snapshot = _snapshot(_world(100.0, y=300.0, plat_id=None), map_id=1)
+    engine.pulse()
+    if runtime.plans != 0 or runtime.navigator.plan is not None:
+        raise AssertionError(
+            f"已在热区时不应规划同航点 1 步空路线: plans={runtime.plans} plan={runtime.navigator.plan}"
+        )
+    if patrol.index != 0:
+        raise AssertionError(f"dwell 防抖未满不应推进航点，实际 index={patrol.index}")
+    now[0] += float(_params()["arrive_hold_sec"]) + 0.02
+    engine.pulse()
+    if patrol.index != 1:
+        raise AssertionError(f"dwell 到期后应推进到下一航点，实际 index={patrol.index}")
+    if runtime.plans != 1 or runtime.navigator.plan is None:
+        raise AssertionError(
+            f"只应为下一航点规划一次，实际 plans={runtime.plans} plan={runtime.navigator.plan}"
+        )
+    runtime.stop()
+    # 窄热区（radius=10 < WALK 停步容差 14）：规划目标必须略越过中心，
+    # 保证 Navigator 首次进入停步容差时角色已落在 Patrol 热区内，不产生 1 步空规划。
+    narrow_planner = PathPlanner(compiled)
+    narrow_engine = _TopologyEngine(narrow_planner)
+    narrow_now = [2.0]
+    narrow_runtime = BotRuntime(
+        narrow_engine,
+        InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=100.0, plat_id=0, radius=10.0)], params=_params()),
+        planner_factory=lambda map_id: narrow_planner,
+        navigator=Navigator(params=load_navigator_params()),
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: narrow_now[0],
+    )
+    narrow_runtime.start()
+    try:
+        narrow_engine.snapshot = _snapshot(
+            _world(0.0, y=300.0, plat_id=0), map_id=1
+        )
+        narrow_engine.pulse()
+        narrow_plan = narrow_runtime.navigator.plan
+        if narrow_plan is None or not narrow_plan.steps:
+            raise AssertionError("窄热区应向航点规划 WALK 路线")
+        stop_x = float(narrow_plan.steps[0].dst_x) - narrow_runtime.navigator.arrive_px
+        if abs(stop_x - 100.0) > 10.0 + 1e-6:
+            raise AssertionError(
+                f"窄热区首次停步点应落在热区内: stop_x={stop_x} dst_x={narrow_plan.steps[0].dst_x}"
+            )
+    finally:
+        narrow_runtime.stop()
+    return "平台归属短暂为空直接 dwell；窄热区目标对齐停步容差，无同航点 1 步重复规划"
+
+
+def runtime_reanchor_hotspot_lock() -> str:
+    """重锚成功后短暂锁住当前平台/航点，同帧/锁内不被 hotspot 覆盖到其它航点。"""
+    from motion.navigator import Navigator, load_navigator_params
+
+    hotspot = dict(load_patrol_params()["hotspot"])
+    hotspot.update(
+        {
+            "enabled": True,
+            "cluster_radius_px": 100.0,
+            "cluster_dy_px": 50.0,
+            "cluster_down_dy_px": 50.0,
+            "center_offset_px": 30.0,
+            "min_targets": 1,
+            "count_weight": 1.0,
+            "distance_weight": 0.00035,
+            "switch_margin": 0.0,
+            "skip_cooldown_sec": 5.0,
+            "target_names": [],
+        }
+    )
+    params = _params(
+        hotspot=hotspot,
+        reanchor_max_forward_frac=0.6,
+        reanchor_hotspot_lock_sec=1.5,
+    )
+    engine = _FakeEngine()
+    planner = PathPlanner(_two_tier_compiled(1))
+    patrol = Patrol(
+        [
+            Waypoint(x=100.0, plat_id=0),
+            Waypoint(x=600.0, plat_id=1),
+            Waypoint(x=900.0, plat_id=1),
+            Waypoint(x=300.0, plat_id=0),
+        ],
+        params=params,
+    )
+    now = [1.0]
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=patrol,
+        planner_factory=lambda map_id: planner,
+        navigator=Navigator(params=load_navigator_params()),
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: now[0],
+    )
+    runtime._engine_map_id = 1  # noqa: SLF001
+    world = _world(640.0, y=400.0, plat_id=1)
+    world.monsters = [
+        {
+            "cls": 4,
+            "name": "mob",
+            "score": 0.9,
+            "attackable": True,
+            "dx": 260.0,
+            "dy": 30.0,
+            "obs_age": 0.02,
+            "misses": 0,
+            "track_id": 1,
+        }
+    ]
+    if not runtime._maybe_reanchor_after_drop(world, 1.0, "off_src_platform"):  # noqa: SLF001
+        raise AssertionError("掉落到 plat1 应重锚到同平台最近前向航点")
+    if patrol.index != 1:
+        raise AssertionError(f"重锚应选 index=1，实际 {patrol.index}")
+    runtime._start_route(world, packet=None)  # noqa: SLF001
+    if patrol.index != 1:
+        raise AssertionError(
+            f"重锚后同帧不应被 hotspot 覆盖到其它航点，实际 index={patrol.index}"
+        )
+    if "switch" in str(patrol.last_hotspot_reason or ""):
+        raise AssertionError(f"重锚锁定期间不应执行 hotspot switch: {patrol.last_hotspot_reason}")
+    # 锁定时间窗过后，热点选择应恢复正常（此时可见怪簇在 index=2 x=900）。
+    now[0] = 3.0
+    runtime.navigator.set_plan(None)
+    runtime._start_route(world, packet=None)  # noqa: SLF001
+    if patrol.index != 2:
+        raise AssertionError(
+            f"重锚热点锁过期后应恢复正常 hotspot 选点 index=2，实际 {patrol.index}"
+        )
+    return "重锚锁定 1.5s 内 hotspot 不覆盖当前航点；过期后恢复热点选点"
+
+
+def runtime_grab_lost_knockback_exempt() -> str:
+    """Navigator 因 grab_lost 重规划后，下一次大位移不得误触发击退守卫。"""
+    from motion.knockback import KnockbackGuard, load_knockback_params
+    from motion.navigator import ALIGN, IDLE, REPLAN, NavResult
+
+    class _ReplanNavigator:
+        def __init__(self) -> None:
+            self.state = IDLE
+            self.plan = None
+            self._params = {"key_ttl_sec": 0.2, "replan_knockback_grace_sec": 0.5}
+            self._last = NavResult(IDLE, (), 0, 0)
+            self._replan_once = True
+
+        def reset(self) -> None:
+            self.plan = None
+            self.state = IDLE
+
+        def reset_transient_state_on_resume(self, now: float) -> None:
+            self.reset()
+
+        def update(self, world, dt: float, now=None) -> NavResult:
+            if self._replan_once:
+                self._replan_once = False
+                self.state = REPLAN
+                self._last = NavResult(REPLAN, (), 0, 1, replan=True, reason="grab_lost")
+                return self._last
+            self.state = ALIGN
+            self._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")
+            return self._last
+
+        def result(self) -> NavResult:
+            return self._last
+
+        def current_step(self):
+            return None
+
+        def set_plan(self, plan) -> None:
+            self.plan = plan
+            if plan is None:
+                self._last = NavResult(IDLE, (), 0, 0)
+
+        def launch_in_progress(self) -> bool:
+            return False
+
+        def release_keys(self) -> None:
+            pass
+
+        def recent_completed_action(self, now=None) -> str:
+            return ""
+
+    guard = KnockbackGuard(
+        load_knockback_params(
+            {
+                "enabled": True,
+                "vx_spike_px": 300.0,
+                "vy_spike_px": 260.0,
+                "max_step_px": 80.0,
+                "guard_sec": 0.2,
+                "stable_vx_px": 80.0,
+                "stable_vy_px": 80.0,
+                "stable_frames": 1,
+                "force_exit_sec": 0.25,
+                "ignore_actions": ["JUMP", "ROPE_GRAB"],
+            }
+        )
+    )
+    engine = _FakeEngine()
+    clock = [1.0]
+    nav = _ReplanNavigator()
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=100.0, plat_id=0)], params=_params()),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        navigator=nav,
+        knockback=guard,
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: clock[0],
+    )
+    runtime.start()
+    try:
+        engine.snapshot = _snapshot(_world(1000.0, y=300.0, plat_id=0), map_id=1)
+        engine.pulse()
+        if runtime._knockback_hold:  # noqa: SLF001
+            raise AssertionError("抓绳失败重规划当帧不应进入击退守卫")
+        if runtime._knockback_exempt_until < 1.0 + 0.5 - 1e-9:  # noqa: SLF001
+            raise AssertionError(
+                f"grab_lost 重规划后应记录豁免窗: {runtime._knockback_exempt_until}"  # noqa: SLF001
+            )
+        # 失败掉落大位移：豁免窗内不得触发 knockback。
+        engine.snapshot = _snapshot(_world(1500.0, y=300.0, plat_id=0, vx=400.0), map_id=1)
+        clock[0] = 1.1
+        engine.pulse()
+        if runtime._knockback_hold:  # noqa: SLF001
+            raise AssertionError("grab_lost 后 0.5s 豁免窗内不得误触发击退守卫")
+        # 豁免窗结束后的首帧也不得把豁免期位移翻旧账触发守卫。
+        engine.snapshot = _snapshot(_world(1500.0, y=300.0, plat_id=0), map_id=1)
+        clock[0] = 1.7
+        engine.pulse()
+        if runtime._knockback_hold:  # noqa: SLF001
+            raise AssertionError("豁免窗结束首帧不应回溯旧位移触发击退")
+    finally:
+        runtime.stop()
+    return "grab_lost 重规划后 0.5s 豁免大位移；豁免结束首帧基线已刷新不误触发"
+
+
+def runtime_step_preempt_starvation() -> str:
+    """关键寻路步骤被 Combat 持续抢占超时后强制放行 Navigator；对齐期禁止位移。"""
+    from motion.navigator import ALIGN, NavResult, Navigator, load_navigator_params
+
+    class _FakeCombat:
+        stand_max_vy_px = 40.0
+        last_reason = "cast:test"
+        attack_recovery_sec = 0.0
+
+        def __init__(self) -> None:
+            self.nav_rooted = False
+            self.traveling = False
+
+        def has_ready_attack(self, world, now: float) -> bool:
+            return True
+
+        def can_attack(self, world) -> bool:
+            return True
+
+        def active_action_lock(self, now: float) -> bool:
+            return False
+
+        def in_teleport_guard(self, now: float) -> bool:
+            return False
+
+        def set_nav_rooted(self, active: bool) -> None:
+            self.nav_rooted = bool(active)
+
+        def set_traveling(self, active: bool) -> None:
+            self.traveling = bool(active)
+
+        def set_potion_hold(self, active: bool) -> None:
+            pass
+
+        def release_control(self) -> None:
+            pass
+
+    class _PriorityBrain:
+        owner = "Patrol"
+        handover_resets_nav = True
+        buff = None
+
+        def __init__(self) -> None:
+            self.combat = _FakeCombat()
+            self.last_nav_busy: bool | None = None
+            self.calls = 0
+
+        def update(
+            self,
+            world,
+            now: float,
+            dt: float = 0.0,
+            *,
+            nav_state: str = "",
+            nav_busy: bool = False,
+        ):
+            self.calls += 1
+            self.last_nav_busy = bool(nav_busy)
+            if nav_busy:
+                previous = self.owner
+                self.owner = "Patrol"
+                return BrainDecision(
+                    owner="Patrol",
+                    request=None,
+                    reason="patrol",
+                    handover_from="Combat" if previous == "Combat" else None,
+                )
+            self.owner = "Combat"
+            combat_decision = CombatDecision(
+                True, KeyRequest((), COMBAT, 0.2), "cast:test"
+            )
+            return BrainDecision(
+                owner="Combat",
+                request=combat_decision.request,
+                reason="combat:cast:test",
+                combat=combat_decision,
+            )
+
+        def reset(self) -> None:
+            self.owner = "Patrol"
+
+    class _CountingNavigator(Navigator):
+        def __init__(self, params: dict) -> None:
+            super().__init__(params=params)
+            self.updates = 0
+
+        def update(self, world, dt: float, now: float | None = None):
+            self.updates += 1
+            return super().update(world, dt, now=now)
+
+    for action, reason, static in (
+        ("ROPE_GRAB", "align_walk", False),
+        ("DOWN_JUMP", "down_align_walk", True),
+    ):
+        engine = _FakeEngine()
+        brain = _PriorityBrain()
+        nav = _CountingNavigator(load_navigator_params())
+        now = [1.0]
+        patrol = Patrol(
+            [Waypoint(x=900.0, plat_id=0)],
+            params=dict(_params(), route_preempt_max_sec=0.2),
+        )
+        runtime = BotRuntime(
+            engine,
+            InputService(_RecorderTransport()),
+            patrol=patrol,
+            planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+            navigator=nav,
+            brain=brain,
+            enable_safety=False,
+            enable_event=False,
+            enable_buff=False,
+            enable_watchdog=False,
+            enable_override=False,
+            enable_hotkey=False,
+            clock=lambda: now[0],
+        )
+        step = RouteStep(
+            action=action,
+            src_plat_id=0,
+            dst_plat_id=1,
+            src_x=200.0,
+            src_y=300.0,
+            dst_x=260.0,
+            dst_y=100.0,
+            takeoff_range=(195.0, 205.0),
+            land_x_range=(255.0, 265.0),
+            launch_span=0.0,
+            rope_id=1 if action == "ROPE_GRAB" else None,
+            is_static=static,
+            cost=0.0,
+        )
+        nav.set_plan(RoutePlan(steps=[step]))
+        nav._last = NavResult(ALIGN, (), 0, 1, reason=reason)  # noqa: SLF001
+        runtime._engine_map_id = 1  # noqa: SLF001
+        runtime.start()
+        world = _world(20.0, y=300.0, plat_id=0)
+        engine.snapshot = _snapshot(world, map_id=1)
+        try:
+            for index in range(5):
+                now[0] = 1.0 + index * 0.05
+                engine.pulse()
+                if nav.updates != 0:
+                    raise AssertionError(
+                        f"{action}: 抢占累计未超限前不应放行 Navigator，updates={nav.updates}"
+                    )
+                if brain.combat.nav_rooted is not True:
+                    raise AssertionError(
+                        f"{action}: 对齐地面阶段应 rooted 禁止走位拉离起跳窗"
+                    )
+            now[0] = 1.25
+            engine.pulse()
+            if nav.updates < 1:
+                raise AssertionError(f"{action}: 抢占超限后应强制放行 Navigator")
+            if brain.last_nav_busy is not True:
+                raise AssertionError(f"{action}: 超限后应传 nav_busy=True 禁止 Combat 抢占")
+            if runtime.navigator.plan is None:
+                raise AssertionError(f"{action}: 强制放行应保留当前路线，不整条重置")
+            if runtime._step_preempt_elapsed < 0.2 - 1e-9:  # noqa: SLF001
+                raise AssertionError(
+                    f"{action}: 累计抢占时长统计不足: {runtime._step_preempt_elapsed}"  # noqa: SLF001
+                )
+        finally:
+            runtime.stop()
+    return "ROPE_GRAB/DOWN_JUMP 被抢占累计超 0.2s 后强制 nav_busy=True 放行；对齐期 rooted 禁止拉位"
+
+
 def runtime_preempt_tightening() -> str:
     """收紧起跳/抓绳/下跳抢权：只放行长距离 align_walk/down_align_walk，微调与发射瞬态禁抢权。"""
     from types import SimpleNamespace
@@ -2485,6 +2968,11 @@ _TESTS = (
     ("runtime_hold_gate", runtime_platform_hold_gate),
     ("runtime_walk_tp_suppress", runtime_walk_teleport_suppression),
     ("runtime_drop_reanchor", runtime_drop_reanchor_and_preempt),
+    ("patrol_landing_transient", patrol_landing_platform_transient),
+    ("runtime_no_dup_plan", runtime_no_same_waypoint_replan),
+    ("runtime_reanchor_lock", runtime_reanchor_hotspot_lock),
+    ("runtime_grab_exempt", runtime_grab_lost_knockback_exempt),
+    ("runtime_preempt_starvation", runtime_step_preempt_starvation),
     ("hotkey", hotkey_dry_run),
     ("purity", module_purity),
 )

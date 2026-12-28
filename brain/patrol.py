@@ -171,6 +171,15 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     params["reanchor_max_forward_frac"] = max(
         0.0, float(section.get("reanchor_max_forward_frac", 0.25))
     )
+    # 重锚成功后短暂锁定当前航点，防止同帧/紧接着的 hotspot 选点把它覆盖到别的平台航点。
+    params["reanchor_hotspot_lock_sec"] = max(
+        0.0, float(section.get("reanchor_hotspot_lock_sec", 1.5))
+    )
+    # 关键寻路步骤（抓绳/下跳/瞬移等）被 Combat 持续抢占超过该上限时，
+    # runtime 临时禁止 monster_priority 抢权，强制放行 Navigator 完成当前步骤。
+    params["route_preempt_max_sec"] = max(
+        0.0, float(section.get("route_preempt_max_sec", 3.0))
+    )
     return params
 
 
@@ -262,6 +271,12 @@ class Patrol:
         )
         self._reanchor_burst_max = max(
             0, int(self._params.get("reanchor_burst_max", 2))
+        )
+        self._reanchor_hotspot_lock_sec = max(
+            0.0, float(self._params.get("reanchor_hotspot_lock_sec", 1.5))
+        )
+        self._route_preempt_max_sec = max(
+            0.0, float(self._params.get("route_preempt_max_sec", 3.0))
         )
         self._last_reanchor_ts = float("-inf")
         self._reanchor_history: list[float] = []
@@ -436,6 +451,15 @@ class Patrol:
     @property
     def reanchor_burst_max(self) -> int:
         return self._reanchor_burst_max
+
+    @property
+    def reanchor_hotspot_lock_sec(self) -> float:
+        return self._reanchor_hotspot_lock_sec
+
+    @property
+    def route_preempt_max_sec(self) -> float:
+        """关键寻路步骤允许被 Combat 持续抢占的上限（0=关闭防饿死）。"""
+        return self._route_preempt_max_sec
 
     def reanchor_to_platform(self, world: WorldState, now: float | None = None) -> bool:
         """掉落到新平台后：优先重锚到当前进度之后、前向距离合理的同平台航点。
@@ -729,11 +753,14 @@ class Patrol:
 
     # ---- 每帧判定 -------------------------------------------------------
 
-    def update(self, world: WorldState, now: float) -> PatrolDecision:
+    def update(
+        self, world: WorldState, now: float, *, allow_hotspot: bool = True
+    ) -> PatrolDecision:
         """判定是否到达；到达则推进到下一个航点。
 
         开启 ``hotspot`` 后，在行进途中若当前可见怪物簇出现明显更密集的可达候选点，
         会切换目标（仅改目标索引，不产生任何按键）；没有可见目标时保持原顺序巡逻。
+        ``allow_hotspot=False`` 用于掉落重锚后的短暂锁定，跳过本次热点改写。
         """
         self._last_now = float(now)
         self._last_world = world
@@ -766,7 +793,7 @@ class Patrol:
             self._dwell_since = None
             self._clear_since = None
             self._zone_since = None
-            if self.hotspot_enabled:
+            if self.hotspot_enabled and allow_hotspot:
                 scores = self._score_hotspots(world, float(now))
                 best = self._pick_hotspot(scores)
                 if best is not None and best != self._index:
@@ -829,7 +856,7 @@ class Patrol:
         self._clear_since = None
         self._zone_since = None
         self._consecutive_skip = 0
-        if self.hotspot_enabled:
+        if self.hotspot_enabled and allow_hotspot:
             scores = self._score_hotspots(world, float(now))
             next_idx = self._pick_hotspot(scores, exclude=self._index)
             if next_idx is not None:
@@ -898,10 +925,12 @@ class Patrol:
             if world.plat_id is not None:
                 if world.plat_id != waypoint.plat_id:
                     return False
-            elif waypoint.y is not None and abs(world.wy - waypoint.y) > self._ytol:
-                return False
-            elif waypoint.y is None:
-                return False
+            else:
+                # 下跳/落地瞬间平台归属可能短暂为空：用航点/拓扑表面 Y 复核高度，
+                # 避免刚在热区落稳却又规划出同航点 1 步 WALK->SETTLE->IDLE 空路线。
+                surface_y = self._waypoint_surface_y(waypoint, world)
+                if surface_y is None or abs(world.wy - surface_y) > self._ytol:
+                    return False
         elif waypoint.y is not None and abs(world.wy - waypoint.y) > self._ytol:
             return False
         return True

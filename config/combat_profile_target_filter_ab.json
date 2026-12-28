@@ -4,7 +4,7 @@
     "lateral_deadband_px": 6.0,
     "above_min_px": 24.0,
     "below_min_px": 24.0,
-    "max_obs_age_sec": 1.05,
+    "max_obs_age_sec": 0.5,
     "max_misses": 30,
     "require_usable_for_attack": true,
     "anchor_retain_sec": 0.0,
@@ -103,6 +103,7 @@
       "settle_hold_sec": 0.1,
       "lure_budget_sec": 1.2,
       "lure_cooldown_sec": 1.8,
+      "lure_switch_guard_sec": 0.2,
       "use_teleport": true,
       "target_names": [
         "大幽灵",

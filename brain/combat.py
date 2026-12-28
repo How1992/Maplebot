@@ -280,6 +280,11 @@ class Combat:
         self._cluster_until = 0.0
         self._cluster_settle_until = 0.0
         self._cluster_abort_until = 0.0
+        # 刚进入 cluster_lure 时的目标/站位快照，用于短窗内阻止切去 aoe_reposition。
+        self._cluster_lure_started_at = 0.0
+        self._cluster_lure_stand_x = 0.0
+        self._cluster_lure_player_cx = 0.0
+        self._cluster_lure_target_ids: tuple[tuple[int, str, bool], ...] = ()
         # 出招后受击闪白/角色被技能特效遮挡时目标会短暂不可攻击：
         # 仅在原地未移动且按估算伤害尚未击杀时允许续放同一技能，避免空挥尸体。
         blind = self._params.get("blind_recast")
@@ -487,6 +492,10 @@ class Combat:
         self._cluster_world_x = None
         self._cluster_until = 0.0
         self._cluster_settle_until = 0.0
+        self._cluster_lure_started_at = 0.0
+        self._cluster_lure_stand_x = 0.0
+        self._cluster_lure_player_cx = 0.0
+        self._cluster_lure_target_ids = ()
 
     @property
     def last_skill(self) -> str:
@@ -1492,6 +1501,10 @@ class Combat:
         """
         if self._nav_rooted:
             return None, None
+        if self._cluster_lure_switch_guard_active(world, targets, now):
+            # 刚进入聚怪走位且目标/距离未发生实质变化：短窗内不要切去 AoE 走位，
+            # 避免两套走位在 100ms 内来回拉扯把角色拽离起跳窗/怪堆。
+            return None, None
         if now < self._aoe_abort_until:
             self._aoe_until = 0.0
             return None, None
@@ -1922,6 +1935,7 @@ class Combat:
         if plan is None:
             self._clear_cluster_transient()
             return None
+        self._mark_cluster_lure_started(targets, player_cx, float(plan.stand_x), now)
         delta = float(plan.stand_x) - float(player_cx)
         arrive_tol = max(float(self._p["turn_deadband_px"]), 16.0)
         if abs(delta) <= arrive_tol:
@@ -1981,6 +1995,51 @@ class Combat:
         return self._decision(
             True, request, "cluster_lure", aoe_stand_x=float(plan.stand_x)
         )
+
+    @staticmethod
+    def _cluster_target_signature(
+        targets: list[MonsterTarget],
+    ) -> tuple[tuple[int, str, bool], ...]:
+        return tuple(
+            sorted((int(t.track_id), str(t.name), bool(t.attackable)) for t in targets)
+        )
+
+    def _mark_cluster_lure_started(
+        self,
+        targets: list[MonsterTarget],
+        player_cx: float,
+        stand_x: float,
+        now: float,
+    ) -> None:
+        if self._cluster_lure_started_at > 0.0:
+            return
+        self._cluster_lure_started_at = float(now)
+        self._cluster_lure_stand_x = float(stand_x)
+        self._cluster_lure_player_cx = float(player_cx)
+        self._cluster_lure_target_ids = self._cluster_target_signature(targets)
+
+    def _cluster_lure_switch_guard_active(
+        self,
+        world: WorldState,
+        targets: list[MonsterTarget],
+        now: float,
+    ) -> bool:
+        """刚进入 cluster_lure 且目标/距离未实质变化时，短窗内禁止切去 aoe_reposition。"""
+        guard = max(0.0, float(self._cluster_params.lure_switch_guard_sec))
+        if guard <= 0.0 or self._cluster_lure_started_at <= 0.0:
+            return False
+        if float(now) - self._cluster_lure_started_at >= guard - 1e-9:
+            return False
+        if self._cluster_target_signature(targets) != self._cluster_lure_target_ids:
+            return False
+        player_cx = _player_cx(targets)
+        if player_cx is None:
+            return False
+        move_tol = max(
+            float(self._cluster_params.switch_hysteresis_px),
+            float(self._p.get("turn_deadband_px", 12.0)),
+        )
+        return abs(float(player_cx) - self._cluster_lure_player_cx) <= move_tol + 1e-9
 
     # ---- 输出 -----------------------------------------------------------
 

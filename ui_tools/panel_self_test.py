@@ -2350,9 +2350,13 @@ def teleport_ui_settings() -> str:
                 raise AssertionError("法师系职业（牧师 230）应显示瞬移设置")
             if panel._teleport_enabled_check.isChecked():
                 raise AssertionError("物理配置默认关闭时 UI 瞬移开关应为关闭")
-            if panel._teleport_key_edit.text() != "e":
+            expected_default_key = str(
+                (physics.get("teleport") or {}).get("key") or ""
+            ).strip().lower()
+            if panel._teleport_key_edit.text() != expected_default_key:
                 raise AssertionError(
-                    f"应从物理配置载入默认瞬移按键: {panel._teleport_key_edit.text()!r}"
+                    f"应从物理配置载入默认瞬移按键: {panel._teleport_key_edit.text()!r} "
+                    f"!= {expected_default_key!r}"
                 )
             if panel._teleport_key_edit.isEnabled():
                 raise AssertionError("未勾选启用前瞬移按键输入应禁用")

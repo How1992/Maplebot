@@ -145,6 +145,15 @@ _NAV_BUSY_ACTIONS = _BASE_NAV_BUSY_ACTIONS | _MOBILITY_ACTIONS
 _PRESERVABLE_ROUTE_ACTIONS = frozenset(
     {"WALK", "JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "ROPE_CHAIN"}
 ) | _MOBILITY_ACTIONS
+# 关键寻路步骤：地面 ALIGN/EXEC 阶段允许打怪优先，但持续被 Combat 抢占超时后
+# 必须临时禁止 monster_priority 抢权，强制放行 Navigator 完成动作。
+_KEY_PREEMPT_ROUTE_ACTIONS = frozenset(
+    {"ROPE_GRAB", "ROPE_CHAIN", "DOWN_JUMP", "TELEPORT"}
+)
+# Navigator 因这些动作失败重规划后，击退守卫短暂豁免，避免失败掉落被误判为击退。
+_KNOCKBACK_REPLAN_EXEMPT_REASONS = frozenset(
+    {"grab_lost", "off_src_platform", "down_jump_stalled"}
+)
 
 
 def _payload_text(payload) -> str:
@@ -553,6 +562,17 @@ class BotRuntime:
         self._reanchor_platform_at: dict[int, float] = {}
         # 跨平台连续重锚时间窗：短时间多次重锚（相邻平台互踢）严格节流。
         self._reanchor_window: list[float] = []
+        # 重锚后的短暂热点锁定：锁住当前平台/航点索引，防止同帧被 hotspot 覆盖。
+        self._reanchor_lock_until = 0.0
+        self._reanchor_lock_plat: int | None = None
+        self._reanchor_lock_index: int | None = None
+        # 重锚后的首次 _start_route 必须跳过 hotspot 改写（不依赖时钟同源，兼容测试注入）。
+        self._reanchor_lock_pending = False
+        # Navigator 失败重规划后的击退守卫豁免截止时刻。
+        self._knockback_exempt_until = 0.0
+        # 当前关键寻路步骤被 Combat 持续抢占的累计时长与步骤标识。
+        self._step_preempt_key: tuple | None = None
+        self._step_preempt_elapsed = 0.0
         # 是否正在用空 COMBAT 请求兜住“Brain 已交还 Patrol、但 Combat 前摇/瞬移锁仍在”的窗口。
         self._combat_action_lock_hold = False
         self._last_patrol_index = -1
@@ -1050,6 +1070,53 @@ class BotRuntime:
                 else:
                     _LOG.info("command", command.kind)
         self.command_log = self.command_log[-20:]
+
+    def _potion_hold_log_fields(self, world: WorldState, decision) -> dict:
+        """potion_hold 日志补充触发类型（HP/MP）与当前血蓝百分比。"""
+        info: dict = {}
+        safety = self._safety
+        if safety is not None:
+            state_fn = getattr(safety, "state", None)
+            if callable(state_fn):
+                try:
+                    state = state_fn()
+                except Exception:
+                    state = {}
+                if isinstance(state, dict):
+                    raw = state.get("last_potion")
+                    if isinstance(raw, dict) and raw:
+                        info = raw
+                    elif state.get("potion"):
+                        info = {"kind": state.get("potion")}
+            if not info:
+                direct = getattr(safety, "last_potion_info", None)
+                if isinstance(direct, dict):
+                    info = dict(direct)
+        kind = str(info.get("kind") or "").strip().upper()
+        bar = getattr(world, "status_bar", None)
+        hp = getattr(bar, "hp_pct", None) if bar is not None else None
+        mp = getattr(bar, "mp_pct", None) if bar is not None else None
+        if hp is None:
+            hp = info.get("hp")
+        if mp is None:
+            mp = info.get("mp")
+
+        def _fmt(value):
+            try:
+                return round(float(value), 1)
+            except (TypeError, ValueError):
+                return "-"
+
+        fields = {
+            "potion_kind": kind or "-",
+            "hp_pct": _fmt(hp),
+            "mp_pct": _fmt(mp),
+        }
+        if info.get("value") is not None:
+            fields["potion_value_pct"] = _fmt(info.get("value"))
+        if info.get("threshold") is not None:
+            fields["potion_threshold_pct"] = _fmt(info.get("threshold"))
+        return fields
 
     def _log_once(
         self,
@@ -1984,8 +2051,142 @@ class BotRuntime:
             except Exception as stop_exc:  # 急停本身出错也不能让异常逃出感知线程
                 print(f"[error] emergency_stop failed: {type(stop_exc).__name__}: {stop_exc}")
 
+    @staticmethod
+    def _route_step_preempt_token(step) -> tuple | None:
+        if step is None:
+            return None
+        action = str(getattr(step, "action", "") or "")
+        if action not in _KEY_PREEMPT_ROUTE_ACTIONS:
+            return None
+
+        def _num(name):
+            try:
+                return round(float(getattr(step, name, None)), 1)
+            except (TypeError, ValueError):
+                return None
+
+        return (
+            action,
+            getattr(step, "src_plat_id", None),
+            getattr(step, "dst_plat_id", None),
+            _num("src_x"),
+            _num("dst_x"),
+            getattr(step, "rope_id", None),
+        )
+
+    def _route_preempt_max_sec(self) -> float:
+        patrol = self._patrol
+        value = getattr(patrol, "route_preempt_max_sec", None)
+        if value is not None:
+            try:
+                return max(0.0, float(value))
+            except (TypeError, ValueError):
+                pass
+        params = getattr(patrol, "_params", {}) or {}
+        try:
+            return max(0.0, float(params.get("route_preempt_max_sec", 3.0)))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _step_preempt_starved(
+        self,
+        world: WorldState | None,
+        *,
+        step=None,
+        nav_state: str | None = None,
+    ) -> bool:
+        """当前关键寻路步骤被 Combat 累计抢占超时，应临时禁止 monster_priority。"""
+        navigator = self._navigator
+        if step is None:
+            step_fn = getattr(navigator, "current_step", None)
+            if callable(step_fn):
+                try:
+                    step = step_fn()
+                except Exception:
+                    step = None
+        token = self._route_step_preempt_token(step)
+        if token is None or token != self._step_preempt_key:
+            return False
+        limit = self._route_preempt_max_sec()
+        if limit <= 0.0 or self._step_preempt_elapsed < limit - 1e-9:
+            return False
+        state = (
+            str(getattr(navigator, "state", "") or "")
+            if nav_state is None
+            else str(nav_state)
+        )
+        if state not in ("ALIGN", "EXEC"):
+            return False
+        if world is None or world.plat_id is None or world.rope_id is not None:
+            return False
+        launch_fn = getattr(navigator, "launch_in_progress", None)
+        if callable(launch_fn):
+            try:
+                if launch_fn():
+                    return False
+            except Exception:
+                return False
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        try:
+            max_vy = float(getattr(combat, "stand_max_vy_px", 40.0))
+        except (TypeError, ValueError):
+            max_vy = 40.0
+        try:
+            return abs(float(world.vy)) <= max_vy
+        except (TypeError, ValueError):
+            return False
+
+    def _knockback_replan_grace_sec(self) -> float:
+        navigator = self._navigator
+        value = getattr(navigator, "replan_knockback_grace_sec", None)
+        if value is not None:
+            try:
+                return max(0.0, float(value))
+            except (TypeError, ValueError):
+                pass
+        params = getattr(navigator, "_params", {}) or {}
+        try:
+            return max(0.0, float(params.get("replan_knockback_grace_sec", 0.5)))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _reanchor_hotspot_lock_sec(self) -> float:
+        patrol = self._patrol
+        value = getattr(patrol, "reanchor_hotspot_lock_sec", None)
+        if value is not None:
+            try:
+                return max(0.0, float(value))
+            except (TypeError, ValueError):
+                pass
+        params = getattr(patrol, "_params", {}) or {}
+        try:
+            return max(0.0, float(params.get("reanchor_hotspot_lock_sec", 1.5)))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _reanchor_hotspot_lock_active(self, world: WorldState, now: float) -> bool:
+        if float(now) >= float(self._reanchor_lock_until):
+            return False
+        patrol_index = getattr(self._patrol, "index", None)
+        if (
+            self._reanchor_lock_index is not None
+            and patrol_index is not None
+            and int(patrol_index) != int(self._reanchor_lock_index)
+        ):
+            return False
+        if (
+            self._reanchor_lock_plat is not None
+            and world.plat_id is not None
+            and int(world.plat_id) != int(self._reanchor_lock_plat)
+        ):
+            return False
+        return True
+
     def _monster_first_preempt_allowed(self, world: WorldState | None, now: float) -> bool:
         """打怪优先于寻路：站稳且范围内有立即可出招目标时允许抢占地面路线步骤。"""
+        if self._step_preempt_starved(world):
+            return False
         if world is None or world.plat_id is None or world.rope_id is not None:
             return False
         navigator = self._navigator
@@ -2190,6 +2391,13 @@ class BotRuntime:
             if self._buff_active:
                 self._cancel_buff(now, "map_change")
             self._knockback_hold = False
+            self._knockback_exempt_until = 0.0
+            self._reanchor_lock_until = 0.0
+            self._reanchor_lock_plat = None
+            self._reanchor_lock_index = None
+            self._reanchor_lock_pending = False
+            self._step_preempt_key = None
+            self._step_preempt_elapsed = 0.0
             if self._knockback is not None:
                 self._knockback.reset()
         self._sync_map(snapshot.map_id)
@@ -2230,8 +2438,20 @@ class BotRuntime:
             step=step,
             recent_completed_action=recent_action,
         )
-        if not self._knockback_hold and self._knockback is not None:
+        knockback_exempt = float(now) < float(self._knockback_exempt_until)
+        if knockback_exempt and not self._knockback_hold and self._knockback is not None:
+            # 抓绳失败/站错平台等下跳失败重规划后，角色正掉落/失衡；豁免期内持续刷新
+            # 击退守卫基线，避免失败位移被误判为 `knockback action= nav_state=IDLE`。
+            reset_guard = getattr(self._knockback, "reset", None)
+            if callable(reset_guard):
+                reset_guard()
+        if (
+            not self._knockback_hold
+            and self._knockback is not None
+            and not knockback_exempt
+        ):
             if self._knockback.observe(world, now, step_action):
+                self._knockback_exempt_until = 0.0
                 if self._buff_active:
                     self._cancel_buff(now, "knockback")
                 self._knockback_hold = True
@@ -2312,22 +2532,62 @@ class BotRuntime:
             and nav_result_reason not in _AIRBORNE_ACTION_REASONS
             and not launching
         )
+        # 关键寻路步骤被 Combat 持续抢占的累计时长：超过配置上限后临时禁止
+        # monster_priority 抢权，强制放行 Navigator 完成抓绳/下跳/瞬移。
+        preempt_token = self._route_step_preempt_token(step)
+        if preempt_token != self._step_preempt_key:
+            self._step_preempt_key = preempt_token
+            self._step_preempt_elapsed = 0.0
+        preempt_phase = bool(
+            preempt_token is not None
+            and nav_state_text in ("ALIGN", "EXEC")
+            and grounded_now
+        )
+        preempt_limit = self._route_preempt_max_sec()
+        preempt_starved = bool(
+            preempt_phase
+            and preempt_limit > 0.0
+            and self._step_preempt_elapsed >= preempt_limit - 1e-9
+        )
+        if preempt_starved:
+            monster_priority = False
+            self._log_once(
+                "route_preempt_starved",
+                str(preempt_token),
+                WARN,
+                "nav",
+                "关键寻路步骤被战斗抢占超时，临时禁止 Combat 抢占",
+                action=step_action,
+                elapsed=round(float(self._step_preempt_elapsed), 2),
+                limit=round(float(preempt_limit), 2),
+            )
         monster_priority = False
-        if grounded_now:
+        if grounded_now and not preempt_starved:
             monster_priority = self._monster_first_preempt_allowed(world, now)
         # 爬绳/跳跃/瞬移/下跳/走边等关键寻路动作进行中：真正发射/空中/挂绳阶段禁止
         # Combat 追击/走位/瞬移带离路线；但仍站在平台上且尚未发射时，打怪优先。
+        # 抓绳/下跳对齐期间仅允许原地出招，禁止 aoe_reposition/cluster_lure/chase
+        # 等位移动作把角色拉离起跳窗。
+        align_guard = bool(
+            step_action in ("ROPE_GRAB", "DOWN_JUMP")
+            and nav_state_text in ("ALIGN", "EXEC")
+            and grounded_now
+        )
         nav_rooted = (
-            step_action
-            in ("ROPE_GRAB", "ROPE_CHAIN", "JUMP", "DOWN_JUMP", "CLIMB", "CLIMB_DOWN", "TELEPORT", "DROP")
-            and nav_state_text in ("ALIGN", "EXEC", "CRESTING")
-            and (
-                launching
-                or nav_state_text == CRESTING
-                or world.plat_id is None
-                or world.rope_id is not None
-                or not grounded_now
+            (
+                step_action
+                in ("ROPE_GRAB", "ROPE_CHAIN", "JUMP", "DOWN_JUMP", "CLIMB", "CLIMB_DOWN", "TELEPORT", "DROP")
+                and nav_state_text in ("ALIGN", "EXEC", "CRESTING")
+                and (
+                    launching
+                    or nav_state_text == CRESTING
+                    or world.plat_id is None
+                    or world.rope_id is not None
+                    or not grounded_now
+                )
             )
+            or align_guard
+            or preempt_starved
         )
         rooted_setter = getattr(combat, "set_nav_rooted", None)
         if callable(rooted_setter):
@@ -2365,12 +2625,23 @@ class BotRuntime:
                     nav_busy = True
             except Exception:
                 pass
+        if preempt_starved:
+            # 超时后必须无条件放开 Navigator；即使原本 nav_busy=False 的 TELEPORT/ROPE_CHAIN
+            # ALIGN 阶段也不能再被 Combat 抢走。
+            nav_busy = True
         combat_locked_before = _combat_action_lock_active(combat, now)
         decision = (
             self._brain.update(world, now, dt, nav_state=nav_state, nav_busy=nav_busy)
             if self._brain is not None
             else None
         )
+        if (
+            decision is not None
+            and decision.is_combat
+            and preempt_phase
+            and not preempt_starved
+        ):
+            self._step_preempt_elapsed += max(0.0, float(dt))
         if decision is not None and self._brain is not None:
             live_reason = str(
                 getattr(getattr(self._brain, "combat", None), "last_reason", "") or ""
@@ -2379,9 +2650,14 @@ class BotRuntime:
                 combat_decision = getattr(decision, "combat", None)
                 skill = str(getattr(combat_decision, "skill", "") or "")
                 stand_x = getattr(combat_decision, "aoe_stand_x", None)
+                potion_fields: dict = {}
+                log_value = live_reason
+                if live_reason == "potion_hold":
+                    potion_fields = self._potion_hold_log_fields(world, decision)
+                    log_value = f"potion_hold:{potion_fields.get('potion_kind', '-')}"
                 self._log_once(
                     "combat_action",
-                    live_reason,
+                    log_value,
                     INFO,
                     "combat",
                     "战斗动作切换",
@@ -2390,6 +2666,7 @@ class BotRuntime:
                     skill=skill or "-",
                     aoe_stand_x=None if stand_x is None else round(float(stand_x), 1),
                     handover_from=decision.handover_from or "-",
+                    **potion_fields,
                 )
             self._log_feature_states(
                 now, getattr(self._brain, "combat", None), decision, nav_reason
@@ -2430,7 +2707,11 @@ class BotRuntime:
             # 只松键并放行 NAV 继续，避免整条路线被无意义重置。
             exit_combat = getattr(decision, "combat", None)
             exit_reason = str(getattr(exit_combat, "reason", "") or "")
-            preserve_route = self._can_preserve_route_on_handover(world, decision)
+            if preempt_starved and decision.handover_from == "Combat" and not exit_reason:
+                exit_reason = "preempt_starved"
+            preserve_route = bool(
+                preempt_starved and decision.handover_from == "Combat"
+            ) or self._can_preserve_route_on_handover(world, decision)
             if preserve_route:
                 release_fn = getattr(self._navigator, "release_keys", None)
                 if callable(release_fn):
@@ -2594,6 +2875,12 @@ class BotRuntime:
                 self._planner.note_failure(step)
             if self._safety is not None:
                 self._safety.note_replan(now)
+            if result.reason in _KNOCKBACK_REPLAN_EXEMPT_REASONS:
+                grace = self._knockback_replan_grace_sec()
+                if grace > 0.0:
+                    self._knockback_exempt_until = max(
+                        self._knockback_exempt_until, float(now) + grace
+                    )
             self._navigator.set_plan(None)
             if result.reason == "off_src_platform":
                 self._maybe_reanchor_after_drop(world, now, "off_src_platform")
@@ -3134,6 +3421,12 @@ class BotRuntime:
             return False
         self._last_reanchor_at = float(now)
         self._reanchor_platform_at[plat_id] = float(now)
+        lock_sec = self._reanchor_hotspot_lock_sec()
+        if lock_sec > 0.0:
+            self._reanchor_lock_until = float(now) + lock_sec
+            self._reanchor_lock_plat = int(world.plat_id)
+            self._reanchor_lock_index = int(patrol.index)
+            self._reanchor_lock_pending = True
         if burst_window > 0.0:
             cutoff = float(now) - burst_window
             self._reanchor_window = [t for t in self._reanchor_window if t > cutoff]
@@ -3165,7 +3458,17 @@ class BotRuntime:
                     pass
             self._waypoint_start_pending = False
         self._scope_patrol_to_reachable(world)
-        decision = self._patrol.update(world, self._clock())
+        now = self._clock()
+        allow_hotspot = not (
+            self._reanchor_lock_pending
+            or self._reanchor_hotspot_lock_active(world, now)
+        )
+        try:
+            decision = self._patrol.update(world, now, allow_hotspot=allow_hotspot)
+        except TypeError:
+            # 兼容离线测试桩/旧 Patrol 签名：不支持 allow_hotspot 时退回旧调用。
+            decision = self._patrol.update(world, now)
+        self._reanchor_lock_pending = False
         if decision.exhausted:
             if str(getattr(decision, "reason", "") or "") == "no_waypoint":
                 self._log_once(
@@ -3200,7 +3503,6 @@ class BotRuntime:
             )
             return False
         if self._patrol.index != self._wp_log_index:
-            now = self._clock()
             span = now - self._wp_log_at if self._wp_log_at > 0.0 else 0.0
             self._wp_log_index = self._patrol.index
             self._wp_log_at = now
@@ -3269,15 +3571,24 @@ class BotRuntime:
         radius = waypoint.radius if waypoint.radius is not None else float(
             getattr(self._patrol, "arrive_radius_px", 0.0) or 0.0
         )
-        if radius > 16.0 and waypoint.plat_id is not None:
+        goal_tol = float(getattr(planner, "goal_x_tolerance_px", 0.0) or 0.0)
+        arrive_tol = float(getattr(self._navigator, "arrive_px", 0.0) or 0.0)
+        stop_tol = max(goal_tol, arrive_tol)
+        if radius > 0.0 and waypoint.plat_id is not None:
             delta = target_x - float(world.wx)
             if abs(delta) > radius:
-                # 收进热区近端时必须预留「规划器到点容差 + 8px」余量：
-                # 否则规划器在目标 ±tol 内就判走完，角色可能停在热区外，Patrol 不推进
-                # 而 runtime 每帧反复重规划同一航点（实测 P2 落地后空转 3s 且被 travel_grace 挡住战斗）。
-                goal_tol = float(getattr(planner, "goal_x_tolerance_px", 0.0) or 0.0)
-                inset = min(radius - 4.0, max(8.0, goal_tol + 8.0))
-                target_x -= math.copysign(max(0.0, inset), delta)
+                # 目标点必须按「WALK 停步容差」收口：否则 Navigator 在目标 ±stop_tol
+                # 内就判 done，角色实际停在 Patrol 热区之外，下一帧又为同一航点规划
+                # 1 步 WALK->SETTLE->IDLE 空路线。热区比停步容差还窄时目标略越过中心，
+                # 保证从当前侧首次进入停步容差时已经落在热区内。
+                margin = min(4.0, max(0.0, radius * 0.25))
+                max_inset = radius - stop_tol - margin
+                if max_inset > 0.0:
+                    inset = min(max_inset, max(8.0, goal_tol + 8.0))
+                    target_x -= math.copysign(max(0.0, inset), delta)
+                else:
+                    lead = max(0.0, stop_tol - radius + margin)
+                    target_x += math.copysign(lead, delta)
         if waypoint.plat_id is not None:
             return planner.plan_to_plat(world, waypoint.plat_id, target_x)
         target_y = waypoint.y if waypoint.y is not None else world.wy

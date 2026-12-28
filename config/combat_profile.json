@@ -4,7 +4,7 @@
     "lateral_deadband_px": 6.0,
     "above_min_px": 24.0,
     "below_min_px": 24.0,
-    "max_obs_age_sec": 1.05,
+    "max_obs_age_sec": 0.5,
     "max_misses": 30,
     "require_usable_for_attack": true,
     "anchor_retain_sec": 0.0,
@@ -94,7 +94,7 @@
     "turn_block_sec": 0.35,
     "clustering": {
       "enabled": true,
-      "min_cluster_size": 1,
+      "min_cluster_size": 2,
       "window_half_width_px": 180.0,
       "dy_min_px": -40.0,
       "dy_max_px": 80.0,
@@ -104,6 +104,7 @@
       "settle_hold_sec": 0.1,
       "lure_budget_sec": 1.2,
       "lure_cooldown_sec": 1.8,
+      "lure_switch_guard_sec": 0.2,
       "use_teleport": true,
       "target_names": []
     },
@@ -155,7 +156,7 @@
         "cast_lock_ms": 600.0,
         "cooldown_ms": 0.0,
         "priority": 10,
-        "aoe_min_targets": 2
+        "aoe_min_targets": 1
       },
       {
         "skill_id": 2001005,
@@ -170,7 +171,7 @@
         "mob_count": 0,
         "name": "魔法双击",
         "key": "ctrl",
-        "enabled": true,
+        "enabled": false,
         "mode": "single_only",
         "reach_x_px": 280.0,
         "behind_x_px": 50.0,
@@ -178,7 +179,7 @@
         "reach_y_down_px": 40.0,
         "cast_lock_ms": 500.0,
         "cooldown_ms": 0.0,
-        "priority": 1,
+        "priority": 10,
         "aoe_min_targets": 1
       },
       {
@@ -210,5 +211,5 @@
     "travel_stop_min_targets": 1,
     "teleport_eval_flash_window_sec": 0.25
   },
-  "_comment_thresholds": "当前默认口径：群体治愈 mode=aoe_only, aoe_min_targets=1, target_names=[]；聚怪 min_cluster_size=1（与 aoe_min_targets 保持一致，未倒挂）；低优先级魔法双击 mode=single_only 用于收尾。aoe_min_targets=1 会让框内任意 1 只目标即触发高优先级群攻，低优先级单体理论上很少有机会收尾，启动诊断会输出 WARN；如需单体收尾请提高 aoe_min_targets 或调整优先级/目标白名单。target_names=[] 表示适配所有地图目标；按地图专用白名单只应放在独立 --combat-profile 文件，不得写进全局默认配置。"
+  "_comment_thresholds": "当前默认口径：群体治愈 mode=aoe_only, aoe_min_targets=2, target_names=[]；聚怪 min_cluster_size=2（与 aoe_min_targets 保持一致，未倒挂）；低优先级魔法双击 mode=single_only 用于收尾。fusion.max_obs_age_sec=0.5 与 vision_profile.max_batch_age_sec=0.5 对齐；聚怪刚进入后 lure_switch_guard_sec 内且目标/距离未实质变化时不切 aoe_reposition。target_names=[] 表示适配所有地图目标；按地图专用白名单只应放在独立 --combat-profile 文件，不得写进全局默认配置。"
 }

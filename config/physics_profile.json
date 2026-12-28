@@ -106,6 +106,7 @@
     "runup_guard_px": 8,
     "align_preempt_gap_px": 80.0,
     "landing_knockback_grace_sec": 0.35,
+    "replan_knockback_grace_sec": 0.5,
     "down_hold_sec": 0.08,
     "down_jump_confirm_sec": 0.65,
     "inertia_vx_floor_px": 80.0,
@@ -143,6 +144,7 @@
     "max_consecutive_skip": 3,
     "max_route_attempts": 3,
     "travel_grace_sec": 0.15,
+    "route_preempt_max_sec": 3.0,
     "hotspot": {
       "enabled": true,
       "cluster_radius_px": 220.0,
@@ -164,6 +166,7 @@
     "platform_clear_max_wait_sec": 3.5,
     "platform_clear_y_extra_px": 12.0,
     "reanchor_on_drop": true,
+    "reanchor_hotspot_lock_sec": 1.5,
     "reanchor_cooldown_sec": 6.0,
     "reanchor_platform_cooldown_sec": 45.0,
     "reanchor_max_forward_frac": 0.25,
