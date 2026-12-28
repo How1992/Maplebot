@@ -287,6 +287,9 @@ class Combat:
         self._cluster_lure_target_ids: tuple[tuple[int, str, bool], ...] = ()
         # 最近一次聚怪跳过/中止原因（nav_rooted/no_ready_aoe/no_cluster/max_walk/single_override...）
         self._cluster_diag_reason = ""
+        self._cluster_diag_extra: dict = {}
+        # 最近一次 _teleport_toward 被拒绝的原因（cooldown/recovery/landing_unsafe/bounds...）
+        self._teleport_diag_reason = ""
         # 出招后受击闪白/角色被技能特效遮挡时目标会短暂不可攻击：
         # 仅在原地未移动且按估算伤害尚未击杀时允许续放同一技能，避免空挥尸体。
         blind = self._params.get("blind_recast")
@@ -489,6 +492,7 @@ class Combat:
         self._clear_cluster_transient()
         self._cluster_abort_until = 0.0
         self._cluster_diag_reason = ""
+        self._cluster_diag_extra = {}
 
     def _clear_cluster_transient(self) -> None:
         """清聚类走位瞬态（锁点/预算/到点等待），保留失败冷却由调用方决定。"""
@@ -661,6 +665,7 @@ class Combat:
             "clustering_budget_sec": round(max(0.0, self._cluster_until - now), 2),
             "clustering_cooldown_sec": round(max(0.0, self._cluster_abort_until - now), 2),
             "clustering_diag": str(self._cluster_diag_reason or "-"),
+            "clustering_diag_extra": dict(self._cluster_diag_extra),
             "clustering_prefer_over_single": bool(params.prefer_over_single),
             "skill_target_unrestricted": list(self.unrestricted_skill_names()),
             "skill_target_names": {
@@ -715,6 +720,8 @@ class Combat:
         self._clear_cluster_transient()
         self._cluster_abort_until = 0.0
         self._cluster_diag_reason = ""
+        self._cluster_diag_extra = {}
+        self._teleport_diag_reason = ""
         self._damage.clear()
         self._damage_at.clear()
         self._clear_blind()
@@ -1671,22 +1678,32 @@ class Combat:
         发起前还会校验落点处目标（或目标簇）仍处于技能射程/追击可达预期内，
         不可收益的瞬移直接返回 None 回退走路，避免「瞬移后立刻 out_of_range 交还」。
         """
+        self._teleport_diag_reason = "ok"
         if self._nav_rooted:
+            self._teleport_diag_reason = "nav_rooted"
             return None
         cfg = self._teleport_cfg
-        if not cfg or not self._teleport_enabled or not self._teleport_available:
+        if not cfg or not self._teleport_enabled:
+            self._teleport_diag_reason = "disabled"
+            return None
+        if not self._teleport_available:
+            self._teleport_diag_reason = "unavailable"
             return None
         if now < self._teleport_cooldown_until:
+            self._teleport_diag_reason = "cooldown"
             return None
         # 攻击后摇动画期间按键会被游戏吞掉：直接回退常规走位，白放瞬移只会干等确认窗。
         if now < self._last_attack_at + self.attack_recovery_sec:
+            self._teleport_diag_reason = "recovery"
             return None
         bounds = self._current_platform_bounds(world)
         if bounds is None:
+            self._teleport_diag_reason = "bounds"
             return None
         wx = float(world.wx)
         lo, hi = bounds
         if not (lo <= wx <= hi):
+            self._teleport_diag_reason = "bounds"
             return None
         raw_eff = float(getattr(world, "eff_x", wx))
         cur_x = raw_eff if math.isfinite(raw_eff) else wx
@@ -1700,6 +1717,18 @@ class Combat:
             speed_scale=1.0,
         )
         if direction == 0:
+            dist_cfg = float(cfg.get("horizontal_dist_px", 0.0) or 0.0)
+            edge_margin = float(cfg.get("walk_edge_margin_px", 0.0) or 0.0)
+            sign_dx = 1 if float(dx) > 0 else (-1 if float(dx) < 0 else 0)
+            predicted = cur_x + sign_dx * dist_cfg
+            if (
+                sign_dx == 0
+                or predicted < lo + edge_margin - 1e-9
+                or predicted > hi - edge_margin + 1e-9
+            ):
+                self._teleport_diag_reason = "bounds"
+            else:
+                self._teleport_diag_reason = "distance"
             return None
         distance = float(cfg["horizontal_dist_px"])
         if not self._teleport_landing_worthwhile(
@@ -1710,14 +1739,17 @@ class Combat:
             targets=targets,
             min_targets=min_targets,
         ):
+            self._teleport_diag_reason = "landing_low_value"
             return None
         if self._teleport_landing_safe is not None:
             # 与 horizontal_teleport_direction() 同一坐标基准：用已校验有限值的 eff_x（cur_x）。
             land_x = cur_x + direction * distance
             try:
                 if not bool(self._teleport_landing_safe(int(world.plat_id), land_x)):
+                    self._teleport_diag_reason = "landing_unsafe"
                     return None
             except Exception:
+                self._teleport_diag_reason = "landing_unsafe"
                 return None
         key = KEY_RIGHT if direction > 0 else KEY_LEFT
         pre = direction_pre_hold_sec(cfg, vertical=False)
@@ -1935,6 +1967,7 @@ class Combat:
         前置要求：至少一个 AoE 技能的冷却已就绪。只有单体技能或 AoE 全在冷却时，
         聚拢后也打不出 AoE，直接跳过避免白白走位/原地空等。
         """
+        self._cluster_diag_extra = {}
         if self._nav_rooted:
             self._cluster_diag_reason = "nav_rooted"
             return None
@@ -2040,6 +2073,20 @@ class Combat:
             self._clear_cluster_transient()
             self._cluster_abort_until = now + float(params.max_walk_cooldown_sec)
             self._cluster_diag_reason = "max_walk"
+            tp_skip = (
+                str(self._teleport_diag_reason or "-")
+                if params.use_teleport
+                else "use_teleport_off"
+            )
+            self._cluster_diag_extra = {
+                "delta": round(float(delta), 1),
+                "max_walk": (
+                    round(float(max_walk), 1)
+                    if math.isfinite(float(max_walk))
+                    else "inf"
+                ),
+                "tp_skip": tp_skip,
+            }
             return None
         key = KEY_RIGHT if delta > 0 else KEY_LEFT
         request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])

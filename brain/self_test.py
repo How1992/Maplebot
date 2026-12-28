@@ -2285,6 +2285,26 @@ def runtime_finished_done_no_duplicate_plan() -> str:
         raise AssertionError(
             f"finished 短宽限内略超热区应进入 dwell 而非 travel: {grace_decision}"
         )
+    # Combat 短暂抢占把角色带离一点但仍同平台且未明显远离：更宽的 rejoin 容差仍按到达处理。
+    rejoin_patrol = Patrol([Waypoint(x=100.0, plat_id=0)], params=_params())
+    rejoin_tol = rejoin_patrol.route_finish_rejoin_px
+    rejoin_patrol.note_route_finished(1.0, rejoin_tol)
+    near_after_combat = rejoin_patrol.update(
+        _world(100.0 + rejoin_tol * 0.5, y=300.0, plat_id=0), 1.1
+    )
+    if near_after_combat.reason != "dwell":
+        raise AssertionError(
+            f"Combat 交还后未明显远离航点应进入 dwell 不回拉: {near_after_combat}"
+        )
+    far_patrol = Patrol([Waypoint(x=100.0, plat_id=0)], params=_params())
+    far_patrol.note_route_finished(1.0, rejoin_tol)
+    far_after_combat = far_patrol.update(
+        _world(100.0 + rejoin_tol * 2.0, y=300.0, plat_id=0), 1.1
+    )
+    if far_after_combat.reason != "travel":
+        raise AssertionError(
+            f"明显远离航点后应恢复 travel 允许重新规划: {far_after_combat}"
+        )
     return "IDLE/done 后进入 dwell 不再重复规划同航点；finished 短宽限兜底滞后坐标"
 
 
@@ -2590,7 +2610,17 @@ def runtime_grab_lost_knockback_exempt() -> str:
             raise AssertionError("豁免窗结束首帧不应回溯旧位移触发击退")
     finally:
         runtime.stop()
-    return "grab_lost 重规划后 0.5s 豁免大位移；豁免结束首帧基线已刷新不误触发"
+    import runtime as runtime_mod
+
+    for reason in (
+        "rope_grab_failed",
+        "teleport_failed",
+        "teleport_missed",
+        "drop_failed",
+    ):
+        if reason not in runtime_mod._KNOCKBACK_REPLAN_EXEMPT_REASONS:
+            raise AssertionError(f"{reason} 应纳入 replan 击退豁免原因")
+    return "grab_lost/rope_grab_failed/teleport_failed/missed 等重规划后 0.5s 豁免，结束首帧不误触发"
 
 
 def runtime_step_preempt_starvation() -> str:

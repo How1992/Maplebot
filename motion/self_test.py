@@ -917,10 +917,14 @@ def inertia_speed_guard() -> str:
     nav = Navigator(params=params)
     nav.set_plan(RoutePlan(steps=[step]))
     first = nav.update(_world(650.0, 300.0, vx=0.0, eff_x=650.0), _DT)
-    if first.state != ALIGN:
-        raise AssertionError(f"速度不足时应退回 ALIGN 助跑，实际 {first.state}")
-    if "left" not in first.keys:
-        raise AssertionError(f"应向左退回助跑起点，实际 {first.keys}")
+    if first.state != ALIGN or first.reason != "runup_insufficient":
+        raise AssertionError(
+            f"速度不足时应先松键退回 ALIGN(runup_insufficient)，实际 {first}"
+        )
+    # 下一帧在 ALIGN 中再输出向左走回助跑起点，禁止同帧递归。
+    second = nav.update(_world(650.0, 300.0, vx=0.0, eff_x=650.0), _DT)
+    if second.state != ALIGN or "left" not in second.keys:
+        raise AssertionError(f"下一帧应向左退回助跑起点，实际 {second}")
     # 退回 540（low - runup）后向右助跑，速度满 120 且方向一致才允许起跳。
     x = 650.0
     vx = 0.0
@@ -1592,6 +1596,58 @@ def runup_effx_no_align_exec_recursion() -> str:
     return "need_runup/takeoff_window_past/对齐方向统一 eff_x，高速滞后不再 ALIGN↔EXEC 递归"
 
 
+def runup_static_and_past_converges() -> str:
+    """非静态 ROPE_GRAB/JUMP 在助跑点静止或刚越窗：无 RecursionError，状态收敛不乒乓。"""
+    params = _params()
+    runup = float(params["runup_px"])
+    for action in ("ROPE_GRAB", "JUMP"):
+        step = _jump_step(
+            action=action,
+            src_x=640.0,
+            src_y=300.0,
+            dst_x=800.0,
+            dst_y=150.0,
+            takeoff=(640.0, 640.0),
+            land=(790.0, 810.0),
+            is_static=False,
+            rope_id=1 if action == "ROPE_GRAB" else None,
+        )
+        # 1) 助跑点静止(vx=0)：本帧只切 EXEC 输出起步方向，下一帧保持 EXEC 行走，不弹回 ALIGN。
+        nav = Navigator(params=params)
+        nav.set_plan(RoutePlan(steps=[step]))
+        nav._ctx.need_runup = True  # noqa: SLF001
+        rest = _world(640.0 - runup, 300.0, vx=0.0, eff_x=640.0 - runup, plat_id=0)
+        first = nav.update(rest, _DT)
+        if first.state != EXEC or first.reason != "runup_start":
+            raise AssertionError(f"{action} 助跑点静止应切 EXEC runup_start: {first}")
+        second = nav.update(rest, _DT)
+        if second.state != EXEC:
+            raise AssertionError(f"{action} 助跑起步下一帧应保持 EXEC 行走: {second}")
+        # 2) 刚越过起跳窗且静止：退回 ALIGN 后稳定输出回退行走，不递归、不乒乓。
+        past_nav = Navigator(params=params)
+        past_nav.set_plan(RoutePlan(steps=[step]))
+        past_nav._ctx.need_runup = True  # noqa: SLF001
+        past = _world(650.0, 300.0, vx=0.0, eff_x=650.0, plat_id=0)
+        for _ in range(3):
+            res = past_nav.update(past, _DT)
+            if res.state != ALIGN:
+                raise AssertionError(f"{action} 刚越窗后应稳定在 ALIGN 回退: {res}")
+        # 3) 正在起跳窗内但静止(vx=0)：弹回 ALIGN 后下一帧回退助跑，不反复 ALIGN↔EXEC。
+        inside_nav = Navigator(params=params)
+        inside_nav.set_plan(RoutePlan(steps=[step]))
+        inside = _world(640.0, 300.0, vx=0.0, eff_x=640.0, plat_id=0)
+        first_inside = inside_nav.update(inside, _DT)
+        if first_inside.state != ALIGN or first_inside.reason != "runup_insufficient":
+            raise AssertionError(
+                f"{action} 窗内速度不足应先 ALIGN runup_insufficient: {first_inside}"
+            )
+        for _ in range(2):
+            again = inside_nav.update(inside, _DT)
+            if again.state != ALIGN:
+                raise AssertionError(f"{action} 速度不足后应保持 ALIGN 回退对齐: {again}")
+    return "非静态 ROPE_GRAB/JUMP 助跑点静止/越窗/窗内静止均无递归且状态收敛"
+
+
 def teleport_align_near_takeoff_no_walk_accel() -> str:
     """TELEPORT 步骤 ALIGN 距起跳点 src_x 接近一个瞬移步长时禁用机会式 walk_accel。"""
     cfg = _teleport_cfg(
@@ -1617,6 +1673,14 @@ def teleport_align_near_takeoff_no_walk_accel() -> str:
         raise AssertionError("禁止 walk_accel 后不得提前进入瞬移冷却")
     if near.walk_teleport_active():
         raise AssertionError("近起跳点时不应启动水平瞬移按键相位")
+
+    # 剩余 150px 落在 align_tap 扩展门限内(130+8+18=156)：会一跳落进点按区，也禁止。
+    tap_zone = make_nav()
+    tap_res = tap_zone.update(_world(50.0, 300.0, plat_id=0), _DT)
+    if tap_res.reason != "align_walk" or "e" in tap_res.keys:
+        raise AssertionError(
+            f"剩余距离落入 dist+margin+align_tap 门限内不得发起 walk_accel: {tap_res}"
+        )
 
     # 远距离（剩余 200px）仍保留长距离加速能力。
     far = make_nav()
@@ -1647,6 +1711,7 @@ _TESTS = (
     ("walk_teleport", walk_teleport_accel),
     ("teleport_align_accel", teleport_align_near_takeoff_no_walk_accel),
     ("runup_effx_recursion", runup_effx_no_align_exec_recursion),
+    ("runup_static_converge", runup_static_and_past_converges),
     ("static_align", static_edge_alignment),
     ("static_brake", static_edge_brakes_first),
     ("static_eff_x", static_align_uses_eff_x),

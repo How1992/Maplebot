@@ -820,7 +820,15 @@ class Navigator:
                 if abs(target_x - float(world.eff_x)) <= self._p["align_stop_px"]:
                     ctx.need_runup = False
                     self._enter(ctx, EXEC)
-                    return self._tick_exec(world, ctx)
+                    # 同帧转换保护：本帧只切到 EXEC 并输出起步方向，下一帧再走 _tick_exec；
+                    # 禁止在助跑起跑点同帧直接进 EXEC 判断速度不足又弹回 ALIGN。
+                    run_dir = self._travel_dir(step) or direction
+                    return self._emit(
+                        ctx,
+                        EXEC,
+                        self._actions.walk(run_dir),
+                        "runup_start",
+                    )
                 return self._emit(ctx, ALIGN, self._actions.walk(direction), "runup_align")
             # 惯性边：只要在助跑侧就立刻进 EXEC，保持方向键吃惯性。
             if self._on_approach_side(world, step):
@@ -1161,7 +1169,9 @@ class Navigator:
                         if ctx.climb_search_idx >= len(_CLIMB_SEARCH_OFFSETS):
                             return self._replan(ctx, "climb_grab_failed")
                         self._enter(ctx, ALIGN)
-                        return self._tick_align(world, ctx)
+                        return self._emit(
+                            ctx, ALIGN, self._actions.release(), "climb_align_retry"
+                        )
                     if ctx.grab_probe_deadline <= 0.0:
                         ctx.grab_probe_deadline = self._now + _CLIMB_GRAB_PROBE_SEC
                     elif self._now >= ctx.grab_probe_deadline:
@@ -1179,7 +1189,9 @@ class Navigator:
                         if ctx.climb_search_idx >= len(_CLIMB_SEARCH_OFFSETS):
                             return self._replan(ctx, "climb_grab_failed")
                         self._enter(ctx, ALIGN)
-                        return self._tick_align(world, ctx)
+                        return self._emit(
+                            ctx, ALIGN, self._actions.release(), "climb_align_retry"
+                        )
             else:
                 ctx.grab_probe_deadline = 0.0
             return self._emit(ctx, EXEC, self._actions.climb(action == "CLIMB"), "climb")
@@ -1232,13 +1244,17 @@ class Navigator:
             if step.is_static:
                 if not self._in_takeoff_window(world, step):
                     self._enter(ctx, ALIGN)
-                    return self._tick_align(world, ctx)
+                    return self._emit(
+                        ctx, ALIGN, self._actions.release(), "align_wait"
+                    )
             elif self.takeoff_window_past(world, direction, step):
                 # 已经冲过起跳窗到另一侧：禁止继续朝落点方向走（会直接走出平台边缘），
                 # 退回助跑起点重新加速再跳。
                 ctx.need_runup = True
                 self._enter(ctx, ALIGN)
-                return self._tick_align(world, ctx)
+                return self._emit(
+                    ctx, ALIGN, self._actions.release(), "runup_reset"
+                )
             elif not self._in_runup_jump_zone(world, step, direction):
                 return self._emit(ctx, EXEC, self._actions.walk(direction), "runup")
             elif not self._has_runup_speed(world, step):
@@ -1246,7 +1262,9 @@ class Navigator:
                 # 去执行只验证过满速弧线的惯性边。
                 ctx.need_runup = True
                 self._enter(ctx, ALIGN)
-                return self._tick_align(world, ctx)
+                return self._emit(
+                    ctx, ALIGN, self._actions.release(), "runup_insufficient"
+                )
             ctx.jumped = True
             ctx.jump_y0 = float(world.wy)
             ctx.jump_until = self._now + self._p["jump_hold_sec"]
@@ -1517,11 +1535,18 @@ class Navigator:
             # 避免刚按完水平瞬移立刻进 EXEC | teleport_cooldown_wait 自等冷却。
             dist_px = float(tp.get("horizontal_dist_px", 0.0) or 0.0)
             margin_px = float(tp.get("walk_prefer_margin_px", 0.0) or 0.0)
+            tap_px = float(self._p.get("align_tap_px", 0.0) or 0.0)
             src_x = getattr(step, "src_x", None)
             near_remaining = (
                 float(src_x) - cur_x if src_x is not None else remaining
             )
-            if dist_px > 0.0 and abs(near_remaining) <= dist_px + margin_px + 1e-9:
+            # 同时看 src_x 与实际对齐目标 target_x 的剩余距离：只跳一次就落进
+            # align_tap 区同样会导致进 EXEC 时还在 walk_accel 冷却里自等。
+            if (
+                dist_px > 0.0
+                and min(abs(near_remaining), abs(float(remaining)))
+                <= dist_px + margin_px + tap_px + 1e-9
+            ):
                 return None
         bounds = (
             self._platform_bounds(world.plat_id)
@@ -1615,17 +1640,23 @@ class Navigator:
             if step.is_static:
                 if not self._in_takeoff_window(world, step):
                     self._enter(ctx, ALIGN)
-                    return self._tick_align(world, ctx)
+                    return self._emit(
+                        ctx, ALIGN, self._actions.release(), "align_wait"
+                    )
             elif self.takeoff_window_past(world, direction, step):
                 ctx.need_runup = True
                 self._enter(ctx, ALIGN)
-                return self._tick_align(world, ctx)
+                return self._emit(
+                    ctx, ALIGN, self._actions.release(), "runup_reset"
+                )
             elif not self._in_runup_jump_zone(world, step, direction):
                 return self._emit(ctx, EXEC, self._actions.walk(direction), "grab_runup")
             elif not self._has_runup_speed(world, step):
                 ctx.need_runup = True
                 self._enter(ctx, ALIGN)
-                return self._tick_align(world, ctx)
+                return self._emit(
+                    ctx, ALIGN, self._actions.release(), "runup_insufficient"
+                )
             if world.plat_id is not None and world.plat_id != step.src_plat_id:
                 return self._replan(ctx, "grab_off_platform")
             ctx.jumped = True
@@ -2023,7 +2054,9 @@ class Navigator:
             ):
                 ctx.jumped = False
                 self._enter(ctx, ALIGN)
-                return self._tick_align(world, ctx)
+                return self._emit(
+                    ctx, ALIGN, self._actions.release(), "grab_align_retry"
+                )
             # 空中持续扫抓：按住方向 + 上；越过绳轴还没抓住就反向拉回绳轴，不能继续飞出平台。
             dir_ = self._travel_dir(step)
             rope_x = float(step.dst_x)

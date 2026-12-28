@@ -2272,6 +2272,48 @@ def cluster_diag_and_short_cooldown() -> str:
     cd = max_walk.runtime_state(1.0).get("clustering_cooldown_sec", 0.0)
     if not (0.4 - 1e-6 <= float(cd) <= 0.5 + 1e-6):
         raise AssertionError(f"max_walk 应只进入 0.5s 短冷却而非 1.8s: {cd}")
+    extra = max_walk.runtime_state(1.0).get("clustering_diag_extra") or {}
+    if "delta" not in extra or float(extra.get("max_walk", 0.0)) != 40.0:
+        raise AssertionError(f"max_walk 诊断应含 delta/max_walk: {extra}")
+    if extra.get("tp_skip") != "use_teleport_off":
+        raise AssertionError(f"未启用聚怪瞬移时应记录 tp_skip=use_teleport_off: {extra}")
+
+    # 瞬移可用但处于冷却：max_walk 诊断应明确记录 tp_skip=cooldown。
+    tp_section = dict(section, use_teleport=True)
+    tp_cooldown = _combat(profile=profile)
+    tp_cooldown.set_platform_bounds(
+        lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None
+    )
+    tp_cooldown.set_clustering_params(tp_section)
+    tp_cooldown.set_teleport_config(
+        {
+            "enabled": True,
+            "key": "e",
+            "horizontal_dist_px": 130.0,
+            "min_confirm_dist_px": 40.0,
+            "press_sec": 0.05,
+            "press_min_sec": 0.05,
+            "press_max_sec": 0.05,
+            "confirm_sec": 0.25,
+            "cooldown_sec": 0.6,
+            "cooldown_min_sec": 0.6,
+            "cooldown_max_sec": 0.6,
+            "walk_edge_margin_px": 30.0,
+            "walk_min_dist_px": 105.0,
+            "walk_speed_scale_min": 0.8,
+            "walk_prefer_margin_px": 8.0,
+            "guard_sec": 0.35,
+            "direction_pre_hold_sec": 0.0,
+            "up_pre_hold_sec": 0.0,
+            "up_post_hold_sec": 0.0,
+        }
+    )
+    tp_cooldown.set_teleport_available(True)
+    tp_cooldown.set_teleport_cooldown_remaining(1.0, 5.0)
+    tp_cooldown.update(_world(far), 1.0)
+    tp_extra = tp_cooldown.runtime_state(1.0).get("clustering_diag_extra") or {}
+    if tp_extra.get("tp_skip") != "cooldown":
+        raise AssertionError(f"瞬移冷却时 max_walk 诊断应记录 tp_skip=cooldown: {tp_extra}")
 
     # 开关关闭：单体可出招时记录 single_override 并正常普攻。
     single_profile = _profile()

@@ -153,7 +153,30 @@ _KEY_PREEMPT_ROUTE_ACTIONS = frozenset(
 )
 # Navigator 因这些动作失败重规划后，击退守卫短暂豁免，避免失败掉落被误判为击退。
 _KNOCKBACK_REPLAN_EXEMPT_REASONS = frozenset(
-    {"grab_lost", "off_src_platform", "down_jump_stalled"}
+    {
+        "grab_lost",
+        "off_src_platform",
+        "down_jump_stalled",
+        "rope_grab_failed",
+        "rope_grab_stalled",
+        "grab_failed",
+        "grab_off_platform",
+        "down_jump_off_platform",
+        "down_jump_failed",
+        "down_jump_missed",
+        "teleport_failed",
+        "teleport_missed",
+        "drop_failed",
+        "jump_failed",
+        "jump_missed",
+        "chain_entry_failed",
+        "chain_entry_missed",
+        "chain_rope_lost",
+        "chain_side_missed",
+        "chain_exit_missed",
+        "climb_grab_failed",
+        "climb_stalled",
+    }
 )
 
 
@@ -572,6 +595,9 @@ class BotRuntime:
         # Navigator 刚报 finished/done 的同航点短暂防抖（以 Patrol 推进为优先）。
         self._finished_waypoint_index = -1
         self._finished_waypoint_until = 0.0
+        self._finished_waypoint_at = 0.0
+        self._finished_waypoint_x: float | None = None
+        self._finished_waypoint_plat: int | None = None
         # 击退日志用上一帧世界坐标（用于记录本次触发实际位移 dx/dy）。
         self._last_obs_wx: float | None = None
         self._last_obs_wy: float | None = None
@@ -1096,22 +1122,114 @@ class BotRuntime:
         except (TypeError, ValueError):
             return 0.0
 
-    def _finished_waypoint_grace_active(self, now: float) -> bool:
-        return bool(
-            self._finished_waypoint_until > float(now)
-            and int(self._finished_waypoint_index) == int(self._patrol.index)
+    def _route_finish_rejoin_px(self) -> float:
+        patrol = self._patrol
+        value = getattr(patrol, "route_finish_rejoin_px", None)
+        if value is not None:
+            try:
+                return max(0.0, float(value))
+            except (TypeError, ValueError):
+                pass
+        params = getattr(patrol, "_params", {}) or {}
+        try:
+            return max(0.0, float(params.get("route_finish_rejoin_px", 140.0)))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _route_finish_combat_hold_sec(self) -> float:
+        patrol = self._patrol
+        value = getattr(patrol, "route_finish_combat_hold_sec", None)
+        if value is not None:
+            try:
+                return max(0.0, float(value))
+            except (TypeError, ValueError):
+                pass
+        params = getattr(patrol, "_params", {}) or {}
+        try:
+            return max(
+                0.0, float(params.get("route_finish_combat_hold_sec", 4.0))
+            )
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _finished_waypoint_near(self, world: WorldState | None, now: float) -> bool:
+        if self._finished_waypoint_index < 0:
+            return False
+        if int(self._finished_waypoint_index) != int(self._patrol.index):
+            return False
+        if float(now) - float(self._finished_waypoint_at) > self._route_finish_combat_hold_sec():
+            return False
+        waypoint = getattr(self._patrol, "current", None)
+        if waypoint is None:
+            return False
+        if (
+            waypoint.plat_id is not None
+            and world is not None
+            and world.plat_id is not None
+            and int(world.plat_id) != int(waypoint.plat_id)
+        ):
+            return False
+        radius = (
+            float(waypoint.radius)
+            if getattr(waypoint, "radius", None) is not None
+            else float(getattr(self._patrol, "arrive_radius_px", 0.0) or 0.0)
+        )
+        if world is None:
+            return True
+        return abs(float(world.wx) - float(waypoint.x)) <= (
+            radius + self._route_finish_rejoin_px() + 1e-6
         )
 
-    def _note_navigation_finished(self, now: float) -> None:
+    def _finished_waypoint_grace_active(
+        self, world: WorldState | None, now: float
+    ) -> bool:
+        return bool(
+            self._finished_waypoint_until > float(now)
+            and self._finished_waypoint_near(world, now)
+        )
+
+    def _note_navigation_finished(self, now: float, world: WorldState | None = None) -> None:
         """Navigator 刚报 IDLE/done：记录同航点短防抖并通知 Patrol 按已到达处理。"""
         grace = self._route_finish_grace_sec()
         if grace <= 0.0:
             return
+        waypoint = getattr(self._patrol, "current", None)
         self._finished_waypoint_index = int(self._patrol.index)
         self._finished_waypoint_until = float(now) + grace
+        self._finished_waypoint_at = float(now)
+        self._finished_waypoint_x = (
+            None if waypoint is None else float(waypoint.x)
+        )
+        self._finished_waypoint_plat = (
+            None if waypoint is None else getattr(waypoint, "plat_id", None)
+        )
         note_fn = getattr(self._patrol, "note_route_finished", None)
         if callable(note_fn):
-            arrive_tol = float(getattr(self._navigator, "arrive_px", 0.0) or 0.0)
+            arrive_tol = max(
+                float(getattr(self._navigator, "arrive_px", 0.0) or 0.0),
+                self._route_finish_rejoin_px(),
+            )
+            try:
+                note_fn(float(now), arrive_tol)
+            except TypeError:
+                note_fn(float(now))
+
+    def _refresh_finished_route_grace(self, world: WorldState, now: float) -> None:
+        """刚完成航点被 Combat 抢占期间持续冻结到点宽限，交还后不再回拉同航点 1 步 WALK。"""
+        if not self._finished_waypoint_near(world, now):
+            return
+        grace = self._route_finish_grace_sec()
+        if grace <= 0.0:
+            return
+        self._finished_waypoint_until = max(
+            float(self._finished_waypoint_until), float(now) + grace
+        )
+        note_fn = getattr(self._patrol, "note_route_finished", None)
+        if callable(note_fn):
+            arrive_tol = max(
+                float(getattr(self._navigator, "arrive_px", 0.0) or 0.0),
+                self._route_finish_rejoin_px(),
+            )
             try:
                 note_fn(float(now), arrive_tol)
             except TypeError:
@@ -1404,6 +1522,12 @@ class BotRuntime:
         cluster_diag = str(info.get("clustering_diag") or "").strip()
         if not cluster_diag:
             cluster_diag = "-"
+        cluster_extra: dict = {}
+        raw_extra = info.get("clustering_diag_extra")
+        if isinstance(raw_extra, dict):
+            for key in ("delta", "max_walk", "tp_skip"):
+                if key in raw_extra:
+                    cluster_extra[key] = raw_extra[key]
         self._log_once(
             "cluster_state",
             f"{cluster_state}:{cluster_diag}",
@@ -1416,6 +1540,7 @@ class BotRuntime:
             stand_x=None if stand_x is None else round(float(stand_x), 1),
             cooldown_sec=round(cooldown_sec, 2),
             target_names=info.get("clustering_names", 0),
+            **cluster_extra,
         )
         teleport_reason = (
             reason if reason.startswith("combat:teleport") else str(nav_reason or "")
@@ -2568,6 +2693,9 @@ class BotRuntime:
             self._reanchor_lock_pending = False
             self._finished_waypoint_index = -1
             self._finished_waypoint_until = 0.0
+            self._finished_waypoint_at = 0.0
+            self._finished_waypoint_x = None
+            self._finished_waypoint_plat = None
             self._last_obs_wx = None
             self._last_obs_wy = None
             self._step_preempt_key = None
@@ -2649,6 +2777,8 @@ class BotRuntime:
                     wx=round(float(world.wx), 1),
                     dx=round(obs_dx, 1),
                     dy=round(obs_dy, 1),
+                    vx=round(float(world.vx), 1),
+                    vy=round(float(world.vy), 1),
                 )
                 self._navigator.reset_transient_state_on_resume(now)
                 self._sync_teleport_cooldown(now)
@@ -2827,6 +2957,8 @@ class BotRuntime:
             and not preempt_starved
         ):
             self._step_preempt_elapsed += max(0.0, float(dt))
+        if decision is not None and decision.is_combat:
+            self._refresh_finished_route_grace(world, now)
         if decision is not None and self._brain is not None:
             live_reason = str(
                 getattr(getattr(self._brain, "combat", None), "last_reason", "") or ""
@@ -3050,7 +3182,7 @@ class BotRuntime:
             step=step_text,
         )
         if getattr(result, "finished", False):
-            self._note_navigation_finished(now)
+            self._note_navigation_finished(now, world)
         if result.replan:
             self._log_once(
                 "nav_replan",
@@ -3715,7 +3847,7 @@ class BotRuntime:
                 packet, world, NavResult("DWELL", (), 0, 0, reason="patrol_dwell")
             )
             return False
-        if decision.reason == "travel" and self._finished_waypoint_grace_active(now):
+        if decision.reason == "travel" and self._finished_waypoint_grace_active(world, now):
             # Navigator 刚在本航点报 finished/done 的短防抖：即使测试桩/坐标滞后
             # 让 Patrol 暂时判 travel，也禁止同帧又生成 steps=1 WALK 空路线。
             self._log_once(

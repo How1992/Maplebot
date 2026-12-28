@@ -146,6 +146,8 @@
     "travel_grace_sec": 0.15,
     "route_preempt_max_sec": 2.5,
     "route_finish_grace_sec": 0.6,
+    "route_finish_rejoin_px": 140.0,
+    "route_finish_combat_hold_sec": 4.0,
     "hotspot": {
       "enabled": true,
       "cluster_radius_px": 220.0,

@@ -185,6 +185,14 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     params["route_finish_grace_sec"] = max(
         0.0, float(section.get("route_finish_grace_sec", 0.6))
     )
+    # 刚完成航点被 Combat 短暂抢占后交还：只要未被明显推离/传送远离同平台航点，
+    # 宽限期内仍按已到达 dwell/推进，不再生成同航点 1 步 WALK 回拉。
+    params["route_finish_rejoin_px"] = max(
+        0.0, float(section.get("route_finish_rejoin_px", 140.0))
+    )
+    params["route_finish_combat_hold_sec"] = max(
+        0.0, float(section.get("route_finish_combat_hold_sec", 4.0))
+    )
     return params
 
 
@@ -475,6 +483,16 @@ class Patrol:
     @property
     def route_finish_grace_sec(self) -> float:
         return max(0.0, float(self._params.get("route_finish_grace_sec", 0.6)))
+
+    @property
+    def route_finish_rejoin_px(self) -> float:
+        return max(0.0, float(self._params.get("route_finish_rejoin_px", 140.0)))
+
+    @property
+    def route_finish_combat_hold_sec(self) -> float:
+        return max(
+            0.0, float(self._params.get("route_finish_combat_hold_sec", 4.0))
+        )
 
     def note_route_finished(self, now: float, arrive_tolerance_px: float = 0.0) -> None:
         """Navigator 刚报 finished/done：短窗内把当前航点视作已到达，避免同航点重规划。"""
