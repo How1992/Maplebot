@@ -2315,6 +2315,35 @@ def cluster_diag_and_short_cooldown() -> str:
     if tp_extra.get("tp_skip") != "cooldown":
         raise AssertionError(f"瞬移冷却时 max_walk 诊断应记录 tp_skip=cooldown: {tp_extra}")
 
+    # 明确回归：delta=361.6 且 tp_skip=cooldown 时只进 0.5s 短冷却，不误拉到 1.8s。
+    from unittest.mock import patch
+    from world.targeting import ClusterPlan
+
+    exact = _combat(profile=profile)
+    exact.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    exact.set_clustering_params(tp_section)
+    exact.set_teleport_config(tp_cooldown._teleport_cfg)  # noqa: SLF001
+    exact.set_teleport_available(True)
+    exact.set_teleport_cooldown_remaining(1.0, 5.0)
+    fake_plan = ClusterPlan(
+        stand_x=961.6,
+        world_x=1361.6,
+        count=3,
+        member_ids=(1, 2, 3),
+        center_x=961.6,
+        score=3.0,
+    )
+    with patch("brain.combat.find_best_cluster", return_value=fake_plan):
+        exact.update(_world(far), 1.0)
+    exact_extra = exact.runtime_state(1.0).get("clustering_diag_extra") or {}
+    if exact_extra.get("delta") != 361.6:
+        raise AssertionError(f"max_walk 应记录 delta=361.6: {exact_extra}")
+    if exact_extra.get("tp_skip") != "cooldown":
+        raise AssertionError(f"delta=361.6 应记录 tp_skip=cooldown: {exact_extra}")
+    exact_cd = exact.runtime_state(1.0).get("clustering_cooldown_sec", 0.0)
+    if not (0.4 - 1e-6 <= float(exact_cd) <= 0.5 + 1e-6):
+        raise AssertionError(f"delta=361.6/tp_skip=cooldown 不得误延长聚怪冷却: {exact_cd}")
+
     # 开关关闭：单体可出招时记录 single_override 并正常普攻。
     single_profile = _profile()
     for skill in single_profile["combat"]["skills"]:

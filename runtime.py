@@ -159,6 +159,7 @@ _KNOCKBACK_REPLAN_EXEMPT_REASONS = frozenset(
         "down_jump_stalled",
         "rope_grab_failed",
         "rope_grab_stalled",
+        "runup_failed",
         "grab_failed",
         "grab_off_platform",
         "down_jump_off_platform",
@@ -2761,6 +2762,9 @@ class BotRuntime:
             and not knockback_exempt
         ):
             if self._knockback.observe(world, now, step_action):
+                exempt_rem = round(
+                    max(0.0, float(self._knockback_exempt_until) - float(now)), 3
+                )
                 self._knockback_exempt_until = 0.0
                 if self._buff_active:
                     self._cancel_buff(now, "knockback")
@@ -2779,6 +2783,8 @@ class BotRuntime:
                     dy=round(obs_dy, 1),
                     vx=round(float(world.vx), 1),
                     vy=round(float(world.vy), 1),
+                    exempt_rem=exempt_rem,
+                    replan_grace=round(self._knockback_replan_grace_sec(), 3),
                 )
                 self._navigator.reset_transient_state_on_resume(now)
                 self._sync_teleport_cooldown(now)

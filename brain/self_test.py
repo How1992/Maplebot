@@ -32,9 +32,15 @@ from runtime import BotRuntime
 _FORBIDDEN_IMPORTS = {"input", "perception", "planner", "motion", "cv2", "numpy", "ctypes", "serial"}
 
 
-def _world(x: float, y: float = 300.0, plat_id: int | None = 0, vx: float = 0.0) -> WorldState:
+def _world(
+    x: float,
+    y: float = 300.0,
+    plat_id: int | None = 0,
+    vx: float = 0.0,
+    vy: float = 0.0,
+) -> WorldState:
     return WorldState(
-        wx=x, wy=y, vx=vx, vy=0.0, eff_x=x, plat_id=plat_id, rope_id=None
+        wx=x, wy=y, vx=vx, vy=vy, eff_x=x, plat_id=plat_id, rope_id=None
     )
 
 
@@ -2507,12 +2513,13 @@ def runtime_grab_lost_knockback_exempt() -> str:
     from motion.navigator import ALIGN, IDLE, REPLAN, NavResult
 
     class _ReplanNavigator:
-        def __init__(self) -> None:
+        def __init__(self, reason: str = "grab_lost") -> None:
             self.state = IDLE
             self.plan = None
             self._params = {"key_ttl_sec": 0.2, "replan_knockback_grace_sec": 0.5}
             self._last = NavResult(IDLE, (), 0, 0)
             self._replan_once = True
+            self._reason = reason
 
         def reset(self) -> None:
             self.plan = None
@@ -2525,7 +2532,9 @@ def runtime_grab_lost_knockback_exempt() -> str:
             if self._replan_once:
                 self._replan_once = False
                 self.state = REPLAN
-                self._last = NavResult(REPLAN, (), 0, 1, replan=True, reason="grab_lost")
+                self._last = NavResult(
+                    REPLAN, (), 0, 1, replan=True, reason=self._reason
+                )
                 return self._last
             self.state = ALIGN
             self._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")
@@ -2614,13 +2623,77 @@ def runtime_grab_lost_knockback_exempt() -> str:
 
     for reason in (
         "rope_grab_failed",
+        "grab_failed",
         "teleport_failed",
         "teleport_missed",
         "drop_failed",
+        "runup_failed",
     ):
         if reason not in runtime_mod._KNOCKBACK_REPLAN_EXEMPT_REASONS:
             raise AssertionError(f"{reason} 应纳入 replan 击退豁免原因")
-    return "grab_lost/rope_grab_failed/teleport_failed/missed 等重规划后 0.5s 豁免，结束首帧不误触发"
+
+    # 复现实机 grab_failed 后 0.02s vy=-374.3 不得误触发 knockback_hold。
+    engine2 = _FakeEngine()
+    clock2 = [2.0]
+    nav2 = _ReplanNavigator("grab_failed")
+    runtime2 = BotRuntime(
+        engine2,
+        InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=100.0, plat_id=0)], params=_params()),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        navigator=nav2,
+        knockback=KnockbackGuard(
+            load_knockback_params(
+                {
+                    "enabled": True,
+                    "vx_spike_px": 300.0,
+                    "vy_spike_px": 260.0,
+                    "max_step_px": 80.0,
+                    "guard_sec": 0.2,
+                    "stable_vx_px": 80.0,
+                    "stable_vy_px": 80.0,
+                    "stable_frames": 1,
+                    "force_exit_sec": 0.25,
+                    "ignore_actions": ["JUMP", "ROPE_GRAB"],
+                }
+            )
+        ),
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: clock2[0],
+    )
+    runtime2.start()
+    try:
+        engine2.snapshot = _snapshot(_world(1000.0, y=300.0, plat_id=0), map_id=1)
+        engine2.pulse()
+        if runtime2._knockback_replan_grace_sec() < 0.5 - 1e-9:  # noqa: SLF001
+            raise AssertionError(
+                f"replan 击退豁免配置应解析为 0.5s: {runtime2._knockback_replan_grace_sec()}"  # noqa: SLF001
+            )
+        if runtime2._knockback_exempt_until < 2.0 + 0.5 - 1e-9:  # noqa: SLF001
+            raise AssertionError(
+                f"grab_failed 应写入豁免窗: {runtime2._knockback_exempt_until}"  # noqa: SLF001
+            )
+        engine2.snapshot = _snapshot(
+            _world(1000.0, y=300.0, plat_id=0, vx=131.7, vy=-374.3), map_id=1
+        )
+        clock2[0] = 2.02
+        engine2.pulse()
+        if runtime2._knockback_hold:  # noqa: SLF001
+            raise AssertionError(
+                "grab_failed 后 0.02s 上报 vy=-374.3 不得误触发 knockback_hold"
+            )
+    finally:
+        runtime2.stop()
+    return (
+        "grab_lost/grab_failed/rope_grab_failed/teleport_failed 等重规划后 0.5s 豁免；"
+        "grab_failed 后 0.02s vy=-374.3 不误触发"
+    )
 
 
 def runtime_step_preempt_starvation() -> str:

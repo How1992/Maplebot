@@ -1648,6 +1648,89 @@ def runup_static_and_past_converges() -> str:
     return "非静态 ROPE_GRAB/JUMP 助跑点静止/越窗/窗内静止均无递归且状态收敛"
 
 
+def runup_insufficient_retries_then_replan() -> str:
+    """连续助跑速度不足：重试带额外后移，超过上限 replan(runup_failed)，不无限原地蹭。"""
+    params = _params(runup_max_retries=3, runup_retry_extra_px=20.0)
+    step = _jump_step(
+        action="ROPE_GRAB",
+        src_x=640.0,
+        src_y=300.0,
+        dst_x=800.0,
+        dst_y=150.0,
+        takeoff=(640.0, 640.0),
+        land=(790.0, 810.0),
+        is_static=False,
+        rope_id=1,
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[step]))
+    x = 560.0
+    keys: tuple[str, ...] = ()
+    replan = None
+    result = None
+    for _ in range(3000):
+        if "right" in keys:
+            x += 60.0 * _DT
+            vx = 20.0  # 始终远低于 inertia_vx_floor_px
+        elif "left" in keys:
+            x -= 60.0 * _DT
+            vx = -20.0
+        else:
+            vx = 0.0
+        result = nav.update(_world(x, 300.0, vx=vx, eff_x=x, plat_id=0), _DT)
+        keys = tuple(result.keys)
+        if result.replan:
+            replan = result
+            break
+    if replan is None or replan.reason != "runup_failed":
+        raise AssertionError(
+            f"连续助跑速度不足应有限次后 replan(runup_failed)，实际 {result}"
+        )
+    return "连续 runup_insufficient 带重试后移并在超上限后 replan(runup_failed)，无递归"
+
+
+def climb_disembark_jitter_hysteresis() -> str:
+    """绳顶单帧高度抖动不得清零 disembark_until，也不得在 climb_disembark/climb 间乒乓。"""
+    params = _params()
+    climb = _jump_step(
+        src_x=675.0,
+        src_y=215.0,
+        dst_x=675.0,
+        dst_y=-85.0,
+        takeoff=(675.0, 675.0),
+        land=(675.0, 675.0),
+        is_static=True,
+        action="CLIMB",
+        rope_id=2,
+        src_plat=None,
+        dst_plat=17,
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[climb]))
+    nav.update(_world(675.0, -70.0, vx=0.0, plat_id=None, rope_id=2), _DT)
+    top = nav.update(_world(675.0, -77.4, vx=0.0, plat_id=None, rope_id=2), _DT)
+    if top.reason != "climb_disembark" or "up" not in top.keys:
+        raise AssertionError(f"绳顶应进入 disembark: {top}")
+    until_before = float(nav._ctx.disembark_until)  # noqa: SLF001
+    # 单帧抖动跌出绳端容差：应保持 disembark 按上，且截止时刻不被清零。
+    jitter = nav.update(_world(675.0, -70.0, vx=0.0, plat_id=None, rope_id=2), _DT)
+    if jitter.reason != "climb_disembark" or "up" not in jitter.keys:
+        raise AssertionError(f"单帧绳端抖动不应退出 disembark: {jitter}")
+    if abs(float(nav._ctx.disembark_until) - until_before) > 1e-9:  # noqa: SLF001
+        raise AssertionError(
+            f"单帧抖动不得重置 disembark_until: {until_before} -> {nav._ctx.disembark_until}"  # noqa: SLF001
+        )
+    settled = None
+    for _ in range(int(params["climb_disembark_sec"] / _DT) + 8):
+        frame = nav.update(_world(675.0, -77.4, vx=0.0, plat_id=None, rope_id=2), _DT)
+        if frame.state == SETTLE:
+            settled = frame
+            break
+    if settled is None:
+        raise AssertionError("抖动恢复后应正常完成 disembark 并进入 SETTLE")
+    return "绳顶单帧高度抖动保持 disembark_until 直至到期 SETTLE，不再 disembark↔climb 乒乓"
+
+
 def teleport_align_near_takeoff_no_walk_accel() -> str:
     """TELEPORT 步骤 ALIGN 距起跳点 src_x 接近一个瞬移步长时禁用机会式 walk_accel。"""
     cfg = _teleport_cfg(
@@ -1712,6 +1795,8 @@ _TESTS = (
     ("teleport_align_accel", teleport_align_near_takeoff_no_walk_accel),
     ("runup_effx_recursion", runup_effx_no_align_exec_recursion),
     ("runup_static_converge", runup_static_and_past_converges),
+    ("runup_retry_replan", runup_insufficient_retries_then_replan),
+    ("climb_disembark_hysteresis", climb_disembark_jitter_hysteresis),
     ("static_align", static_edge_alignment),
     ("static_brake", static_edge_brakes_first),
     ("static_eff_x", static_align_uses_eff_x),

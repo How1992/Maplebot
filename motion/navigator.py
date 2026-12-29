@@ -171,6 +171,17 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     params["replan_knockback_grace_sec"] = max(
         0.0, float(section.get("replan_knockback_grace_sec", 0.5))
     )
+    # 惯性助跑速度不足连续重试：每次重试把助跑起点额外后移，超过次数重规划而非无限蹭。
+    params["runup_max_retries"] = max(
+        0, int(section.get("runup_max_retries", 5))
+    )
+    params["runup_retry_extra_px"] = max(
+        0.0, float(section.get("runup_retry_extra_px", 24.0))
+    )
+    # 爬绳 disembark 单帧高度/平台抖动滞回帧数：避免 disembark_until 反复清零导致抖动。
+    params["climb_disembark_miss_frames"] = max(
+        0, int(section.get("climb_disembark_miss_frames", 3))
+    )
     if params["settle_frames"] < 1:
         raise ValueError("navigator.settle_frames 必须 ≥ 1")
     if params["watchdog_sec"] <= 0 or params["step_timeout_sec"] <= 0:
@@ -234,6 +245,7 @@ class _StepCtx:
     takeoff_confirm_until: float = 0.0
     down_done: bool = False
     need_runup: bool = False
+    runup_retries: int = 0
     tap_until: float = 0.0
     tap_on: bool = False
     tap_dir: int = 0
@@ -265,6 +277,8 @@ class _StepCtx:
     climb_search_idx: int = 0
     # 爬绳到端后继续按爬升方向收尾的截止时刻：防止绳端容差提前判定导致还挂在绳上就转 WALK。
     disembark_until: float = 0.0
+    # 收尾期间单帧 Y/平台抖动导致 _climb_done 瞬态为 False 的连续命中计数。
+    disembark_misses: int = 0
     # 落点有怪占位时的等待截止时刻：跳到/下跳到有怪蹲守的落点会被接触击退推下台，
     # 先原地等一会儿（怪巡逻走开或超时）再跳。
     landing_hold_until: float = 0.0
@@ -811,6 +825,16 @@ class Navigator:
                 return self._tick_exec(world, ctx)
 
         if not step.is_static:
+            # 连续 runup_insufficient 重试时把助跑起点额外后移，积累更多加速距离；
+            # 仅 retries>0 时生效，正常首次助跑距离不变。
+            if ctx.need_runup and ctx.runup_retries > 0:
+                travel = self._travel_dir(step)
+                if travel:
+                    target_x -= (
+                        travel
+                        * float(ctx.runup_retries)
+                        * max(0.0, float(self._p.get("runup_retry_extra_px", 24.0)))
+                    )
             direction = _sign(target_x - float(world.eff_x))
             # 上次起跳时速度不足：先退回助跑起点，重新跑满再进 EXEC。
             if ctx.need_runup:
@@ -1259,7 +1283,12 @@ class Navigator:
                 return self._emit(ctx, EXEC, self._actions.walk(direction), "runup")
             elif not self._has_runup_speed(world, step):
                 # 已经站进起跳窗但速度不够：退回助跑起点，禁止从静止起跳
-                # 去执行只验证过满速弧线的惯性边。
+                # 去执行只验证过满速弧线的惯性边；连续失败给额外助跑余量，
+                # 超过上限则 replan(runup_failed) 避免无限原地蹭。
+                ctx.runup_retries += 1
+                max_retries = int(self._p.get("runup_max_retries", 5))
+                if max_retries > 0 and ctx.runup_retries > max_retries:
+                    return self._replan(ctx, "runup_failed")
                 ctx.need_runup = True
                 self._enter(ctx, ALIGN)
                 return self._emit(
@@ -1652,6 +1681,10 @@ class Navigator:
             elif not self._in_runup_jump_zone(world, step, direction):
                 return self._emit(ctx, EXEC, self._actions.walk(direction), "grab_runup")
             elif not self._has_runup_speed(world, step):
+                ctx.runup_retries += 1
+                max_retries = int(self._p.get("runup_max_retries", 5))
+                if max_retries > 0 and ctx.runup_retries > max_retries:
+                    return self._replan(ctx, "runup_failed")
                 ctx.need_runup = True
                 self._enter(ctx, ALIGN)
                 return self._emit(
@@ -2291,8 +2324,19 @@ class Navigator:
         额外按住爬升方向 ``climb_disembark_sec`` 让游戏把人「走」上台面。
         """
         if not self._climb_done(step, world):
+            # 已进入 disembark 收尾后，单帧 Y/plat_id 轻微抖动不应立即清空截止时刻
+            # 造成 climb_disembark <-> climb 反复重启；允许连续少量 miss 仍保持按上收尾。
+            if ctx.disembark_until > 0.0 and self._now < ctx.disembark_until:
+                ctx.disembark_misses += 1
+                max_miss = int(self._p.get("climb_disembark_miss_frames", 3))
+                if ctx.disembark_misses <= max_miss:
+                    return self._emit(
+                        ctx, CRESTING, self._actions.climb(up), "climb_disembark"
+                    )
             ctx.disembark_until = 0.0
+            ctx.disembark_misses = 0
             return None
+        ctx.disembark_misses = 0
         if ctx.disembark_until <= 0.0:
             ctx.disembark_until = self._now + self._p["climb_disembark_sec"]
         if self._now < ctx.disembark_until:
