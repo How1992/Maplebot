@@ -626,6 +626,23 @@ class Combat:
             skill.name for skill in self._skills.skills if not skill.target_names
         )
 
+    def flash_hold_config_warning(self) -> str:
+        """flash_hold_sec 开启但缺少 skill_damage_pct 配置时的启动诊断提示。"""
+        if self._flash_hold_sec <= 0.0:
+            return ""
+        missing = [
+            skill.name
+            for skill in self._skills.skills
+            if float(self._skill_damage_pct.get(skill.name, 0.0) or 0.0) <= 0.0
+        ]
+        if not missing:
+            return ""
+        return (
+            f"flash_hold_sec={self._flash_hold_sec:g}s 已开启，但未配置 skill_damage_pct"
+            f"（缺少：{'、'.join(missing)}）；不会写死伤害百分比预估击杀，"
+            "闪白延长等待对该技能不生效，避免空打尸体"
+        )
+
     def skill_target_names(self) -> dict[str, tuple[str, ...]]:
         """各启用技能的 target_names 白名单（只读诊断）。"""
         return {skill.name: tuple(skill.target_names) for skill in self._skills.skills}
@@ -1667,6 +1684,7 @@ class Combat:
         tolerance: float = 0.0,
         targets: list[MonsterTarget] | None = None,
         min_targets: int = 0,
+        cluster_lure: bool = False,
     ) -> CombatDecision | None:
         """追怪 / AoE 走位距离足够远时，用一次同平台水平瞬移替代逐帧走路。
 
@@ -1738,6 +1756,7 @@ class Combat:
             skill_name=skill,
             targets=targets,
             min_targets=min_targets,
+            cluster_lure=cluster_lure,
         ):
             self._teleport_diag_reason = "landing_low_value"
             return None
@@ -1801,6 +1820,7 @@ class Combat:
         skill_name: str = "",
         targets: list[MonsterTarget] | None = None,
         min_targets: int = 0,
+        cluster_lure: bool = False,
     ) -> bool:
         """校验瞬移落点是否值得发起：目标/目标簇在落点附近仍处于射程或可达预期内。
 
@@ -1826,7 +1846,9 @@ class Combat:
                 if spec.allows(target) and _offset_in_box(spec.box, new_dx, dy, facing):
                     return True
             chase_range = float(self._p.get("chase_range_px", 0.0) or 0.0)
-            return chase_range > 0.0 and abs(new_dx) <= chase_range - margin + 1e-6
+            # new_dx 已按扣过 margin 的保守落点计算，这里不得再重复扣 margin，
+            # 否则目标明明在 chase_range 内仍会被误判 landing_low_value。
+            return chase_range > 0.0 and abs(new_dx) <= chase_range + 1e-6
         spec = self._skills.get(skill_name) if skill_name else None
         if spec is None or not targets:
             return True
@@ -1856,7 +1878,23 @@ class Combat:
                 count += 1
                 if count >= required:
                     return True
-        return count >= required
+        if count >= required:
+            return True
+        # 边界：保守落点先扣了 margin，目标可能刚好被挤出技能框；但按实际落点
+        # （cur_x + direction * distance）仍有可作用目标处于 chase_range 内时，
+        # 瞬移确实在向怪堆靠近，不应仅因保守 margin 判 landing_low_value 放弃。
+        chase_range = float(self._p.get("chase_range_px", 0.0) or 0.0)
+        if cluster_lure and chase_range > 0.0:
+            actual_landing_x = float(player_cx) + float(direction) * float(distance)
+            for item in targets:
+                if not item.attackable or not spec.allows(item):
+                    continue
+                dy = float(item.dy)
+                if dy > box.reach_y_up or dy < -box.reach_y_down:
+                    continue
+                if abs(float(item.cx) - actual_landing_x) <= chase_range + 1e-6:
+                    return True
+        return False
 
     def _tick_teleport_confirm(
         self, world: WorldState, now: float
@@ -2062,6 +2100,7 @@ class Combat:
                 tolerance=arrive_tol,
                 targets=targets,
                 min_targets=tp_min,
+                cluster_lure=True,
             )
             if tp is not None:
                 self._cluster_diag_reason = "teleport"

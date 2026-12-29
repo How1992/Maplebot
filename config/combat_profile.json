@@ -53,8 +53,8 @@
   "combat": {
     "stand_max_vy_px": 40.0,
     "min_targets": 1,
-    "hold_attack_sec": 0.7,
-    "hold_attack_post_lock_sec": 0.25,
+    "hold_attack_sec": 0.9,
+    "hold_attack_post_lock_sec": 0.4,
     "teleport_landing_margin_px": 12.0,
     "departure_quiet_sec": 0.6,
     "flash_assist_enabled": true,
@@ -158,7 +158,7 @@
         "cast_lock_ms": 600.0,
         "cooldown_ms": 0.0,
         "priority": 10,
-        "aoe_min_targets": 2
+        "aoe_min_targets": 1
       },
       {
         "skill_id": 2001005,

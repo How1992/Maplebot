@@ -646,6 +646,8 @@ class BotRuntime:
         self._knockback_prev_step_action = ""
         # state_not_ready 自动恢复探测缓存，避免暂停期间每帧重复加载拓扑/航点。
         self._state_resume_probe_key: tuple | None = None
+        # Combat 轻微交还(no_target/out_of_range)后的同平台 WALK 短暂停顿保护。
+        self._combat_handover_walk_hold = False
         # 是否正在用空 COMBAT 请求兜住“Brain 已交还 Patrol、但 Combat 前摇/瞬移锁仍在”的窗口。
         self._combat_action_lock_hold = False
         self._last_patrol_index = -1
@@ -2844,6 +2846,7 @@ class BotRuntime:
         self._down_align_guard_until = 0.0
         self._knockback_prev_nav_state = ""
         self._knockback_prev_step_action = ""
+        self._combat_handover_walk_hold = False
         if self._knockback is not None:
             self._knockback.reset()
         self._sync_map(map_id)
@@ -2891,6 +2894,8 @@ class BotRuntime:
         self._sync_teleport_cooldown(now)
         self._check_stand_threshold_consistency()
         self._warn_unrestricted_skill_targets()
+        self._warn_map_specific_skill_targets()
+        self._warn_flash_hold_without_damage()
         self._warn_aoe_single_lockout()
 
         # T6.3 击退检测：突变且不在合法跳跃/爬绳/瞬移步骤中 → 进入恢复守卫。
@@ -3299,6 +3304,12 @@ class BotRuntime:
             exit_reason = str(getattr(exit_combat, "reason", "") or "")
             if preempt_starved and decision.handover_from == "Combat" and not exit_reason:
                 exit_reason = "preempt_starved"
+            self._combat_handover_walk_hold = bool(
+                decision.handover_from == "Combat"
+                and exit_reason in ("no_target", "out_of_range")
+                and self._combat_recently_engaged(now)
+                and self._has_nearby_live_monster(world)
+            )
             preserve_route = bool(
                 preempt_starved and decision.handover_from == "Combat"
             ) or self._can_preserve_route_on_handover(world, decision)
@@ -3340,6 +3351,7 @@ class BotRuntime:
             # 被打断不算续杯：短冷却后回安全窗口重试。
             self._cancel_buff(now, f"preempted_by_{decision.owner}")
         if decision is not None and decision.is_combat:
+            self._combat_handover_walk_hold = False
             self._tick_combat(packet, world, decision, now)
             return
         if decision is not None and decision.owner in ("Safety", "Event"):
@@ -3401,6 +3413,23 @@ class BotRuntime:
             if not self._start_route(world, packet):
                 return  # 关键：切换/跳过航点后立刻返回，禁止继续用空路线覆盖
         step = self._navigator.current_step()
+        # Combat 刚以 no_target/out_of_range 轻微交还、且刚真实出过招 + 附近确有
+        # 可攻击/近期闪白怪：短暂停住同平台 WALK 起跑/瞬移，给感知闪白恢复留窗口。
+        if self._combat_handover_walk_hold:
+            if self._walk_teleport_suppression_active(world, now, step):
+                self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+                self._arbiter.tick()
+                self._record(
+                    packet,
+                    world,
+                    NavResult(
+                        self._navigator.state, (), 0, 0,
+                        reason="combat_handover_walk_hold",
+                    ),
+                    priority=NAV,
+                )
+                return
+            self._combat_handover_walk_hold = False
         # 已存在底层的跨平台路线时，若刚出招/刚瞬移（目标可能闪白漏检），
         # 在真正离开当前平台前也先停住等待，等 Combat 重新接管或保护窗结束。
         leaves_platform = (
@@ -4436,12 +4465,28 @@ class BotRuntime:
         未配置任何 target_names 时过滤恒放行，行为与旧逻辑一致。
         """
         setter = getattr(self._patrol, "set_target_filter", None)
-        if not callable(setter):
-            return
+        if callable(setter):
+            try:
+                setter(self._patrol_target_allowed)
+            except Exception:
+                pass
+        recent_setter = getattr(self._patrol, "set_combat_recent_provider", None)
+        if callable(recent_setter):
+            try:
+                recent_setter(self._combat_recently_engaged)
+            except Exception:
+                pass
+
+    def _combat_recently_engaged(self, now: float) -> bool:
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        fn = getattr(combat, "recently_engaged", None)
+        if not callable(fn):
+            return False
         try:
-            setter(self._patrol_target_allowed)
+            return bool(fn(float(now)))
         except Exception:
-            pass
+            return False
 
     def _patrol_target_allowed(self, name: str) -> bool:
         brain = getattr(self, "_brain", None)
@@ -4512,6 +4557,50 @@ class BotRuntime:
             setter(active)
         except Exception:
             pass
+
+    def _warn_map_specific_skill_targets(self) -> None:
+        """按地图 target_names 白名单启动诊断：提醒仅对对应地图生效、优先独立 profile。"""
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        fn = getattr(combat, "skill_target_names", None)
+        if not callable(fn):
+            return
+        try:
+            raw = fn() or {}
+        except Exception:
+            return
+        restricted = {
+            str(name): tuple(names)
+            for name, names in raw.items()
+            if names
+        }
+        if not restricted:
+            return
+        detail = "、".join(
+            f"{name}={'/'.join(names)}" for name, names in restricted.items()
+        )
+        self._log_once(
+            "skill_target_names",
+            detail,
+            WARN,
+            "combat",
+            "检测到地图专用 target_names 白名单（仅对应地图目标生效）；全局默认请留空，按地图过滤请使用独立 --combat-profile",
+            detail=detail,
+        )
+
+    def _warn_flash_hold_without_damage(self) -> None:
+        """flash_hold_sec 开启但未配置 skill_damage_pct 时明确提示不按固定伤害空打。"""
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        fn = getattr(combat, "flash_hold_config_warning", None)
+        if not callable(fn):
+            return
+        try:
+            message = str(fn() or "")
+        except Exception:
+            return
+        if message:
+            self._log_once("flash_hold_no_damage", message, WARN, "combat", message)
 
     def _warn_unrestricted_skill_targets(self) -> None:
         """技能目标过滤诊断：启用技能未配置 target_names 时日志明确提示一次。"""

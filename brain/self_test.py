@@ -458,6 +458,119 @@ def runtime_light_handover_preserves_route() -> str:
     return "Combat out_of_range 轻微交还：保留原 RoutePlan 并继续 NAV，不整条重规划"
 
 
+def runtime_handover_walk_hold() -> str:
+    """Combat 以 no_target/out_of_range 交还且刚出过招+附近有存活/闪白怪时，暂缓同平台 WALK 起跑。"""
+    from types import SimpleNamespace
+
+    class _CombatStub:
+        stand_max_vy_px = 40.0
+        last_reason = "cast:test"
+        attack_recovery_sec = 0.0
+
+        def __init__(self) -> None:
+            self.engaged = True
+
+        def recently_engaged(self, now: float) -> bool:
+            return bool(self.engaged)
+
+        def active_action_lock(self, now: float) -> bool:
+            return False
+
+        def in_teleport_guard(self, now: float) -> bool:
+            return False
+
+        def is_cast_locked(self, now: float) -> bool:
+            return False
+
+        def has_ready_attack(self, world, now: float) -> bool:
+            return False
+
+        def can_attack(self, world) -> bool:
+            return False
+
+        def set_nav_rooted(self, active: bool) -> None:
+            pass
+
+        def set_traveling(self, active: bool) -> None:
+            pass
+
+        def set_potion_hold(self, active: bool) -> None:
+            pass
+
+        def release_control(self) -> None:
+            pass
+
+    class _HoldBrain:
+        handover_resets_nav = True
+        buff = None
+        owner = "Patrol"
+
+        def __init__(self) -> None:
+            self.combat = _CombatStub()
+            self.calls = 0
+
+        def reset(self) -> None:
+            self.owner = "Patrol"
+
+        def update(self, world, now, dt=0.0, *, nav_state="", nav_busy=False):
+            self.calls += 1
+            if self.calls == 1:
+                return BrainDecision(owner="Patrol", request=None, reason="patrol")
+            if self.calls == 2:
+                self.owner = "Combat"
+                cd = CombatDecision(True, KeyRequest((), COMBAT, 0.2), "cast_lock")
+                return BrainDecision(
+                    owner="Combat", request=cd.request, reason="combat:cast_lock", combat=cd
+                )
+            if self.calls == 3:
+                self.owner = "Patrol"
+                cd = CombatDecision(False, None, "no_target")
+                return BrainDecision(
+                    owner="Patrol", request=None, reason="patrol:no_target",
+                    handover_from="Combat", combat=cd,
+                )
+            return BrainDecision(owner="Patrol", request=None, reason="patrol")
+
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    brain = _HoldBrain()
+    runtime = BotRuntime(
+        engine, InputService(transport),
+        patrol=Patrol([Waypoint(x=600.0, plat_id=0)], params=_params()),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        brain=brain,
+        enable_hotkey=False, enable_safety=False, enable_event=False,
+        enable_buff=False, enable_watchdog=False, enable_override=False,
+        clock=lambda: 100.0,
+    )
+    runtime._combat_trace_reason = "combat:cast_lock"  # noqa: SLF001
+    runtime._combat_trace_at = 100.0  # noqa: SLF001
+    runtime.start()
+    try:
+        world = _world(100.0, y=300.0, plat_id=0)
+        world.monsters = [
+            {"attackable": True, "name": "小幽灵", "dx": 0.0, "dy": 0.0,
+             "obs_age": 0.01, "misses": 0}
+        ]
+        engine.snapshot = _snapshot(world)
+        engine.pulse()
+        if runtime.navigator.plan is None:
+            raise AssertionError("首帧 Patrol 应已规划同平台 WALK")
+        engine.pulse()  # Combat 短暂出招
+        engine.pulse()  # no_target 轻微交还：刚出过招 + 附近存活怪 → 暂缓 WALK 起跑
+        if not runtime._combat_handover_walk_hold:  # noqa: SLF001
+            raise AssertionError("no_target 交还且刚出招+附近有怪应置位交还停顿保护")
+        if transport.pressed:
+            raise AssertionError(f"保护窗内不得立即起跑同平台 WALK/瞬移: {transport.pressed}")
+        brain.combat.engaged = False
+        engine.pulse()  # 近期交战窗结束：恢复同平台 WALK
+        if "right" not in transport.pressed:
+            raise AssertionError(f"近期交战窗结束后应恢复同平台 WALK: {transport.pressed}")
+    finally:
+        runtime.stop()
+    return "Combat no_target/out_of_range 交还后刚出招+附近存活/闪白怪暂缓同平台 WALK；交战窗结束恢复"
+
+
 def runtime_handover_clears_stale_layer() -> str:
     """Combat 交还 Patrol 的当帧必须清掉 COMBAT 残留请求，NAV 立即下发。"""
     engine = _FakeEngine()
@@ -2086,6 +2199,73 @@ def runtime_drop_reanchor_and_preempt() -> str:
     return "掉落新平台重锚同平台最近航点/冷却防抖/无匹配保持；长距离对齐可抢权、微调/发射瞬态禁抢权"
 
 
+def patrol_same_platform_clear_guard() -> str:
+    """同平台近身有存活/闪白怪时短窗停留；到 platform_clear_max_wait_sec 打 force_advance 日志并推进；近期交战后抑制 hotspot_switch。"""
+    from logbus import get_bus
+
+    params = _params(
+        same_platform_clear_guard=True,
+        platform_clear_max_wait_sec=0.5,
+    )
+    pts = [Waypoint(x=100.0, plat_id=0), Waypoint(x=500.0, plat_id=0)]
+    world = _world(100.0, y=300.0, plat_id=0)
+    world.monsters = [
+        {"attackable": True, "name": "小幽灵", "dx": 0.0, "dy": 0.0, "obs_age": 0.01, "misses": 0}
+    ]
+    patrol = Patrol(pts, params=params)
+    first = patrol.update(world, 0.0)
+    mid = patrol.update(world, 0.4)
+    if first.arrived or mid.arrived or mid.reason != "dwell":
+        raise AssertionError(f"同平台近身有存活怪时应在短窗内停留清怪: {first} / {mid}")
+    bus = get_bus()
+    seq = bus.latest_seq
+    forced = patrol.update(world, 0.6)
+    if not forced.arrived or patrol.index != 1:
+        raise AssertionError(f"超过 platform_clear_max_wait_sec 应强制推进下一航点: {forced}")
+    msg = "\n".join(e.message for e in bus.tail(after_seq=seq))
+    if "reason=force_advance" not in msg or "live_count=1" not in msg or "zone_elapsed=" not in msg:
+        raise AssertionError(f"force_advance 应打印带 reason/zone_elapsed/live_count 的日志: {msg}")
+    # 可配置关闭：同平台近身存活怪不再额外停留（仍受 hold_sec 约束）。
+    off = Patrol(
+        pts,
+        params=_params(same_platform_clear_guard=False, platform_clear_max_wait_sec=0.5),
+    )
+    off.update(world, 0.0)
+    advanced = off.update(world, 0.3)
+    if not advanced.arrived:
+        raise AssertionError(f"关闭 same_platform_clear_guard 后应恢复原推进行为: {advanced}")
+
+    # Combat 刚真实出过招时短窗抑制 hotspot_switch。
+    hotspot = dict(load_patrol_params()["hotspot"])
+    hotspot.update(
+        {
+            "enabled": True, "cluster_radius_px": 150.0, "cluster_dy_px": 50.0,
+            "min_targets": 1, "count_weight": 1.0, "distance_weight": 0.00035,
+            "switch_margin": 0.5, "skip_cooldown_sec": 5.0, "target_names": [],
+        }
+    )
+    hp = Patrol(
+        [Waypoint(x=100.0, plat_id=0, radius=10.0), Waypoint(x=500.0, plat_id=0, radius=10.0)],
+        params=_params(hotspot=hotspot),
+    )
+    hp.set_surface_lookup(lambda pid, x: 100.0 if int(pid) == 0 else 200.0)
+    hw = _world(0.0, y=100.0, plat_id=0)
+    hw.monsters = [
+        {"attackable": True, "name": "小幽灵", "dx": 490.0 + i * 10.0, "dy": 0.0,
+         "obs_age": 0.01, "misses": 0}
+        for i in range(4)
+    ]
+    hp.set_combat_recent_provider(lambda now: True)
+    held = hp.update(hw, 0.0)
+    if held.reason == "hotspot_switch" or hp.index != 0:
+        raise AssertionError(f"Combat 刚出过招时应抑制 hotspot_switch: {held}")
+    hp.set_combat_recent_provider(lambda now: False)
+    switched = hp.update(hw, 0.1)
+    if switched.reason != "hotspot_switch" or hp.index != 1:
+        raise AssertionError(f"近期交战窗结束后应恢复正常 hotspot_switch: {switched}")
+    return "同平台近身存活怪短窗停留并在上限后 force_advance 日志推进；关闭开关恢复原行为；近期交战抑制 hotspot_switch"
+
+
 def patrol_landing_platform_transient() -> str:
     """落地瞬间 platform 归属短暂为空时，用拓扑表面 Y 复核热区，避免重复规划同航点。"""
     params = _params()
@@ -3367,13 +3547,20 @@ def runtime_walk_teleport_suppression() -> str:
         raise AssertionError("无近期目标线索时 recently_engaged 应按基础窗及时过期")
     if runtime._walk_teleport_suppression_active(world, 10.7, step):  # noqa: SLF001
         raise AssertionError("无近期目标线索时不得用 post_lock 过度延长 WALK 瞬移抑制")
-    # 有近期闪白线索时仍保留单份锁后缓冲到 0.85s，且不得再叠加第二份尾缓冲。
+    # 有近期闪白线索时保留单份锁后缓冲到 cast_lock+post_lock，且不得再叠加第二份尾缓冲。
+    post_lock = float(getattr(combat, "_hold_post_lock_sec", 0.0))
+    extended_sec = max(0.6, 0.6 + post_lock)
     combat._last_target_seen_at = 10.7  # noqa: SLF001
     if not runtime._walk_teleport_suppression_active(world, 10.84, step):  # noqa: SLF001
         raise AssertionError("有近期闪白线索时单份锁后缓冲窗口内仍应抑制同平台瞬移")
-    if combat.recently_engaged(10.86):
-        raise AssertionError("recently_engaged 应在 0.85s 后过期")
-    if runtime._walk_teleport_suppression_active(world, 10.86, step):  # noqa: SLF001
+    combat._last_target_seen_at = 10.8  # noqa: SLF001
+    near_expiry = 10.0 + extended_sec - 0.02
+    if not runtime._walk_teleport_suppression_active(world, near_expiry, step):  # noqa: SLF001
+        raise AssertionError("有近期闪白线索时在单份锁后缓冲窗口内应抑制同平台瞬移")
+    expiry = 10.0 + extended_sec + 0.01
+    if combat.recently_engaged(expiry):
+        raise AssertionError(f"recently_engaged 应在 {extended_sec:g}s 后过期")
+    if runtime._walk_teleport_suppression_active(world, expiry, step):  # noqa: SLF001
         raise AssertionError("瞬移抑制不得在 recently_engaged 外再叠加第二份尾缓冲")
     if runtime._walk_teleport_suppression_active(world, 10.2, cross_step):  # noqa: SLF001
         raise AssertionError("跨平台 WALK 不属于同平台瞬移抑制范围")
@@ -3775,10 +3962,12 @@ _TESTS = (
     ("patrol_sticky", patrol_platform_sticky),
     ("patrol_skip", patrol_skip_unreachable),
     ("patrol_hotspot", patrol_hotspot_dynamic),
+    ("patrol_same_platform_clear", patrol_same_platform_clear_guard),
     ("runtime_unreachable", runtime_unreachable_does_not_override),
     ("runtime_multi_scc", runtime_multi_scc_scopes_to_reachable),
     ("runtime_handover", runtime_handover_clears_stale_layer),
     ("runtime_light_handover", runtime_light_handover_preserves_route),
+    ("runtime_handover_walk_hold", runtime_handover_walk_hold),
     ("runtime_midair", runtime_midair_no_start_waits),
     ("runtime_drop_combat", runtime_drop_walk_keeps_combat),
     ("runtime_airborne_guard", runtime_airborne_reasons_and_launch_guard),

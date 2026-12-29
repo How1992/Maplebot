@@ -2185,6 +2185,138 @@ def hold_post_lock_requires_recent_clue() -> str:
     return "post_lock 延长必须近期存活/闪白线索；无线索按基础窗口及时交还"
 
 
+def hold_attack_flash_recovery_buffer() -> str:
+    """真实配置：群攻 cast_lock 结束后 0.1s 仍短暂漏检时不立刻 no_target 交还。"""
+    import json
+
+    profile = json.loads(
+        (Path(__file__).resolve().parent.parent / "config" / "combat_profile.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    params = load_combat_params()
+    if params["hold_attack_sec"] < 0.9 - 1e-9:
+        raise AssertionError(f"真实配置 hold_attack_sec 应 >=0.9s，实际 {params['hold_attack_sec']}")
+    if params.get("hold_attack_post_lock_sec", 0.0) < 0.4 - 1e-9:
+        raise AssertionError("真实配置 hold_attack_post_lock_sec 应 >=0.4s")
+    combat = Combat(skills=SkillBook.from_profile(profile), params=params)
+    cast = combat.update(
+        _world([_monster(60.0, track_id=1), _monster(90.0, track_id=2)]), 1.0
+    )
+    if cast.reason != "cast:群体治愈":
+        raise AssertionError(f"两只怪应触发群体治愈: {cast}")
+    # cast_lock=600ms 在 1.6s 结束；旧 hold_attack_sec=0.7 会在 1.7s 交还 no_target。
+    after_lock = combat.update(_world(), 1.65)
+    if after_lock.reason != "hold_attack_empty":
+        raise AssertionError(f"cast_lock 刚结束 50ms 应保持 hold_attack_empty: {after_lock}")
+    after_100ms = combat.update(_world(), 1.71)
+    if after_100ms.reason != "hold_attack_empty":
+        raise AssertionError(f"cast_lock 结束 0.11s 不得直接 no_target: {after_100ms}")
+    # 近期 extrapolated 闪白线索刷新后，保留至延长窗口(cast_lock 0.6 + post 0.4 = 1.0s)。
+    flashed = combat.update(
+        _world([_monster(60.0, track_id=1, attackable=False)]), 1.78
+    )
+    if flashed.reason == "no_target":
+        raise AssertionError(f"近期闪白漏检帧不应 no_target: {flashed}")
+    extended = combat.update(_world(), 1.95)
+    if extended.reason != "hold_attack_empty":
+        raise AssertionError(f"近期闪白线索应保留至延长窗口结束: {extended}")
+    expired = combat.update(_world(), 2.01)
+    if expired.reason != "no_target":
+        raise AssertionError(f"延长窗口结束且无线索应正常交还 no_target: {expired}")
+    return "真实配置 hold=0.9s/post=0.4s：cast_lock 后 0.1s 保持 hold_attack_empty；近期闪白线索保留至 1.0s 延长窗，过期正常 no_target"
+
+
+def single_finisher_real_profile() -> str:
+    """真实默认配置启用低优先级单攻：单只残血怪由魔法双击补刀收尾而非 out_of_range。"""
+    import json
+
+    profile = json.loads(
+        (Path(__file__).resolve().parent.parent / "config" / "combat_profile.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    book = SkillBook.from_profile(profile)
+    names = [skill.name for skill in book.skills]
+    if "群体治愈" not in names or "魔法双击" not in names:
+        raise AssertionError(f"真实默认配置应同时启用群攻与单攻补刀: {names}")
+    group = book.get("群体治愈")
+    magic = book.get("魔法双击")
+    if group.aoe_min_targets < 2:
+        raise AssertionError("群体治愈 aoe_min_targets 不得低于聚怪门槛 2")
+    if magic.priority > group.priority:
+        raise AssertionError("单攻补刀优先级不得高于群攻")
+    if any(skill.target_names for skill in book.skills):
+        raise AssertionError("全局默认战斗配置不得写死地图专用 target_names")
+    combat = Combat(skills=book, params=load_combat_params())
+    decision = combat.update(_world([_monster(60.0, track_id=1)]), 1.0)
+    if decision.request is None or decision.reason != "cast:魔法双击":
+        raise AssertionError(f"单怪应使用魔法双击补刀而非 out_of_range: {decision}")
+    if "ctrl" not in decision.request.keys:
+        raise AssertionError(f"单攻补刀应按已标定按键 ctrl 出招: {decision.request}")
+    return f"真实配置技能={names}；单怪自动 cast:魔法双击(ctrl) 收尾；默认 target_names 全空"
+
+
+def cluster_landing_low_value_boundary() -> str:
+    """聚怪/瞬移落点收益：conservative margin 边界不再误拒 chase_range 内目标。"""
+    import json
+    from world.monster_fusion import MonsterTarget
+
+    profile = json.loads(
+        (Path(__file__).resolve().parent.parent / "config" / "combat_profile.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    combat = Combat(skills=SkillBook.from_profile(profile), params=load_combat_params())
+
+    def mt(dx: float, track_id: int = 1) -> MonsterTarget:
+        return MonsterTarget.from_dict(_monster(dx, track_id=track_id))
+
+    # 实际落点=600+130=730；群体治愈框半宽 210，保守落点=718。
+    # 目标 cx=936/940：保守距离 218/222 出框，但实际落点距离 206/210 在框内且都在 chase_range 320 内。
+    boundary = [mt(336.0, 1), mt(340.0, 2)]
+    if not combat._teleport_landing_worthwhile(  # noqa: SLF001
+        1, 130.0, skill_name="群体治愈", targets=boundary, min_targets=2,
+        cluster_lure=True,
+    ):
+        raise AssertionError("保守 margin 边界不应误判 cluster_lure landing_low_value")
+    far = [mt(650.0, 1), mt(660.0, 2)]
+    if combat._teleport_landing_worthwhile(  # noqa: SLF001
+        1, 130.0, skill_name="群体治愈", targets=far, min_targets=2,
+        cluster_lure=True,
+    ):
+        raise AssertionError("远超 chase_range 的落点仍应拒绝 landing_low_value")
+    # 单目标追击边界：new_dx 已扣 margin，不应在 chase_range 上再扣一次。
+    if not combat._teleport_landing_worthwhile(  # noqa: SLF001
+        1, 130.0, target=mt(430.0, 9)
+    ):
+        raise AssertionError("目标在 chase_range 内不应因 margin 重复扣减被拒")
+    if combat._teleport_landing_worthwhile(1, 130.0, target=mt(440.0, 9)):  # noqa: SLF001
+        raise AssertionError("超出 chase_range 的目标应拒绝瞬移")
+    return "group heal 保守落点边界(实际 206/210px<=210)允许瞬移；far>320px 拒绝；chase_range 不再双扣 margin"
+
+
+def flash_hold_missing_damage_warning() -> str:
+    """flash_hold_sec 开启但未配置 skill_damage_pct 时给出诊断提示，不写死伤害百分比。"""
+    profile = _profile()
+    profile["combat"]["flash_hold_sec"] = 0.6
+    profile["combat"]["blind_recast"] = {
+        "enabled": False, "skill_damage_pct": {}
+    }
+    combat = _combat(profile=profile)
+    warning = combat.flash_hold_config_warning()
+    if "flash_hold_sec" not in warning or "skill_damage_pct" not in warning:
+        raise AssertionError(f"缺 skill_damage_pct 应有明确诊断提示: {warning}")
+    profile2 = _profile()
+    profile2["combat"]["flash_hold_sec"] = 0.6
+    profile2["combat"]["blind_recast"] = {
+        "enabled": False, "skill_damage_pct": {"normal": 30.0, "aoe": 30.0}
+    }
+    if _combat(profile=profile2).flash_hold_config_warning():
+        raise AssertionError("已配置 skill_damage_pct 时不应误报告警")
+    return "flash_hold_sec>0 且 skill_damage_pct 缺失时提示不写死伤害/不空打尸体；配置齐全时无告警"
+
+
 def cluster_teleport_min_targets_relaxed() -> str:
     """聚怪瞬移门槛放宽：当前 0 命中、落点可命中 >=2 时允许发起（旧门槛=3 会拒绝）。"""
     section = {
@@ -2514,6 +2646,10 @@ _OFFLINE_TESTS = (
     ("traveling_cluster", traveling_triggers_cluster_lure),
     ("aoe_abort_no_cluster_tie", aoe_abort_does_not_chill_cluster),
     ("hold_post_lock_clue", hold_post_lock_requires_recent_clue),
+    ("hold_attack_flash_buffer", hold_attack_flash_recovery_buffer),
+    ("single_finisher_real", single_finisher_real_profile),
+    ("cluster_landing_boundary", cluster_landing_low_value_boundary),
+    ("flash_hold_no_damage", flash_hold_missing_damage_warning),
     ("cluster_teleport_min", cluster_teleport_min_targets_relaxed),
     ("cluster_diag", cluster_diag_and_short_cooldown),
     ("safety", safety_overrides_all),

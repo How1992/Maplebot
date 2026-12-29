@@ -8,7 +8,8 @@
 - **不可达跳过**：``skip_unreachable()`` 推进到下一个航点并**立即返回新航点**，
   调用方拿到返回值后必须立刻 return，绝不能让外层空路线把刚切好的航点覆盖掉。
 
-本模块纯逻辑、无 IO、无时间源：``now`` 由调用方传入，便于单测与回放。
+本模块纯逻辑、无阻塞 IO、无时间源：``now`` 由调用方传入，便于单测与回放；
+仅通过 logbus 追加结构化诊断日志（内存非阻塞）。
 """
 
 from __future__ import annotations
@@ -24,6 +25,9 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from contracts import WorldState
+from logbus import INFO, get_bus
+
+_LOG = get_bus()
 
 DEFAULT_PROFILE_PATH = Path(__file__).resolve().parent.parent / "config" / "physics_profile.json"
 DEFAULT_WAYPOINT_PATH = Path(__file__).resolve().parent.parent / "config" / "waypoints.json"
@@ -144,6 +148,10 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     # 超时仍有怪/残影或不断刷怪时强制推进，防止单点死站。
     params["platform_clear_max_wait_sec"] = max(
         0.0, float(section.get("platform_clear_max_wait_sec", 3.5))
+    )
+    # 同平台相邻航点扫描时，近身仍有存活怪也短暂停留清怪（仍受 max_wait 上限约束）。
+    params["same_platform_clear_guard"] = bool(
+        section.get("same_platform_clear_guard", True)
     )
     # 垂直判定额外容差：怪物受击/击退瞬间轻微腾空时仍算同平台存活怪；
     # 默认收紧到 12px，避免邻层怪物误判为同平台存活怪阻塞离台。
@@ -280,6 +288,10 @@ class Patrol:
         self._clear_max_wait = max(
             0.0, float(self._params.get("platform_clear_max_wait_sec", 3.5))
         )
+        self._same_platform_clear_guard = bool(
+            self._params.get("same_platform_clear_guard", True)
+        )
+        self._combat_recent_provider = None
         self._clear_y_extra = max(0.0, float(self._params.get("platform_clear_y_extra_px", 12.0)))
         self._reanchor_on_drop = bool(self._params.get("reanchor_on_drop", True))
         self._reanchor_cd = max(0.0, float(self._params.get("reanchor_cooldown_sec", 6.0)))
@@ -794,6 +806,19 @@ class Patrol:
             y_tol=y_tol,
         )
 
+    def set_combat_recent_provider(self, provider) -> None:
+        """注入 Combat.recently_engaged(now) 只读查询，用于短窗抑制 hotspot 切走。"""
+        self._combat_recent_provider = provider if callable(provider) else None
+
+    def _combat_recently_engaged(self, now: float) -> bool:
+        provider = self._combat_recent_provider
+        if not callable(provider):
+            return False
+        try:
+            return bool(provider(float(now)))
+        except Exception:
+            return False
+
     def has_nearby_live_monster(self, world: WorldState | None) -> bool:
         """角色当前位置附近是否存在可攻击或刚闪白漏检中的怪（供离台等待门禁复用）。"""
         if world is None or world.plat_id is None or world.rope_id is not None:
@@ -849,8 +874,12 @@ class Patrol:
             return PatrolDecision(None, self._index, exhausted=True, reason="no_waypoint")
         if self.exhausted:
             return PatrolDecision(waypoint, self._index, exhausted=True, reason="all_unreachable")
-        live_monsters = self._platform_monster_alive(world, waypoint)
-        flashing_near = self._platform_monster_flashing(world, waypoint)
+        alive_items = self._platform_alive_items(world, waypoint)
+        live_monsters = bool(alive_items)
+        live_count = len(alive_items)
+        flashing_near = any(
+            not bool(item.get("attackable", False)) for item in alive_items
+        )
         # 下一个航点仍在同一平台时，允许沿平台继续推进扫点，不因脚下零散刷新怪
         # 长期钉死在同一热点（长平台会被单只刷新怪拖住 100s+）；
         # 但附近仍有刚交战闪白中的残血怪时必须停下等恢复/补刀，不得直接扫走。
@@ -872,7 +901,11 @@ class Patrol:
             self._dwell_since = None
             self._clear_since = None
             self._zone_since = None
-            if self.hotspot_enabled and allow_hotspot:
+            if (
+                self.hotspot_enabled
+                and allow_hotspot
+                and not self._combat_recently_engaged(float(now))
+            ):
                 scores = self._score_hotspots(world, float(now))
                 best = self._pick_hotspot(scores)
                 if best is not None and best != self._index:
@@ -912,8 +945,12 @@ class Patrol:
                 if now - self._clear_since < self._clear_hold:
                     return PatrolDecision(waypoint, self._index, reason="dwell")
         else:
-            if flashing_near and not force_advance:
-                # 同平台扫点但附近有刚受击闪白/漏检中的残血目标：先停下等恢复补刀。
+            if (
+                flashing_near
+                or (self._same_platform_clear_guard and live_monsters)
+            ) and not force_advance:
+                # 同平台扫点但附近有存活/刚受击闪白漏检中的目标：先短暂停留清怪，
+                # 达到 platform_clear_max_wait_sec 上限后由 force_advance 强制推进。
                 self._dwell_since = None
                 self._clear_since = None
                 return PatrolDecision(waypoint, self._index, reason="dwell")
@@ -924,6 +961,15 @@ class Patrol:
                 self._dwell_since = now
             if now - self._dwell_since < hold:
                 return PatrolDecision(waypoint, self._index, reason="dwell")
+        if force_advance:
+            _LOG.log_event(
+                INFO,
+                "patrol",
+                "平台清怪等待超时强制推进",
+                reason="force_advance",
+                zone_elapsed=round(float(zone_elapsed), 2),
+                live_count=live_count,
+            )
         # 防抖满（或达到热区最大等待上限强制推进）：记录旧航点访问时间并推进
         self._visited_at[int(self._index)] = float(now)
         if len(self._visited_at) > len(self._waypoints) * 2 + 8:

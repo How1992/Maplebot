@@ -178,6 +178,7 @@
     "platform_clear_radius_px": 420.0,
     "platform_clear_hold_sec": 0.2,
     "platform_clear_max_wait_sec": 3.5,
+    "same_platform_clear_guard": true,
     "platform_clear_y_extra_px": 12.0,
     "reanchor_on_drop": true,
     "reanchor_hotspot_lock_sec": 1.0,
