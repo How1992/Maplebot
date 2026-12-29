@@ -1,0 +1,867 @@
+12-29 12:14:04.214 [INFO ] [runtime] 进程启动 argv=['--mode', 'single', '--source', 'wgc', '--transport', 'sendinput', '--autostart', '--seconds', '330', '--no-mcp', '--no-hotkey']
+12-29 12:14:04.216 [INFO ] [runtime] OpenCV 线程数 = 1（MAPLEBOT_CV_THREADS 可覆盖）
+12-29 12:14:04.613 [INFO ] [stdout] [ScreenCapture] GPU 独立进程捕获已启用：1366x768，上限60FPS
+12-29 12:14:05.272 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 51x73, 特征: 23x21
+12-29 12:14:05.274 [INFO ] [stdout] [run] YOLO 推理执行器: DmlExecutionProvider+CPUExecutionProvider
+12-29 12:14:05.274 [INFO ] [stdout] [run] 状态栏读取: HSV 10Hz 快通道已启用（OCR 未接时自动降级）
+12-29 12:14:05.274 [INFO ] [stdout] [info] 测谎/掉线弹窗模板缺失（降级）: []
+12-29 12:14:05.274 [INFO ] [stdout] [info] 小地图符文模板缺失（降级）: template_missing:rune_minimap.png
+12-29 12:14:05.283 [INFO ] [stdout] [run] 异常看门狗已启用: {'enabled': True, 'reason': 'init', 'escapes': 0, 'stopped': False, 'replans_in_window': 0, 'samples': 0, 'zero_kill': True, 'heartbeat': {'enabled': True, 'fired': False, 'seen_tick': False, 'tick_stall_sec': 6.0}}
+12-29 12:14:05.284 [INFO ] [stdout] [run] 断线重连: 8 步 auto=False
+12-29 12:14:05.284 [INFO ] [runtime] 主循环启动
+12-29 12:14:05.285 [INFO ] [stdout] [run] LKVM 共享内存输出: name='LocalKVM_Frame_v1' pid=11184 slot=6221824B @ 30fps
+12-29 12:14:05.342 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'glyph_rejected': 1}
+12-29 12:14:05.473 [INFO ] [stdout] [run] 急停热键 = Ctrl+F12
+12-29 12:14:05.473 [INFO ] [stdout] [run] OverrideGuard 监听 127.0.0.1:47653 (NDJSON, OVERRIDE=90 租约)
+12-29 12:14:05.473 [INFO ] [stdout] [run] 采集源协商: wgc:wgc-process 1366x768@60（实测取帧见 MCP capture_status.pump_fps）
+12-29 12:14:05.473 [INFO ] [stdout] [run] mode=single source=wgc transport=sendinput obs_lag=0.178 dry=False hud=False 航点=0 个
+12-29 12:14:05.473 [INFO ] [stdout] [run] 单机标定文件: P:\trae\Maplebot\config\mode_profiles\single.json（生效 profile: active_single.json）
+12-29 12:14:05.473 [WARN ] [stdout] [warn] 当前地图没有配置航点（config/waypoints.json）；识别到地图后将优先按 spawn_profile 从 data/spawns 自动生成，仍无数据则按 no_waypoint 停手
+12-29 12:14:06.906 [INFO ] [stdout] [状态OCR] 独立进程已启动 pid=320，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-29 12:14:06.970 [INFO ] [stdout] [地图OCR] 独立进程已启动 pid=10980，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-29 12:14:08.089 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:14:08.089 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:14:08.985 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:14:08.985 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:14:09.002 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'地铁一号线<第4地区>' -> 103000105
+12-29 12:14:10.195 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:14:10.196 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:14:10.765 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:14:10.765 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:14:10.832 [INFO ] [stdout] [run] 状态栏识别: HP 100.0% MP 100.0% rects={'hp': (219, 749, 107, 16), 'mp': (327, 749, 107, 16), 'exp': (440, 749, 117, 16)}
+12-29 12:14:10.832 [INFO ] [map] 地图切换 new_map=103000105
+12-29 12:14:10.852 [INFO ] [combat] 启动诊断：当前启用技能配置 detail=群体治愈(mode=aoe_only, aoe_min_targets=2, target_names=空)
+12-29 12:14:10.852 [WARN ] [combat] 当前技能无 target_names 限制（适配所有目标；若技能只对特定怪物生效请配置白名单，否则无效目标会计入 aoe_min_targets） skills=群体治愈
+12-29 12:14:10.852 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:10.852 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=no_target | detail=- | cooldown_sec=0.0 | target_names=0
+12-29 12:14:10.853 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:10.853 [INFO ] [patrol] 航点#28 plat=22 x=-223 距上次=0.0s 到达坐标=(-106,13)
+12-29 12:14:10.853 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=28 | steps=3 | first_action=DOWN_JUMP
+12-29 12:14:10.853 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/3
+12-29 12:14:10.987 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.147 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.224 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.383 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.455 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.499 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.522 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.591 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.671 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.729 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.816 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.892 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_hold | action=DOWN_JUMP | step=1/3
+12-29 12:14:11.982 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump | action=DOWN_JUMP | step=1/3
+12-29 12:14:12.004 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump_hold | action=DOWN_JUMP | step=1/3
+12-29 12:14:12.349 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DOWN_JUMP | step=1/3
+12-29 12:14:12.588 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DOWN_JUMP | step=1/3
+12-29 12:14:12.608 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=DOWN_JUMP | step=2/3
+12-29 12:14:12.632 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=2/3
+12-29 12:14:12.772 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:12.772 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=nav_rooted | cooldown_sec=0.0 | target_names=0
+12-29 12:14:13.262 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:13.279 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:13.870 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:14.084 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:14.107 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:14.691 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:14.817 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:14.832 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:15.424 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=2/3
+12-29 12:14:15.493 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=DOWN_JUMP | step=2/3
+12-29 12:14:15.560 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:15.585 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:16.166 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_hold | action=DOWN_JUMP | step=2/3
+12-29 12:14:16.261 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump | action=DOWN_JUMP | step=2/3
+12-29 12:14:16.286 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump_hold | action=DOWN_JUMP | step=2/3
+12-29 12:14:16.405 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1}
+12-29 12:14:16.645 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DOWN_JUMP | step=2/3
+12-29 12:14:16.877 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DOWN_JUMP | step=2/3
+12-29 12:14:17.038 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:17.038 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=no_cluster | cooldown_sec=0.0 | target_names=0
+12-29 12:14:17.044 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=DOWN_JUMP | step=3/3
+12-29 12:14:17.063 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=3/3
+12-29 12:14:17.343 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:17.412 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:17.462 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=3/3
+12-29 12:14:17.578 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:17.645 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:17.663 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=3/3
+12-29 12:14:17.729 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:17.845 [INFO ] [patrol] 航点#29 plat=22 x=2302 距上次=7.0s 到达坐标=(-226,323)
+12-29 12:14:17.845 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=29 | steps=1 | first_action=WALK
+12-29 12:14:17.845 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:18.021 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:18.946 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:18.978 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:18.995 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:18.995 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:19.044 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:19.060 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-29 12:14:19.131 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:19.213 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:19.407 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:19.407 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:19.452 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:19.468 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:19.468 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:19.503 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:19.512 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.36
+12-29 12:14:19.863 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:19.878 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:19.921 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:19.940 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:14:19.940 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:19.985 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:19.997 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-29 12:14:20.040 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:20.257 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:20.331 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:20.331 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:20.371 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:20.389 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.38
+12-29 12:14:20.389 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:20.424 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:20.434 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:20.780 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:20.780 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:20.828 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:20.856 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:14:20.856 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:20.880 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:20.906 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:20.999 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:21.214 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:21.257 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:21.303 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:21.510 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:14:21.510 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:14:21.707 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:22.096 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:14:22.096 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:14:22.912 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:22.937 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:22.961 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:22.962 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:23.000 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:23.029 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:23.100 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:23.325 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:23.368 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:23.368 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:23.396 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:23.411 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:14:23.411 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:23.462 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:23.473 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-29 12:14:23.809 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:23.809 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:23.848 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:23.875 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.38
+12-29 12:14:23.875 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:23.924 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:23.936 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.32
+12-29 12:14:23.952 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:24.018 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:24.275 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:24.275 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:24.316 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:24.343 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:14:24.343 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:24.367 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:24.390 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-29 12:14:24.734 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:24.750 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:24.791 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:24.811 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:14:24.811 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:24.842 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:24.851 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-29 12:14:24.959 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:25.100 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:25.201 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:25.217 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:25.256 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:25.272 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-29 12:14:25.272 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:25.308 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:25.318 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.37
+12-29 12:14:25.693 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:25.693 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:25.737 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:25.760 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.38
+12-29 12:14:25.760 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:25.784 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:25.804 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:26.152 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:26.152 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:26.184 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:26.204 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:26.205 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:26.236 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:26.253 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-29 12:14:26.602 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:26.617 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:26.652 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:26.672 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:26.672 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:26.720 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:26.736 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:26.745 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 1, 'glyph_rejected': 1}
+12-29 12:14:26.801 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:26.953 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:27.070 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:27.097 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:27.137 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:27.162 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:27.162 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:27.184 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:27.200 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.36
+12-29 12:14:27.562 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:27.569 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:27.608 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:27.621 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:27.621 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:27.660 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:27.670 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-29 12:14:27.712 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:27.953 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=step_timeout | action=WALK | step=1/1
+12-29 12:14:27.953 [WARN ] [nav] 导航重规划 reason=step_timeout | action=WALK | attempt=1
+12-29 12:14:27.971 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:28.021 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:28.021 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:29.514 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-29 12:14:29.672 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=1/1
+12-29 12:14:29.848 [INFO ] [patrol] 航点#15 plat=13 x=1940 距上次=12.0s 到达坐标=(2295,323)
+12-29 12:14:29.848 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=15 | steps=2 | first_action=TELEPORT
+12-29 12:14:29.848 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=TELEPORT | step=1/2
+12-29 12:14:29.897 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=TELEPORT | step=1/2
+12-29 12:14:29.917 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.38
+12-29 12:14:29.917 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=TELEPORT | step=1/2
+12-29 12:14:29.936 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_post_hold | action=TELEPORT | step=1/2
+12-29 12:14:29.961 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=teleport_post_hold | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:29.972 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=teleport_confirm_wait | action=TELEPORT | step=1/2
+12-29 12:14:29.988 [INFO ] [teleport] 瞬移状态切换 state=confirm | reason=teleport_confirm_wait | key=m | available=True | cooldown_sec=0.31
+12-29 12:14:30.106 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=TELEPORT | step=1/2
+12-29 12:14:30.130 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=settle | key=m | available=True | cooldown_sec=0.17
+12-29 12:14:30.130 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=TELEPORT | step=2/2
+12-29 12:14:30.138 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-29 12:14:30.246 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | detail=max_walk | cooldown_sec=1.2 | target_names=0 | delta=-379.0 | max_walk=140.0 | tp_skip=cooldown
+12-29 12:14:30.252 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | detail=cooldown | cooldown_sec=1.19 | target_names=0
+12-29 12:14:30.314 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:30.314 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-29 12:14:30.355 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-29 12:14:30.378 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:14:30.378 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-29 12:14:30.405 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-29 12:14:30.421 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-29 12:14:30.770 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:30.787 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-29 12:14:30.814 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-29 12:14:30.828 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-29 12:14:30.828 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-29 12:14:30.889 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-29 12:14:30.905 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-29 12:14:30.955 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:31.120 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:31.232 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:31.254 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-29 12:14:31.297 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-29 12:14:31.315 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:31.315 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-29 12:14:31.360 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-29 12:14:31.372 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:31.463 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=no_cluster | cooldown_sec=0.0 | target_names=0
+12-29 12:14:31.489 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:31.512 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:31.725 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:32.095 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:32.280 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:32.298 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:32.820 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:14:32.820 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:14:32.905 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:32.912 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:32.980 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=346.0 | handover_from=-
+12-29 12:14:32.981 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:32.997 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:33.007 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:14:33.030 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:33.081 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:33.081 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:33.102 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:33.425 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:33.691 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:33.834 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:33.852 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:34.449 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:34.731 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=338.5 | handover_from=-
+12-29 12:14:34.731 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=combat:teleport_pre | detail=teleport | stand_x=338.5 | cooldown_sec=0.0 | target_names=0
+12-29 12:14:34.731 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:34.751 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:34.756 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:14:34.771 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:34.827 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:34.827 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-29 12:14:34.851 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:35.182 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:35.444 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:35.677 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=471.5 | handover_from=-
+12-29 12:14:35.677 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:35.700 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:35.712 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:14:35.730 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:35.778 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:35.778 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.36
+12-29 12:14:35.798 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:36.145 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:36.404 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=15 | steps=1 | first_action=WALK
+12-29 12:14:36.544 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-29 12:14:36.567 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:36.782 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:36.800 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:37.394 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:37.395 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=hold_attack | detail=no_cluster | cooldown_sec=0.0 | target_names=0
+12-29 12:14:37.545 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:37.551 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:37.621 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:37.643 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:37.908 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1}
+12-29 12:14:38.227 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:38.227 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=hold_attack | detail=max_walk | cooldown_sec=1.2 | target_names=0 | delta=-422.0 | max_walk=140.0 | tp_skip=landing_low_value
+12-29 12:14:38.251 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=hold_attack | detail=cooldown | cooldown_sec=1.18 | target_names=0
+12-29 12:14:38.477 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:38.477 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-29 12:14:38.495 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=1/1
+12-29 12:14:38.829 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=501.0 | handover_from=-
+12-29 12:14:38.829 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:38.855 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:14:38.878 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:38.929 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:38.929 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=done | key=m | available=True | cooldown_sec=0.35
+12-29 12:14:38.946 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:39.277 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=done | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:39.429 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | detail=cooldown | cooldown_sec=0.0 | target_names=0
+12-29 12:14:39.621 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:39.644 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:39.845 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:39.866 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:40.447 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=407.8 | handover_from=-
+12-29 12:14:40.447 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=combat:teleport_pre | detail=teleport | stand_x=407.8 | cooldown_sec=0.0 | target_names=0
+12-29 12:14:40.448 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:40.467 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:40.491 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:14:40.511 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:40.576 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:40.576 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=hold_attack | detail=teleport_guard | cooldown_sec=0.0 | target_names=0
+12-29 12:14:40.576 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:40.586 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:40.664 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:40.686 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:40.915 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:41.346 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:41.366 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:41.423 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:41.445 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:42.025 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=276.0 | handover_from=-
+12-29 12:14:42.025 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=combat:teleport_pre | detail=teleport | stand_x=276.0 | cooldown_sec=0.0 | target_names=0
+12-29 12:14:42.025 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:42.045 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:42.050 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:14:42.073 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:42.126 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-29 12:14:42.127 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.35
+12-29 12:14:42.163 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:42.163 [INFO ] [patrol] 航点#16 plat=13 x=2173 距上次=12.3s 到达坐标=(1958,198)
+12-29 12:14:42.163 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=16 | steps=1 | first_action=WALK
+12-29 12:14:42.163 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:42.374 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:42.391 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:42.491 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:42.981 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:43.092 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=667.8 | handover_from=-
+12-29 12:14:43.163 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:43.231 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=680.1 | handover_from=-
+12-29 12:14:43.299 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:43.299 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-29 12:14:43.299 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:43.344 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:43.364 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:14:43.364 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:43.402 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:43.415 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:43.415 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:43.442 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:43.759 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:44.023 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:44.140 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:44.158 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:44.884 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:44.919 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:44.941 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:44.941 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:44.966 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:44.985 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:44.985 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.36
+12-29 12:14:45.260 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:45.261 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | detail=max_walk | cooldown_sec=1.2 | target_names=0 | delta=-181.4 | max_walk=140.0 | tp_skip=cooldown
+12-29 12:14:45.268 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | detail=cooldown | cooldown_sec=1.19 | target_names=0
+12-29 12:14:45.350 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:45.451 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-29 12:14:45.652 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=1/1
+12-29 12:14:46.133 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:46.151 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:46.470 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | detail=cooldown | cooldown_sec=0.0 | target_names=0
+12-29 12:14:46.735 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:46.736 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=hold_attack | detail=no_cluster | cooldown_sec=0.0 | target_names=0
+12-29 12:14:46.854 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:46.937 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:46.984 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:47.075 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:47.095 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:47.687 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:47.787 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=543.8 | handover_from=-
+12-29 12:14:47.787 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=combat:teleport_pre | detail=teleport | stand_x=543.8 | cooldown_sec=0.0 | target_names=0
+12-29 12:14:47.787 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:47.810 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:47.822 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:14:47.837 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:47.903 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:47.903 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=hold_attack | detail=teleport_guard | cooldown_sec=0.0 | target_names=0
+12-29 12:14:47.904 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:47.927 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-29 12:14:47.930 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 1, 'part_colour_rejected': 1, 'global_search_throttled': 1}
+12-29 12:14:48.253 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:48.293 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:48.314 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:48.951 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:48.958 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:48.958 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=hold_attack | detail=max_walk | cooldown_sec=1.2 | target_names=0 | delta=-518.1 | max_walk=140.0 | tp_skip=landing_low_value
+12-29 12:14:48.973 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=hold_attack | detail=cooldown | cooldown_sec=1.18 | target_names=0
+12-29 12:14:49.102 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:49.123 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:49.715 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:49.854 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:49.874 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:50.156 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | detail=cooldown | cooldown_sec=0.0 | target_names=0
+12-29 12:14:50.470 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=331.0 | handover_from=-
+12-29 12:14:50.470 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=combat:teleport_pre | detail=teleport | stand_x=331.0 | cooldown_sec=0.0 | target_names=0
+12-29 12:14:50.470 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:50.493 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:50.503 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:14:50.519 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:50.588 [INFO ] [patrol] 航点#19 plat=6 x=2464 距上次=8.4s 到达坐标=(2116,198)
+12-29 12:14:50.588 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=19 | steps=4 | first_action=TELEPORT
+12-29 12:14:50.589 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_brake | action=TELEPORT | step=1/4
+12-29 12:14:50.738 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:50.739 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=align_brake | key=m | available=True | cooldown_sec=0.18
+12-29 12:14:50.912 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=align_brake | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:50.958 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:50.981 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:51.563 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:51.707 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:51.732 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:52.322 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:52.457 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:52.473 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:53.072 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:53.237 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=636.0 | handover_from=-
+12-29 12:14:53.375 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:53.399 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:53.498 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:14:53.499 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:14:53.584 [WARN ] [nav] 关键寻路步骤被战斗抢占超时，临时禁止 Combat 抢占 action=TELEPORT | elapsed=2.51 | limit=2.5
+12-29 12:14:54.118 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=TELEPORT | step=1/4
+12-29 12:14:54.168 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=TELEPORT | step=1/4
+12-29 12:14:54.188 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-29 12:14:54.188 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=TELEPORT | step=1/4
+12-29 12:14:54.231 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_post_hold | action=TELEPORT | step=1/4
+12-29 12:14:54.242 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=teleport_post_hold | key=m | available=True | cooldown_sec=0.34
+12-29 12:14:54.275 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=teleport_confirm_wait | action=TELEPORT | step=1/4
+12-29 12:14:54.299 [INFO ] [teleport] 瞬移状态切换 state=confirm | reason=teleport_confirm_wait | key=m | available=True | cooldown_sec=0.29
+12-29 12:14:54.325 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=TELEPORT | step=1/4
+12-29 12:14:54.342 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=settle | key=m | available=True | cooldown_sec=0.24
+12-29 12:14:54.342 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=TELEPORT | step=2/4
+12-29 12:14:54.368 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_GRAB | step=2/4
+12-29 12:14:54.459 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:14:54.534 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:54.555 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:54.594 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=align_walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:55.152 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:55.244 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:55.244 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-29 12:14:55.386 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:55.405 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:55.992 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:56.252 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:56.252 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=nav_rooted | cooldown_sec=0.0 | target_names=0
+12-29 12:14:56.252 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-29 12:14:57.192 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_insufficient | action=ROPE_GRAB | step=2/4
+12-29 12:14:57.211 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=ROPE_GRAB | step=2/4
+12-29 12:14:57.712 [INFO ] [nav] 导航状态切换 state=EXEC | reason=runup_start | action=ROPE_GRAB | step=2/4
+12-29 12:14:57.734 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=2/4
+12-29 12:14:58.277 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=off_src_platform | action=ROPE_GRAB | step=2/4
+12-29 12:14:58.277 [WARN ] [nav] 导航重规划 reason=off_src_platform | action=ROPE_GRAB | attempt=1
+12-29 12:14:58.278 [INFO ] [patrol] 掉落到新平台：当前航点重锚到所在平台 trigger=off_src_platform | plat_id=13 | waypoint_index=23
+12-29 12:14:58.294 [INFO ] [patrol] 航点#23 plat=13 x=1212 距上次=7.7s 到达坐标=(1861,198)
+12-29 12:14:58.294 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=23 | steps=1 | first_action=WALK
+12-29 12:14:58.294 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:58.320 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=409.0 | handover_from=-
+12-29 12:14:58.320 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:58.328 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:58.360 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:14:58.383 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:14:58.436 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:58.436 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-29 12:14:58.443 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 1, 'glyph_rejected': 1}
+12-29 12:14:58.457 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:58.778 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:14:59.055 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:14:59.172 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:14:59.287 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:14:59.287 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-29 12:14:59.287 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:14:59.315 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:14:59.340 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:14:59.341 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:14:59.407 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:14:59.415 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.31
+12-29 12:14:59.630 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:59.654 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:14:59.739 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:00.374 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:15:00.375 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:15:00.421 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:15:00.437 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:15:00.438 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:15:00.487 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:15:00.496 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=623.0 | handover_from=-
+12-29 12:15:00.497 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-29 12:15:00.515 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:15:00.663 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:00.686 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:00.829 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:01.265 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:15:01.367 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:15:01.367 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:15:01.392 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:15:01.410 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:15:01.410 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:15:01.465 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:15:01.482 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.31
+12-29 12:15:01.599 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:01.624 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:01.810 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:02.216 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:02.357 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:02.377 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:02.971 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:03.151 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:03.173 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:03.756 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:15:03.875 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:03.949 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:03.964 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:04.255 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:15:04.255 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:15:04.549 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:15:04.669 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:15:04.669 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-29 12:15:04.701 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-29 12:15:04.720 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:15:04.720 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-29 12:15:04.768 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-29 12:15:04.783 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-29 12:15:04.972 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:15:04.973 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | detail=max_walk | cooldown_sec=1.2 | target_names=0 | delta=-390.7 | max_walk=140.0 | tp_skip=cooldown
+12-29 12:15:04.985 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | detail=cooldown | cooldown_sec=1.19 | target_names=0
+12-29 12:15:05.120 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:05.486 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-29 12:15:05.727 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=1/1
+12-29 12:15:05.907 [INFO ] [patrol] 航点#9 plat=1 x=846 距上次=7.6s 到达坐标=(1212,198)
+12-29 12:15:05.908 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=9 | steps=4 | first_action=TELEPORT
+12-29 12:15:05.908 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=TELEPORT | step=1/4
+12-29 12:15:05.950 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=TELEPORT | step=1/4
+12-29 12:15:05.973 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-29 12:15:05.973 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=TELEPORT | step=1/4
+12-29 12:15:06.133 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_post_hold | action=TELEPORT | step=1/4
+12-29 12:15:06.144 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=teleport_post_hold | key=m | available=True | cooldown_sec=0.22
+12-29 12:15:06.169 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=cooldown | cooldown_sec=0.0 | target_names=0
+12-29 12:15:06.169 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=TELEPORT | step=1/4
+12-29 12:15:06.186 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=TELEPORT | step=2/4
+12-29 12:15:06.212 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=CLIMB | step=2/4
+12-29 12:15:06.286 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=no_cluster | cooldown_sec=0.0 | target_names=0
+12-29 12:15:06.370 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=align_walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:06.783 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=CLIMB | step=2/4
+12-29 12:15:06.933 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=CLIMB | step=2/4
+12-29 12:15:07.003 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=CLIMB | step=2/4
+12-29 12:15:07.163 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=CLIMB | step=2/4
+12-29 12:15:07.236 [INFO ] [nav] 导航状态切换 state=EXEC | reason=climb | action=CLIMB | step=2/4
+12-29 12:15:08.166 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=climb_disembark | action=CLIMB | step=2/4
+12-29 12:15:08.467 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'global_search_throttled': 1, 'glyph_identity_rejected': 2}
+12-29 12:15:08.498 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=CLIMB | step=2/4
+12-29 12:15:08.505 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:15:08.505 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=CLIMB | step=3/4
+12-29 12:15:08.522 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=3/4
+12-29 12:15:08.958 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=3/4
+12-29 12:15:08.980 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=3/4
+12-29 12:15:09.097 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=3/4
+12-29 12:15:09.432 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_climb | action=ROPE_GRAB | step=3/4
+12-29 12:15:10.254 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=climb_disembark | action=ROPE_GRAB | step=3/4
+12-29 12:15:10.590 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=ROPE_GRAB | step=3/4
+12-29 12:15:10.605 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=ROPE_GRAB | step=4/4
+12-29 12:15:10.629 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=4/4
+12-29 12:15:10.657 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=4/4
+12-29 12:15:10.681 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.38
+12-29 12:15:10.681 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=4/4
+12-29 12:15:10.720 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=4/4
+12-29 12:15:10.745 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:10.745 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.32
+12-29 12:15:10.765 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:11.074 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:11.353 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:11.615 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=804.0 | handover_from=-
+12-29 12:15:11.616 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:11.633 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:15:11.656 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:15:11.680 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:15:11.733 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:11.733 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-29 12:15:11.748 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:12.074 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:12.339 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:15:12.389 [INFO ] [patrol] 航点#8 plat=4 x=710 距上次=6.5s 到达坐标=(1155,-167)
+12-29 12:15:12.389 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=8 | steps=2 | first_action=DOWN_JUMP
+12-29 12:15:12.389 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-29 12:15:12.833 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:12.854 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:13.451 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:15:13.540 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:15:13.540 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-29 12:15:13.567 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:13.640 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:13.663 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:14.251 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:14.493 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:15:14.493 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=nav_rooted | cooldown_sec=0.0 | target_names=0
+12-29 12:15:14.493 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-29 12:15:14.493 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=DOWN_JUMP | step=1/2
+12-29 12:15:14.784 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:14.807 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:15.405 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-29 12:15:15.421 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:15.558 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:15.580 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:16.044 [WARN ] [nav] 关键寻路步骤被战斗抢占超时，临时禁止 Combat 抢占 action=DOWN_JUMP | elapsed=2.51 | limit=2.5
+12-29 12:15:17.874 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=down_jump_stalled | action=DOWN_JUMP | step=1/2
+12-29 12:15:17.874 [WARN ] [nav] 导航重规划 reason=down_jump_stalled | action=DOWN_JUMP | attempt=1
+12-29 12:15:17.884 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:15:17.884 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=no_cluster | cooldown_sec=0.0 | target_names=0
+12-29 12:15:17.884 [INFO ] [patrol] 航点#7 plat=4 x=371 距上次=5.5s 到达坐标=(898,-167)
+12-29 12:15:17.884 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=7 | steps=2 | first_action=DOWN_JUMP
+12-29 12:15:17.884 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-29 12:15:18.037 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=nav_rooted | cooldown_sec=0.0 | target_names=0
+12-29 12:15:18.128 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/2
+12-29 12:15:18.353 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-29 12:15:18.427 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/2
+12-29 12:15:18.588 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-29 12:15:18.662 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/2
+12-29 12:15:18.688 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/2
+12-29 12:15:18.821 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_tap | action=DOWN_JUMP | step=1/2
+12-29 12:15:18.896 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/2
+12-29 12:15:18.964 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_tap | action=DOWN_JUMP | step=1/2
+12-29 12:15:19.130 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-29 12:15:19.312 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/2
+12-29 12:15:19.457 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:19.471 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:20.063 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-29 12:15:20.083 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:20.382 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:15:20.481 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/2
+12-29 12:15:20.646 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 1, 'glyph_identity_rejected': 2}
+12-29 12:15:20.849 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=landing_wait | action=DOWN_JUMP | step=1/2
+12-29 12:15:20.917 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_hold | action=DOWN_JUMP | step=1/2
+12-29 12:15:21.006 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump | action=DOWN_JUMP | step=1/2
+12-29 12:15:21.020 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump_hold | action=DOWN_JUMP | step=1/2
+12-29 12:15:21.375 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DOWN_JUMP | step=1/2
+12-29 12:15:21.564 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DOWN_JUMP | step=1/2
+12-29 12:15:21.579 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=DOWN_JUMP | step=2/2
+12-29 12:15:21.603 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-29 12:15:21.825 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=203.4 | handover_from=-
+12-29 12:15:21.825 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=combat:teleport_pre | detail=teleport | stand_x=203.4 | cooldown_sec=0.0 | target_names=0
+12-29 12:15:21.825 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:21.832 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:15:21.865 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:15:21.892 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:15:21.940 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-29 12:15:21.940 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=teleport_eval | detail=teleport_guard | cooldown_sec=0.0 | target_names=0
+12-29 12:15:21.940 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-29 12:15:22.126 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:22.147 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:22.304 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:22.742 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:22.809 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:22.831 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:23.413 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:23.678 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=506.2 | handover_from=-
+12-29 12:15:23.678 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=combat:teleport_pre | detail=teleport | stand_x=506.2 | cooldown_sec=0.0 | target_names=0
+12-29 12:15:23.678 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:23.692 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:15:23.715 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-29 12:15:23.740 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-29 12:15:23.796 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:23.796 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.32
+12-29 12:15:23.820 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:24.154 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:24.408 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:24.641 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:15:24.641 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:15:24.664 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:15:24.664 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | detail=max_walk | cooldown_sec=1.2 | target_names=0 | delta=-218.9 | max_walk=140.0 | tp_skip=landing_low_value
+12-29 12:15:24.665 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-29 12:15:24.665 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-29 12:15:24.702 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-29 12:15:24.723 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.38
+12-29 12:15:24.723 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-29 12:15:24.768 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-29 12:15:24.785 [INFO ] [cluster] 聚怪状态切换 state=cooldown | reason=out_of_range | detail=cooldown | cooldown_sec=1.08 | target_names=0
+12-29 12:15:24.785 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.32
+12-29 12:15:24.862 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:15:25.019 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:15:25.020 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=2/2
+12-29 12:15:25.094 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=458.0 | handover_from=-
+12-29 12:15:25.109 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=settle | key=m | available=True | cooldown_sec=0.0
+12-29 12:15:25.229 [INFO ] [patrol] 航点#1 plat=8 x=171 距上次=7.3s 到达坐标=(352,-47)
+12-29 12:15:25.229 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=1 | steps=2 | first_action=DOWN_JUMP
+12-29 12:15:25.229 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/2
+12-29 12:15:25.300 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:25.319 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:25.869 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=cast_lock | detail=cooldown | cooldown_sec=0.0 | target_names=0
+12-29 12:15:25.901 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_hold | action=DOWN_JUMP | step=1/2
+12-29 12:15:25.984 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump | action=DOWN_JUMP | step=1/2
+12-29 12:15:26.001 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump_hold | action=DOWN_JUMP | step=1/2
+12-29 12:15:26.449 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DOWN_JUMP | step=1/2
+12-29 12:15:26.633 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DOWN_JUMP | step=1/2
+12-29 12:15:26.746 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=DOWN_JUMP | step=2/2
+12-29 12:15:26.752 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-29 12:15:26.883 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:26.904 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:27.488 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:27.652 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:27.673 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:28.253 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-29 12:15:28.436 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=660.0 | handover_from=-
+12-29 12:15:28.598 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:28.619 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:29.203 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:15:29.304 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:15:29.304 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-29 12:15:29.304 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=2/2
+12-29 12:15:29.328 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/2
+12-29 12:15:29.356 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:29.381 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:29.965 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:29.984 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-29 12:15:30.578 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-29 12:15:30.672 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'global_search_throttled': 1}
+12-29 12:15:30.676 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-29 12:15:30.676 [INFO ] [patrol] 航点#2 plat=13 x=79 距上次=5.4s 到达坐标=(172,73)
+12-29 12:15:30.676 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=2 | steps=2 | first_action=DOWN_JUMP
+12-29 12:15:30.676 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-29 12:15:31.056 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/2
+12-29 12:15:31.130 [INFO ] [stdout] [OCR地图原文-1] ['广弃都市地铁', '地铁一号线<第4地区10000']
+12-29 12:15:31.130 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第4地区10000'
+12-29 12:15:31.238 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_walk | action=DOWN_JUMP | step=1/2
+12-29 12:15:31.344 [INFO ] [stdout] [OCR地图原文-1] ['Welcometo']
+12-29 12:15:31.344 [INFO ] [stdout] [OCR地图选用-1] 'Welcometo'
+12-29 12:15:31.455 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-29 12:15:31.455 [INFO ] [cluster] 聚怪状态切换 state=idle | reason=out_of_range | detail=nav_rooted | cooldown_sec=0.0 | target_names=0
+12-29 12:15:31.455 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/2
+12-29 12:15:31.508 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=DOWN_JUMP | step=1/2
+12-29 12:15:31.540 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=down_align_brake | action=DOWN_JUMP | step=1/2
+12-29 12:15:31.606 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_hold | action=DOWN_JUMP | step=1/2
+12-29 12:15:31.692 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump | action=DOWN_JUMP | step=1/2
+12-29 12:15:31.713 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump_hold | action=DOWN_JUMP | step=1/2
+12-29 12:15:32.358 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=down_jump_failed | action=DOWN_JUMP | step=1/2
+12-29 12:15:32.358 [WARN ] [nav] 导航重规划 reason=down_jump_failed | action=DOWN_JUMP | attempt=1
+12-29 12:15:32.379 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-29 12:15:32.380 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_hold | action=DOWN_JUMP | step=1/2
+12-29 12:15:32.475 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump | action=DOWN_JUMP | step=1/2
+12-29 12:15:32.484 [INFO ] [stdout] [OCR地图原文-切图3x] ['地铁售票处废弃都市地铁WelcometoS']
+12-29 12:15:32.484 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁售票处废弃都市地铁WelcometoS'
+12-29 12:15:32.582 [INFO ] [nav] 导航状态切换 state=EXEC | reason=down_jump_hold | action=DOWN_JUMP | step=1/2
+12-29 12:15:32.722 [INFO ] [stdout] [OCR地图原文-1] ['WelcometoScania']
+12-29 12:15:32.722 [INFO ] [stdout] [OCR地图选用-1] 'WelcometoScania'
+12-29 12:15:33.125 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=down_jump_failed | action=DOWN_JUMP | step=1/2
+12-29 12:15:33.152 [INFO ] [route] 路线规划成功 map_id=103000105 | waypoint_index=2 | steps=2 | first_action=DROP
+12-29 12:15:33.152 [INFO ] [nav] 导航状态切换 state=EXEC | reason=drop_walk | action=DROP | step=1/2
+12-29 12:15:34.229 [INFO ] [stdout] [OCR地图原文-切图3x] ['地铁售票处废弃都市地铁WelcometoScania']
+12-29 12:15:34.229 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁售票处废弃都市地铁WelcometoScania'
+12-29 12:15:35.485 [INFO ] [stdout] [OCR地图原文-1] ['WelcomhetoScania']
+12-29 12:15:35.485 [INFO ] [stdout] [OCR地图选用-1] 'WelcomhetoScania'
+12-29 12:15:38.233 [INFO ] [stdout] [OCR地图原文-1] ['铁weicbmetoSCania铁口国大地图']
+12-29 12:15:38.233 [INFO ] [stdout] [OCR地图选用-1] '铁weicbmetoSCania铁口国大地图'
+12-29 12:15:43.252 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=step_timeout | action=DROP | step=1/2
+12-29 12:15:43.252 [WARN ] [nav] 导航重规划 reason=step_timeout | action=DROP | attempt=3
+12-29 12:15:53.821 [INFO ] [stdout] [OCR地图原文-1] ['WelcometoS']
+12-29 12:15:53.822 [INFO ] [stdout] [OCR地图选用-1] 'WelcometoS'
+12-29 12:15:57.161 [INFO ] [stdout] [OCR地图原文-1] ['WelcometoScania']
+12-29 12:15:57.161 [INFO ] [stdout] [OCR地图选用-1] 'WelcometoScania'
+12-29 12:16:04.158 [INFO ] [stdout] [OCR地图原文-切图3x] ['地铁售票处废弃都市地铁']
+12-29 12:16:04.158 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁售票处'
+12-29 12:16:04.175 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'地铁售票处' -> 103000100
+12-29 12:16:16.008 [INFO ] [stdout] [OCR地图原文-1] ['WelcometoScal']
+12-29 12:16:16.008 [INFO ] [stdout] [OCR地图选用-1] 'WelcometoScal'
+12-29 12:16:17.521 [INFO ] [stdout] [OCR地图原文-切图3x] ['地铁售票处废弃都市地铁WelcometoScar']
+12-29 12:16:17.521 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁售票处废弃都市地铁WelcometoScar'
+12-29 12:16:17.857 [WARN ] [watchdog] state_not_ready elapsed=12.0s，软停手（允许外部/人工接管）
+12-29 12:16:18.774 [INFO ] [stdout] [OCR地图原文-1] ['WelcometoScania']
+12-29 12:16:18.774 [INFO ] [stdout] [OCR地图选用-1] 'WelcometoScania'
+12-29 12:16:21.153 [INFO ] [stdout] [OCR地图原文-1] ['废弃weicdmetoScania地']
+12-29 12:16:21.153 [INFO ] [stdout] [OCR地图选用-1] '废弃weicdmetoScania地'
+12-29 12:16:39.794 [INFO ] [stdout] [OCR地图原文-1] ['WelcometoScania']
+12-29 12:16:39.794 [INFO ] [stdout] [OCR地图选用-1] 'WelcometoScania'
+12-29 12:16:43.186 [INFO ] [stdout] [OCR地图原文-1] ['废弃WeicometoScanlat地e']
+12-29 12:16:43.186 [INFO ] [stdout] [OCR地图选用-1] '废弃WeicometoScanlat地e'
+12-29 12:16:47.107 [INFO ] [stdout] [OCR地图原文-切图3x] ['地铁售票处废弃都市地铁']
+12-29 12:16:47.107 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁售票处'
+12-29 12:17:00.459 [INFO ] [stdout] [OCR地图原文-1] ['WelcometoScania']
+12-29 12:17:00.459 [INFO ] [stdout] [OCR地图选用-1] 'WelcometoScania'
+12-29 12:17:03.709 [INFO ] [stdout] [OCR地图原文-1] ['WeleometoScania']
+12-29 12:17:03.710 [INFO ] [stdout] [OCR地图选用-1] 'WeleometoScania'
+12-29 12:17:07.111 [INFO ] [stdout] [OCR地图原文-1] ['cbmeScania弃都市地铁']
+12-29 12:17:07.111 [INFO ] [stdout] [OCR地图选用-1] 'cbmeScania弃都市地铁'
+12-29 12:17:17.216 [INFO ] [stdout] [OCR地图原文-切图3x] ['地铁售票处废弃都市地铁']
+12-29 12:17:17.216 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁售票处'
+12-29 12:17:27.450 [INFO ] [stdout] [OCR地图原文-1] ['WeltometoScanialL']
+12-29 12:17:27.450 [INFO ] [stdout] [OCR地图选用-1] 'WeltometoScanialL'
+12-29 12:17:45.288 [INFO ] [stdout] [OCR地图原文-1] ['广弃都市地铁', '地铁一号线<第4地区>10000']
+12-29 12:17:45.288 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第4地区>10000'
+12-29 12:17:46.074 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:17:46.074 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:17:46.687 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:17:46.687 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:17:46.706 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'地铁一号线<第4地区>' -> 103000105
+12-29 12:17:47.898 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:17:47.898 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:17:48.499 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:17:48.499 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:17:58.965 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:17:58.965 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:17:59.597 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:17:59.597 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:18:10.096 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:18:10.097 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:18:29.912 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:18:29.912 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:18:40.452 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:18:40.452 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:19:00.349 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:19:00.351 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:19:11.209 [INFO ] [stdout] [OCR地图原文-1] ['庞弃都市地铁', '地铁一号线<第地区>']
+12-29 12:19:11.210 [INFO ] [stdout] [OCR地图选用-1] '地铁一号线<第地区>'
+12-29 12:19:32.023 [INFO ] [stdout] [OCR地图原文-切图3x] ['废弃都市地铁', '地铁一号线<第4地区>']
+12-29 12:19:32.023 [INFO ] [stdout] [OCR地图选用-切图3x] '地铁一号线<第4地区>'
+12-29 12:19:35.501 [ERROR] [runtime] 急停 reason=seconds
+12-29 12:19:35.512 [INFO ] [runtime] 主循环停止
+12-29 12:19:36.136 [INFO ] [stdout] [replay] 已保存 1768 帧 -> logs\replays\103000105_20261229_121936_seconds.jsonl
+12-29 12:19:36.136 [INFO ] [stdout] [exit] tag=seconds plans=1350 ticks=6715

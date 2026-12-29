@@ -780,6 +780,65 @@ def planner_failure_penalty() -> str:
     )
 
 
+def planner_stall_failure_prompt_penalty() -> str:
+    """CLIMB/DOWN_JUMP 首次失败即加权并改走替代边，避免同位置反复卡死。"""
+    from planner.map_compiler import CompiledEdge, CompiledMap, CompiledPlatform, CompiledRope
+    from planner.path_planner import PathPlanner, load_planner_params
+
+    def platform(pid: int, y: float) -> CompiledPlatform:
+        return CompiledPlatform(
+            plat_id=pid, role="main", decor_reason="",
+            segments=((0.0, y, 300.0, y),), x_min=0.0, x_max=300.0, y_min=y, y_max=y,
+        )
+
+    def edge(action: str, cost: float, rope_id: int | None = None) -> CompiledEdge:
+        return CompiledEdge(
+            action=action, src_plat_id=0, dst_plat_id=1,
+            src_x=100.0, src_y=0.0, dst_x=100.0, dst_y=300.0,
+            takeoff_range=(80.0, 120.0), land_x_range=(80.0, 120.0),
+            launch_span=0.0, rope_id=rope_id, is_static=True, cost=cost,
+        )
+
+    platforms = (platform(0, 0.0), platform(1, 300.0))
+    ropes = (CompiledRope(rope_id=0, x=100.0, y_top=0.0, y_bottom=300.0, is_ladder=True),)
+    edges = (
+        edge("DOWN_JUMP", 100.0),
+        edge("DROP", 200.0),
+        edge("CLIMB_DOWN", 200.0, rope_id=0),
+    )
+    compiled = CompiledMap(
+        map_id=1, map_name="stall-penalty", platforms=platforms, ropes=ropes,
+        edges=edges, params={},
+    )
+    base_params = load_planner_params()
+    tuned = dict(base_params)
+    tuned["edge_fail_penalty_px"] = 500.0
+    tuned["edge_fail_max_stack"] = 1.0
+    planner = PathPlanner(compiled, tuned)
+    for item in edges:
+        if item.action not in ("CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
+            continue
+        planner.reset_penalties()
+        if planner._penalty(item) != 0.0:  # noqa: SLF001
+            raise AssertionError(f"{item.action} 未失败前不应有惩罚")
+        planner.note_failure(item)
+        if planner._penalty(item) <= 0.0:  # noqa: SLF001
+            raise AssertionError(f"{item.action} 首次失败应立即产生惩罚，不等 edge_fail_threshold")
+
+    # DOWN_JUMP 首次失败后应立即改选 DROP 替代边，而不是重复同一条下跳边。
+    planner.reset_penalties()
+    world = _state(100.0, 0.0, 0)
+    base = planner.plan(world, (100.0, 300.0), 1)
+    if not base.steps or base.steps[0].action != "DOWN_JUMP":
+        raise AssertionError(f"基线应选 DOWN_JUMP: {[s.action for s in base.steps]}")
+    down_edge = next(e for e in edges if e.action == "DOWN_JUMP")
+    planner.note_failure(down_edge)
+    alt = planner.plan(world, (100.0, 300.0), 1)
+    if not alt.steps or alt.steps[0].action != "DROP":
+        raise AssertionError(f"DOWN_JUMP 首次失败后应立即改走 DROP: {[s.action for s in alt.steps]}")
+    return "CLIMB/CLIMB_DOWN/DOWN_JUMP 首次失败即加权；DOWN_JUMP 失败后立即改走 DROP 替代边"
+
+
 def planner_approach_cost() -> str:
     """同平台两条通往同一目标的边：应选「走过去更近」的起跳点。
 
@@ -2056,6 +2115,7 @@ _TESTS = (
     ("plan_rope", planner_rope_mid),
     ("plan_rope_tail", planner_rope_exit_tail),
     ("plan_penalty", planner_failure_penalty),
+    ("plan_stall_penalty", planner_stall_failure_prompt_penalty),
     ("plan_climb_pref", planner_climb_preference),
     ("plan_approach", planner_approach_cost),
     ("plan_contract", planner_contract),

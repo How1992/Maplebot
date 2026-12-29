@@ -801,7 +801,39 @@ def cluster_lure_switch_guard() -> str:
     later = combat.update(_world(near), 1.4)
     if later.reason != "aoe_reposition":
         raise AssertionError(f"聚怪保护窗过期后应恢复 aoe_reposition: {later}")
-    return "cluster_lure 进入后 0.2s 内目标/站位未变不切 aoe_reposition；过期恢复正常"
+
+    # 目标 track_id 瞬时抖动：若最优站位与进入聚怪时偏差仍小于换簇阈值，也不得秒切。
+    jitter_combat = _combat(profile=profile)
+    jitter_combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    jitter_combat.set_clustering_params(section)
+    jitter_first = jitter_combat.update(_world(far), 1.0)
+    if jitter_first.reason != "cluster_lure" or jitter_first.aoe_stand_x is None:
+        raise AssertionError(f"jitter 夹具应先进入聚怪: {jitter_first}")
+    lure_stand = float(jitter_first.aoe_stand_x)
+    jitter_world = _world(
+        [
+            _monster(250.0, track_id=101),
+            _monster(300.0, track_id=102),
+            _monster(350.0, track_id=103),
+        ]
+    )
+    jitter_targets = jitter_combat._targets(jitter_world)  # noqa: SLF001
+    if not jitter_combat._cluster_lure_switch_guard_active(  # noqa: SLF001
+        jitter_world, jitter_targets, 1.08, stand_x=lure_stand + 19.8
+    ):
+        raise AssertionError("track_id 抖动且站位偏差 < 阈值时应保持聚怪保护")
+    if jitter_combat._cluster_lure_switch_guard_active(  # noqa: SLF001
+        jitter_world, jitter_targets, 1.08, stand_x=lure_stand + 80.0
+    ):
+        raise AssertionError("最优站位实质变化超过阈值时应允许切走")
+    if jitter_combat._cluster_lure_switch_guard_active(  # noqa: SLF001
+        jitter_world, jitter_targets, 1.25, stand_x=lure_stand + 19.8
+    ):
+        raise AssertionError("保护窗过期后应恢复正常走位决策")
+    return (
+        "cluster_lure 进入后 0.2s 内目标/站位未变或仅 track_id 抖动且 stand_x 偏差 "
+        "< 阈值不切 aoe_reposition；实质变化/过期恢复正常"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1830,6 +1862,10 @@ def clustering_lure_flow() -> str:
         raise AssertionError("真实配置默认 clustering.enabled 应为 true")
     if real_params.target_names:
         raise AssertionError(f"默认应适配所有怪物 target_names 为空: {real_params.target_names}")
+    if real_params.max_walk_cooldown_sec < 1.0 - 1e-9:
+        raise AssertionError(
+            f"max_walk_cooldown_sec 应调高到 1.0~1.2s 减少刷屏，实际 {real_params.max_walk_cooldown_sec}"
+        )
     if not ClusterParams().enabled:
         raise AssertionError("ClusterParams 默认应开启聚怪")
     if ClusterParams.from_profile({"combat": {}}).enabled:

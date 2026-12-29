@@ -36,6 +36,7 @@
     "stable_vy_px": 80.0,
     "stable_frames": 1,
     "force_exit_sec": 0.25,
+    "release_cooldown_sec": 0.45,
     "ignore_actions": [
       "JUMP",
       "DROP",

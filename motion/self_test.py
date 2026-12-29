@@ -1009,6 +1009,64 @@ def knockback_ignores_air_actions() -> str:
     return f"ignore_actions={sorted(params.ignore_actions)}；DOWN_JUMP 下落不触发"
 
 
+def knockback_release_cooldown_guard() -> str:
+    """守卫释放后经历最小复入冷却，避免下落途中 19ms 内二次触发。"""
+    from motion.knockback import KnockbackGuard, load_knockback_params
+
+    profile = json.loads(
+        (Path(__file__).resolve().parent.parent / "config" / "buff_profile.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    params = load_knockback_params(profile["knockback"])
+    if params.release_cooldown_sec < 0.4 - 1e-9:
+        raise AssertionError(
+            f"真实配置 release_cooldown_sec 应 >= 0.4s，实际 {params.release_cooldown_sec}"
+        )
+    # 强制释放路径（force_exit）：释放后 19ms/30ms 速度仍大也不得复入。
+    guard = KnockbackGuard(params)
+    guard.observe(_world(600.0, 0.0, vx=0.0, vy=0.0, plat_id=None), 10.0, "WALK")
+    if not guard.observe(
+        _world(600.0, 0.0, vx=0.0, vy=400.0, plat_id=None), 10.1, "WALK"
+    ):
+        raise AssertionError("首次速度突变应触发击退守卫")
+    if guard.ready(10.14, _world(600.0, 0.0, vx=0.0, vy=400.0, plat_id=None)):
+        raise AssertionError("守卫窗刚结束不应立即放行")
+    if not guard.ready(10.40, _world(600.0, 0.0, vx=0.0, vy=400.0, plat_id=None)):
+        raise AssertionError("force_exit_sec 到期应强制释放")
+    if guard.release_cooldown_remaining(10.41) <= 0.4 - 1e-9:
+        raise AssertionError("守卫释放后应开启最小复入冷却")
+    if guard.observe(
+        _world(600.0, 0.0, vx=0.0, vy=670.0, plat_id=None), 10.419, "WALK"
+    ):
+        raise AssertionError("释放后 19ms 下落中不得二次触发 knockback")
+    if guard.observe(
+        _world(600.0, 0.0, vx=0.0, vy=557.7, plat_id=None), 10.43, "WALK"
+    ):
+        raise AssertionError("复入冷却内 30ms 下落中不得二次触发 knockback")
+    if not guard.observe(
+        _world(600.0, 0.0, vx=0.0, vy=557.7, plat_id=None), 10.87, "WALK"
+    ):
+        raise AssertionError("复入冷却结束后新的速度突变应正常触发")
+    # 正常站稳释放路径同样开启复入冷却。
+    stable = KnockbackGuard(params)
+    stable.observe(_world(600.0, 0.0, vx=0.0, vy=0.0, plat_id=5), 1.0, "WALK")
+    if not stable.observe(
+        _world(600.0, 0.0, vx=0.0, vy=400.0, plat_id=5), 1.1, "WALK"
+    ):
+        raise AssertionError("站稳路径首次突变应触发守卫")
+    if not stable.ready(1.14, _world(600.0, 0.0, vx=0.0, vy=0.0, plat_id=5)):
+        raise AssertionError("窗内站稳 1 帧应释放守卫")
+    if stable.observe(
+        _world(600.0, 0.0, vx=0.0, vy=500.0, plat_id=5), 1.16, "WALK"
+    ):
+        raise AssertionError("站稳释放后的复入冷却内不得立即二次触发")
+    return (
+        f"release_cooldown_sec={params.release_cooldown_sec:g}s；"
+        "force_exit/站稳释放后 19ms/30ms 不二次触发，冷却后恢复正常"
+    )
+
+
 def teleport_action_contract() -> str:
     """瞬移原语：方向键 + 瞬移键的完整集合、NAV 优先级、键名必须通过 CANONICAL_KEYS 校验。"""
     from input.keymap import CANONICAL_KEYS
@@ -1731,6 +1789,136 @@ def climb_disembark_jitter_hysteresis() -> str:
     return "绳顶单帧高度抖动保持 disembark_until 直至到期 SETTLE，不再 disembark↔climb 乒乓"
 
 
+def teleport_align_walk_tp_limit() -> str:
+    """TELEPORT ALIGN 机会瞬移：无进展即停用；有进展也受单步次数上限；WALK 不受限。"""
+    cfg = _teleport_cfg(
+        horizontal_dist_px=130.0,
+        walk_min_dist_px=105.0,
+        walk_edge_margin_px=25.0,
+        walk_accel_enabled=True,
+        cooldown_sec=0.2,
+        cooldown_min_sec=0.2,
+        cooldown_max_sec=0.2,
+    )
+    step = _teleport_step(src_x=400.0, takeoff=(390.0, 410.0))
+
+    def make_nav():
+        nav = Navigator(
+            params=_params(
+                teleport_align_max_walk_tp=2, teleport_align_min_progress_px=24.0
+            ),
+            teleport=cfg,
+        )
+        nav.set_platform_bounds(lambda plat_id: (0.0, 800.0) if plat_id == 0 else None)
+        nav.set_plan(RoutePlan(steps=[step]))
+        return nav
+
+    # 1) 角色位置不变（瞬移未缩短距离）：第二次机会被无进展保护拦下，回退普通步行。
+    stuck = make_nav()
+    launches = 0
+    saw_align_walk = False
+    for frame in range(160):
+        res = stuck.update(_world(0.0, 300.0, plat_id=0), _DT)
+        if res.reason == "teleport":
+            launches += 1
+        if frame > 20 and res.reason == "align_walk":
+            saw_align_walk = True
+    if launches != 1:
+        raise AssertionError(f"原地无进展时只应发起 1 次机会瞬移，实际 {launches}")
+    if not saw_align_walk:
+        raise AssertionError("无进展停用后应回退普通 align_walk")
+
+    # 2) 每次瞬移都有显著进展：受单步最大机会瞬移次数 2 限制。
+    moving = make_nav()
+    x = 0.0
+    launches = 0
+    for _ in range(160):
+        res = moving.update(_world(x, 300.0, plat_id=0), _DT)
+        if res.reason == "teleport":
+            launches += 1
+            x += 130.0
+    if launches != 2:
+        raise AssertionError(f"有进展时单步最多 2 次机会瞬移，实际 {launches}")
+
+    # 3) 普通 WALK 步骤机会瞬移不受此上限影响。
+    walk_step = RouteStep(
+        action="WALK",
+        src_plat_id=0,
+        dst_plat_id=0,
+        src_x=0.0,
+        src_y=300.0,
+        dst_x=1000.0,
+        dst_y=300.0,
+        takeoff_range=None,
+        land_x_range=None,
+        launch_span=1000.0,
+        rope_id=None,
+        is_static=True,
+        cost=1000.0,
+    )
+    walk_nav = Navigator(
+        params=_params(
+            teleport_align_max_walk_tp=2, teleport_align_min_progress_px=24.0
+        ),
+        teleport=cfg,
+    )
+    walk_nav.set_platform_bounds(lambda plat_id: (0.0, 1200.0) if plat_id == 0 else None)
+    walk_nav.set_plan(RoutePlan(steps=[walk_step]))
+    walk_launches = 0
+    for _ in range(160):
+        res = walk_nav.update(_world(0.0, 300.0, plat_id=0), _DT)
+        if res.reason == "teleport":
+            walk_launches += 1
+    if walk_launches <= 2:
+        raise AssertionError(f"普通 WALK 机会瞬移不应被 TELEPORT ALIGN 上限限制: {walk_launches}")
+    return (
+        f"无进展仅 1 次后回退步行；有进展单步封顶 2 次；普通 WALK 仍发起 {walk_launches} 次"
+    )
+
+
+def climb_stall_align_retry_then_replan() -> str:
+    """CLIMB 原地卡死先退回对齐换偏移重试一次，仍失败则有限次 replan(climb_stalled)。"""
+    params = _params(climb_stall_align_retries=1)
+    step = _jump_step(
+        action="CLIMB",
+        rope_id=0,
+        src_x=300.0,
+        dst_x=300.0,
+        src_y=300.0,
+        dst_y=-100.0,
+        takeoff=None,
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[step]))
+    saw_align_retry = False
+    result = None
+    for _ in range(300):
+        result = nav.update(_world(300.0, 300.0, vx=0.0, rope_id=0), _DT)
+        if result.state == ALIGN and result.reason == "climb_align_retry":
+            saw_align_retry = True
+            if result.keys:
+                raise AssertionError(f"退回对齐重试必须先松键: {result.keys}")
+        if result.replan:
+            break
+    if not saw_align_retry:
+        raise AssertionError("CLIMB 卡死应先退回对齐换偏移重试，而不是立即重规划")
+    if result is None or not result.replan or result.reason != "climb_stalled":
+        raise AssertionError(f"对齐重试仍卡死应有限次 REPLAN(climb_stalled)，实际 {result}")
+    # 同一 Navigator 重复设置同一卡死计划也不得递归/死循环，一次重试后仍退出。
+    nav.set_plan(RoutePlan(steps=[step]))
+    retries = 0
+    result = None
+    for _ in range(300):
+        result = nav.update(_world(300.0, 300.0, vx=0.0, rope_id=0), _DT)
+        if result.reason == "climb_align_retry":
+            retries += 1
+        if result.replan:
+            break
+    if retries != 1 or result is None or not result.replan or result.reason != "climb_stalled":
+        raise AssertionError(f"重复 CLIMB 卡死应有界退出，实际 retries={retries} {result}")
+    return "CLIMB 卡死先退回对齐换偏移 1 次，仍失败有限次 REPLAN(climb_stalled)，无递归"
+
+
 def teleport_align_near_takeoff_no_walk_accel() -> str:
     """TELEPORT 步骤 ALIGN 距起跳点 src_x 接近一个瞬移步长时禁用机会式 walk_accel。"""
     cfg = _teleport_cfg(
@@ -1793,6 +1981,7 @@ _TESTS = (
     ("teleport_phase", teleport_phase_timing),
     ("walk_teleport", walk_teleport_accel),
     ("teleport_align_accel", teleport_align_near_takeoff_no_walk_accel),
+    ("teleport_align_limit", teleport_align_walk_tp_limit),
     ("runup_effx_recursion", runup_effx_no_align_exec_recursion),
     ("runup_static_converge", runup_static_and_past_converges),
     ("runup_retry_replan", runup_insufficient_retries_then_replan),
@@ -1810,10 +1999,12 @@ _TESTS = (
     ("rope_grab_takeoff", rope_grab_takeoff_window),
     ("rope_climb_done", rope_grab_climb_ends_at_rope_top),
     ("knockback_air", knockback_ignores_air_actions),
+    ("knockback_release_cooldown", knockback_release_cooldown_guard),
     ("cresting", cresting_band),
     ("wall", wall_reverse_then_replan),
     ("guard", stuck_jump_guard),
     ("stall_replan", walk_climb_stall_replans),
+    ("climb_stall_align_retry", climb_stall_align_retry_then_replan),
     ("watchdog", watchdog_and_timeout),
     ("submit", submit_goes_through_callback),
     ("progress", plan_progress_and_finish),

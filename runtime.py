@@ -608,6 +608,8 @@ class BotRuntime:
         self._low_mp_warn_cfg: dict | None = None
         # Navigator 失败重规划后的击退守卫豁免截止时刻。
         self._knockback_exempt_until = 0.0
+        # 未落地前延长豁免的最大兜底截止时刻（防止无限豁免）。
+        self._knockback_exempt_cap_until = 0.0
         # 当前关键寻路步骤被 Combat 持续抢占的累计时长与步骤标识。
         self._step_preempt_key: tuple | None = None
         self._step_preempt_elapsed = 0.0
@@ -2425,6 +2427,21 @@ class BotRuntime:
         except (TypeError, ValueError):
             return 0.0
 
+    def _knockback_replan_air_max_sec(self) -> float:
+        """失败重规划后未落地期间延长豁免的最大兜底时长（从 replan 起算）。"""
+        navigator = self._navigator
+        value = getattr(navigator, "replan_knockback_air_max_sec", None)
+        if value is not None:
+            try:
+                return max(0.0, float(value))
+            except (TypeError, ValueError):
+                pass
+        params = getattr(navigator, "_params", {}) or {}
+        try:
+            return max(0.0, float(params.get("replan_knockback_air_max_sec", 2.0)))
+        except (TypeError, ValueError):
+            return 0.0
+
     def _reanchor_hotspot_lock_sec(self) -> float:
         patrol = self._patrol
         value = getattr(patrol, "reanchor_hotspot_lock_sec", None)
@@ -2688,6 +2705,7 @@ class BotRuntime:
                 self._cancel_buff(now, "map_change")
             self._knockback_hold = False
             self._knockback_exempt_until = 0.0
+            self._knockback_exempt_cap_until = 0.0
             self._reanchor_lock_until = 0.0
             self._reanchor_lock_plat = None
             self._reanchor_lock_index = None
@@ -2750,6 +2768,32 @@ class BotRuntime:
         self._last_obs_wx = float(world.wx)
         self._last_obs_wy = float(world.wy)
         knockback_exempt = float(now) < float(self._knockback_exempt_until)
+        if (
+            knockback_exempt
+            and not self._knockback_hold
+            and float(now) < float(self._knockback_exempt_cap_until)
+        ):
+            # 抓绳/下跳等失败重规划后角色可能仍在空中下落：豁免期届满前若仍未落地，
+            # 逐帧顺延一个 grace 窗口，直到落地或达到最大兜底时长 cap。
+            try:
+                stand_vy = float(getattr(combat, "stand_max_vy_px", 40.0))
+            except (TypeError, ValueError):
+                stand_vy = 40.0
+            airborne = (
+                world.plat_id is None
+                or world.rope_id is not None
+                or abs(float(world.vy)) > stand_vy
+            )
+            grace = self._knockback_replan_grace_sec()
+            if airborne and grace > 0.0:
+                self._knockback_exempt_until = max(
+                    self._knockback_exempt_until,
+                    min(
+                        float(self._knockback_exempt_cap_until),
+                        float(now) + grace,
+                    ),
+                )
+                knockback_exempt = float(now) < float(self._knockback_exempt_until)
         if knockback_exempt and not self._knockback_hold and self._knockback is not None:
             # 抓绳失败/站错平台等下跳失败重规划后，角色正掉落/失衡；豁免期内持续刷新
             # 击退守卫基线，避免失败位移被误判为 `knockback action= nav_state=IDLE`。
@@ -2766,6 +2810,7 @@ class BotRuntime:
                     max(0.0, float(self._knockback_exempt_until) - float(now)), 3
                 )
                 self._knockback_exempt_until = 0.0
+                self._knockback_exempt_cap_until = 0.0
                 if self._buff_active:
                     self._cancel_buff(now, "knockback")
                 self._knockback_hold = True
@@ -3212,6 +3257,11 @@ class BotRuntime:
                     self._knockback_exempt_until = max(
                         self._knockback_exempt_until, float(now) + grace
                     )
+                    air_max = self._knockback_replan_air_max_sec()
+                    if air_max > 0.0:
+                        self._knockback_exempt_cap_until = max(
+                            self._knockback_exempt_cap_until, float(now) + air_max
+                        )
             self._navigator.set_plan(None)
             if result.reason == "off_src_platform":
                 self._maybe_reanchor_after_drop(world, now, "off_src_platform")

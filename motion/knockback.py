@@ -38,6 +38,8 @@ class KnockbackParams:
     stable_frames: int
     ignore_actions: frozenset[str]
     force_exit_sec: float = 1.0
+    # 守卫释放后的最小复入冷却：角色可能仍在落地/下滑，短时间内不得二次触发。
+    release_cooldown_sec: float = 0.45
 
 
 def load_knockback_params(section: dict) -> KnockbackParams:
@@ -66,6 +68,7 @@ def load_knockback_params(section: dict) -> KnockbackParams:
         stable_frames=frames,
         ignore_actions=frozenset(str(item).upper() for item in ignore),
         force_exit_sec=max(0.2, float(section.get("force_exit_sec", 1.0))),
+        release_cooldown_sec=max(0.0, float(section.get("release_cooldown_sec", 0.45))),
     )
 
 
@@ -76,6 +79,7 @@ class KnockbackGuard:
         self._until = 0.0
         self._stable = 0
         self._ready_since = 0.0
+        self._reenter_until = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -86,9 +90,14 @@ class KnockbackGuard:
         self._until = 0.0
         self._stable = 0
         self._ready_since = 0.0
+        self._reenter_until = 0.0
 
     def active(self, now: float) -> bool:
         return self._p.enabled and now < self._until
+
+    def release_cooldown_remaining(self, now: float) -> float:
+        """守卫释放后的复入冷却剩余秒数（供测试/诊断）。"""
+        return max(0.0, float(self._reenter_until) - float(now))
 
     def observe(self, world, now: float, step_action: str = "") -> bool:
         """检测一次击退突变；返回 True 表示刚触发守卫。"""
@@ -102,7 +111,8 @@ class KnockbackGuard:
             float(world.vx),
             float(world.vy),
         )
-        if now < self._until:
+        if now < self._until or now < self._reenter_until:
+            # 守卫窗内或刚释放的复入冷却内：只刷新基线，不把落地下滑再次判成击退。
             return False
         if str(step_action or "").upper() in self._p.ignore_actions:
             return False
@@ -141,6 +151,9 @@ class KnockbackGuard:
         if float(now) - self._ready_since >= self._p.force_exit_sec:
             self._stable = 0
             self._ready_since = 0.0
+            self._reenter_until = max(
+                self._reenter_until, float(now) + self._p.release_cooldown_sec
+            )
             return True
         if world.rope_id is not None or world.plat_id is None:
             self._stable = 0
@@ -152,4 +165,11 @@ class KnockbackGuard:
             self._stable = 0
             return False
         self._stable += 1
-        return self._stable >= self._p.stable_frames
+        if self._stable >= self._p.stable_frames:
+            self._stable = 0
+            self._ready_since = 0.0
+            self._reenter_until = max(
+                self._reenter_until, float(now) + self._p.release_cooldown_sec
+            )
+            return True
+        return False

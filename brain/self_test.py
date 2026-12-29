@@ -2690,9 +2690,81 @@ def runtime_grab_lost_knockback_exempt() -> str:
             )
     finally:
         runtime2.stop()
+
+    # 失败重规划后角色仍在空中下落：豁免应跨过 0.5s 基础窗延长，但受最大 cap 约束。
+    engine3 = _FakeEngine()
+    clock3 = [5.0]
+    nav3 = _ReplanNavigator("rope_grab_failed")
+    nav3._params["replan_knockback_air_max_sec"] = 2.0  # noqa: SLF001
+    runtime3 = BotRuntime(
+        engine3,
+        InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=100.0, plat_id=0)], params=_params()),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        navigator=nav3,
+        knockback=KnockbackGuard(
+            load_knockback_params(
+                {
+                    "enabled": True,
+                    "vx_spike_px": 300.0,
+                    "vy_spike_px": 260.0,
+                    "max_step_px": 80.0,
+                    "guard_sec": 0.2,
+                    "stable_vx_px": 80.0,
+                    "stable_vy_px": 80.0,
+                    "stable_frames": 1,
+                    "force_exit_sec": 0.25,
+                    "ignore_actions": ["JUMP", "ROPE_GRAB"],
+                }
+            )
+        ),
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: clock3[0],
+    )
+    runtime3.start()
+    try:
+        engine3.snapshot = _snapshot(_world(1000.0, y=300.0, plat_id=0), map_id=1)
+        engine3.pulse()
+        cap = float(runtime3._knockback_exempt_cap_until)  # noqa: SLF001
+        if cap < 5.0 + 2.0 - 1e-6:
+            raise AssertionError(f"失败重规划应写入未落地豁免 cap: {cap}")
+        extended = False
+        hold_at = None
+        t = 5.02
+        while t <= 7.20 + 1e-9:
+            clock3[0] = round(t, 3)
+            engine3.snapshot = _snapshot(
+                _world(1000.0, y=300.0, plat_id=0, vx=0.0, vy=350.0), map_id=1
+            )
+            engine3.pulse()
+            if runtime3._knockback_hold:  # noqa: SLF001
+                hold_at = clock3[0]
+                break
+            exempt_until = float(runtime3._knockback_exempt_until)  # noqa: SLF001
+            if exempt_until > 5.5 + 1e-6:
+                extended = True
+            if exempt_until > cap + 1e-6:
+                raise AssertionError(
+                    f"未落地豁免不得超过最大兜底 cap: until={exempt_until} cap={cap}"
+                )
+            t += 0.02
+        if not extended:
+            raise AssertionError("未落地期间豁免应超过 0.5s 基础窗并顺延")
+        if hold_at is None:
+            raise AssertionError("未落地豁免达到最大 cap 后必须失效，不能无限豁免")
+        if not (7.0 - 1e-6 <= hold_at <= 7.10 + 1e-6):
+            raise AssertionError(f"最大 cap 到期后应立即恢复击退检测，实际 hold_at={hold_at}")
+    finally:
+        runtime3.stop()
     return (
         "grab_lost/grab_failed/rope_grab_failed/teleport_failed 等重规划后 0.5s 豁免；"
-        "grab_failed 后 0.02s vy=-374.3 不误触发"
+        "grab_failed 后 0.02s vy=-374.3 不误触发；未落地期间豁免顺延至 cap=2.0s 后失效"
     )
 
 

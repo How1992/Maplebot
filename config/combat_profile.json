@@ -105,7 +105,7 @@
       "lure_budget_sec": 1.2,
       "lure_cooldown_sec": 1.8,
       "lure_switch_guard_sec": 0.2,
-      "max_walk_cooldown_sec": 0.5,
+      "max_walk_cooldown_sec": 1.2,
       "prefer_over_single": true,
       "use_teleport": true,
       "target_names": []

@@ -1537,10 +1537,6 @@ class Combat:
         """
         if self._nav_rooted:
             return None, None
-        if self._cluster_lure_switch_guard_active(world, targets, now):
-            # 刚进入聚怪走位且目标/距离未发生实质变化：短窗内不要切去 AoE 走位，
-            # 避免两套走位在 100ms 内来回拉扯把角色拽离起跳窗/怪堆。
-            return None, None
         if now < self._aoe_abort_until:
             self._aoe_until = 0.0
             return None, None
@@ -1570,6 +1566,10 @@ class Combat:
             x_min=x_min,
             x_max=x_max,
         )
+        if self._cluster_lure_switch_guard_active(world, targets, now, stand_x=stand.x):
+            # 刚进入聚怪走位且目标/距离未发生实质变化（仅 track_id 抖动或最优站位
+            # 变化小于阈值）：短窗内不要切去 AoE 走位，避免两套走位来回拉扯。
+            return None, None
         required = max(1, choice.skill.aoe_min_targets)
         if stand.count <= len(choice.targets) or stand.count < required:
             self._aoe_until = 0.0
@@ -2122,14 +2122,14 @@ class Combat:
         world: WorldState,
         targets: list[MonsterTarget],
         now: float,
+        *,
+        stand_x: float | None = None,
     ) -> bool:
         """刚进入 cluster_lure 且目标/距离未实质变化时，短窗内禁止切去 aoe_reposition。"""
         guard = max(0.0, float(self._cluster_params.lure_switch_guard_sec))
         if guard <= 0.0 or self._cluster_lure_started_at <= 0.0:
             return False
         if float(now) - self._cluster_lure_started_at >= guard - 1e-9:
-            return False
-        if self._cluster_target_signature(targets) != self._cluster_lure_target_ids:
             return False
         player_cx = _player_cx(targets)
         if player_cx is None:
@@ -2138,7 +2138,18 @@ class Combat:
             float(self._cluster_params.switch_hysteresis_px),
             float(self._p.get("turn_deadband_px", 12.0)),
         )
-        return abs(float(player_cx) - self._cluster_lure_player_cx) <= move_tol + 1e-9
+        if abs(float(player_cx) - self._cluster_lure_player_cx) > move_tol + 1e-9:
+            return False
+        if self._cluster_target_signature(targets) == self._cluster_lure_target_ids:
+            return True
+        # 仅目标 track_id/attackable 瞬态抖动：若新的最优站位与进入聚怪时偏差
+        # 仍在换簇滞后阈值内，继续按聚怪走，不立刻切去 aoe_reposition。
+        if stand_x is None:
+            return False
+        return (
+            abs(float(stand_x) - float(self._cluster_lure_stand_x))
+            <= move_tol + 1e-9
+        )
 
     # ---- 输出 -----------------------------------------------------------
 

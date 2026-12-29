@@ -1,0 +1,20 @@
+12-29 12:13:21.886 [INFO ] [runtime] 进程启动 argv=['--mode', 'single', '--source', 'wgc', '--transport', 'sendinput', '--autostart', '--seconds', '330', '--no-mcp', '--no-hotkey']
+12-29 12:13:21.888 [INFO ] [runtime] OpenCV 线程数 = 1（MAPLEBOT_CV_THREADS 可覆盖）
+12-29 12:13:21.909 [INFO ] [stdout] [ScreenCapture] GPU 独立捕获不可用，回退 GDI: capture client geometry unavailable
+12-29 12:13:22.940 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 51x73, 特征: 23x21
+12-29 12:13:22.942 [INFO ] [stdout] [run] YOLO 推理执行器: DmlExecutionProvider+CPUExecutionProvider
+12-29 12:13:22.942 [INFO ] [stdout] [run] 状态栏读取: HSV 10Hz 快通道已启用（OCR 未接时自动降级）
+12-29 12:13:22.942 [INFO ] [stdout] [info] 测谎/掉线弹窗模板缺失（降级）: []
+12-29 12:13:22.942 [INFO ] [stdout] [info] 小地图符文模板缺失（降级）: template_missing:rune_minimap.png
+12-29 12:13:22.951 [INFO ] [stdout] [run] 异常看门狗已启用: {'enabled': True, 'reason': 'init', 'escapes': 0, 'stopped': False, 'replans_in_window': 0, 'samples': 0, 'zero_kill': True, 'heartbeat': {'enabled': True, 'fired': False, 'seen_tick': False, 'tick_stall_sec': 6.0}}
+12-29 12:13:22.951 [INFO ] [stdout] [run] 断线重连: 8 步 auto=False
+12-29 12:13:22.951 [INFO ] [runtime] 主循环启动
+12-29 12:13:22.952 [INFO ] [stdout] [run] LKVM 共享内存输出: name='LocalKVM_Frame_v1' pid=14300 slot=6221824B @ 30fps
+12-29 12:13:23.107 [INFO ] [stdout] [run] 急停热键 = Ctrl+F12
+12-29 12:13:23.107 [INFO ] [stdout] [run] OverrideGuard 监听 127.0.0.1:47653 (NDJSON, OVERRIDE=90 租约)
+12-29 12:13:23.107 [INFO ] [stdout] [run] 采集源协商: wgc:gdi-fallback 1366x768@60（实测取帧见 MCP capture_status.pump_fps）
+12-29 12:13:23.107 [INFO ] [stdout] [run] mode=single source=wgc transport=sendinput obs_lag=0.178 dry=False hud=False 航点=0 个
+12-29 12:13:23.107 [INFO ] [stdout] [run] 单机标定文件: P:\trae\Maplebot\config\mode_profiles\single.json（生效 profile: active_single.json）
+12-29 12:13:23.107 [WARN ] [stdout] [warn] 当前地图没有配置航点（config/waypoints.json）；识别到地图后将优先按 spawn_profile 从 data/spawns 自动生成，仍无数据则按 no_waypoint 停手
+12-29 12:13:30.961 [WARN ] [watchdog] perception_stall
+12-29 12:13:30.961 [ERROR] [runtime] 急停 reason=perception_stall

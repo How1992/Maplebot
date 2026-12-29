@@ -171,6 +171,22 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     params["replan_knockback_grace_sec"] = max(
         0.0, float(section.get("replan_knockback_grace_sec", 0.5))
     )
+    # 失败重规划后未落地期间延长击退豁免的最大兜底时长（防止无限豁免）。
+    params["replan_knockback_air_max_sec"] = max(
+        0.0, float(section.get("replan_knockback_air_max_sec", 2.0))
+    )
+    # TELEPORT ALIGN 阶段机会瞬移单步上限与无进展门限：连续发起仍不缩短剩余距离时
+    # 回退普通步行，避免被 preempt_starved / teleport_missed 拖死。
+    params["teleport_align_max_walk_tp"] = max(
+        0, int(section.get("teleport_align_max_walk_tp", 2))
+    )
+    params["teleport_align_min_progress_px"] = max(
+        0.0, float(section.get("teleport_align_min_progress_px", 24.0))
+    )
+    # 爬绳原地卡死时先退回对齐换偏移重试的次数，超过后交回上层加权换边。
+    params["climb_stall_align_retries"] = max(
+        0, int(section.get("climb_stall_align_retries", 1))
+    )
     # 惯性助跑速度不足连续重试：每次重试把助跑起点额外后移，超过次数重规划而非无限蹭。
     params["runup_max_retries"] = max(
         0, int(section.get("runup_max_retries", 5))
@@ -246,6 +262,8 @@ class _StepCtx:
     down_done: bool = False
     need_runup: bool = False
     runup_retries: int = 0
+    # 爬绳原地卡死后退回对齐换偏移的已用次数（有限重试，超过交回上层）。
+    climb_stall_retries: int = 0
     tap_until: float = 0.0
     tap_on: bool = False
     tap_dir: int = 0
@@ -299,6 +317,10 @@ class _StepCtx:
     tp_press_sec: float = 0.0
     walk_tp_active: bool = False
     walk_tp_dir: int = 0
+    # TELEPORT 步骤 ALIGN 阶段的机会瞬移计数/上次剩余距离/无进展停用标记。
+    align_walk_tp_count: int = 0
+    align_walk_tp_last_dist: float | None = None
+    align_walk_tp_disabled: bool = False
 
 
 class Navigator:
@@ -465,6 +487,11 @@ class Navigator:
     def replan_knockback_grace_sec(self) -> float:
         """Navigator 重规划后击退守卫的短暂豁免时长。"""
         return max(0.0, float(self._p.get("replan_knockback_grace_sec", 0.5)))
+
+    @property
+    def replan_knockback_air_max_sec(self) -> float:
+        """失败重规划后未落地期间延长击退豁免的最大兜底时长。"""
+        return max(0.0, float(self._p.get("replan_knockback_air_max_sec", 2.0)))
 
     @property
     def arrive_px(self) -> float:
@@ -699,6 +726,31 @@ class Navigator:
         #    脱困跳；WALK 卡住是怪挡路/人物倒地，爬绳卡住是没抓住，跳只会原地傻跳，
         #    一律立刻交回上层换路。
         if self._stalled(world, ctx):
+            if ctx.step.action in ("CLIMB", "CLIMB_DOWN"):
+                # 爬绳原地卡死（常见于挂绳但按上不移动）：有限次退回对齐并换一个
+                # 超出对齐容差的搜索偏移重试，避免马上重规划又走回同一点原地空转。
+                max_retries = int(self._p.get("climb_stall_align_retries", 1))
+                next_idx: int | None = None
+                if ctx.climb_stall_retries < max_retries:
+                    min_gap = float(self._p["climb_align_px"]) + 1.0
+                    for idx in range(ctx.climb_search_idx + 1, len(_CLIMB_SEARCH_OFFSETS)):
+                        if abs(float(_CLIMB_SEARCH_OFFSETS[idx])) >= min_gap:
+                            next_idx = idx
+                            break
+                if next_idx is not None:
+                    ctx.climb_stall_retries += 1
+                    ctx.climb_search_idx = next_idx
+                    ctx.grabbed = False
+                    ctx.grab_y0 = None
+                    ctx.grab_probe_deadline = 0.0
+                    ctx.climb_jump_at = 0.0
+                    ctx.climb_jump_tried = False
+                    ctx.disembark_until = 0.0
+                    ctx.disembark_misses = 0
+                    self._enter(ctx, ALIGN)
+                    return self._emit(
+                        ctx, ALIGN, self._actions.release(), "climb_align_retry"
+                    )
             if ctx.step.action not in ("JUMP", "DROP"):
                 return self._replan(ctx, f"{ctx.step.action.lower()}_stalled")
             ctx.guard_until = self._now + self._p["stuck_jump_wait_sec"]
@@ -1577,6 +1629,22 @@ class Navigator:
                 <= dist_px + margin_px + tap_px + 1e-9
             ):
                 return None
+            # 单步机会瞬移上限 + 无进展退避：连续发起仍停在原地时回退普通步行，
+            # 避免把 TELEPORT ALIGN 拖成 preempt_starved / teleport_missed。
+            if ctx.align_walk_tp_disabled:
+                return None
+            max_attempts = int(self._p.get("teleport_align_max_walk_tp", 2))
+            if max_attempts > 0 and ctx.align_walk_tp_count >= max_attempts:
+                ctx.align_walk_tp_disabled = True
+                return None
+            cur_dist = abs(float(remaining))
+            if ctx.align_walk_tp_last_dist is not None:
+                min_progress = float(
+                    self._p.get("teleport_align_min_progress_px", 24.0)
+                )
+                if cur_dist >= float(ctx.align_walk_tp_last_dist) - min_progress + 1e-9:
+                    ctx.align_walk_tp_disabled = True
+                    return None
         bounds = (
             self._platform_bounds(world.plat_id)
             if self._platform_bounds is not None
@@ -1604,6 +1672,9 @@ class Navigator:
         key = str(tp["key"])
         pre = direction_pre_hold_sec(tp, vertical=False)
         press = sample_press_sec(tp)
+        if step.action == "TELEPORT" and emit_state == ALIGN:
+            ctx.align_walk_tp_count += 1
+            ctx.align_walk_tp_last_dist = abs(float(remaining))
         ctx.walk_tp_active = True
         ctx.walk_tp_dir = direction
         ctx.tp_x0 = float(world.wx)

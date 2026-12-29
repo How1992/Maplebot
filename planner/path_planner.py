@@ -431,8 +431,9 @@ class PathPlanner:
         count = self._failures.get(edge_key(edge), 0)
         if count <= 0:
             return 0.0
-        if edge.action == ACTION_TELEPORT:
-            # 向上瞬移失败后首次即加权，等价于 Maple_xfeat 失败后立即重选候选边。
+        if edge.action in (ACTION_TELEPORT, "CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
+            # 瞬移失败、爬绳/下跳连续卡死：首次失败即加权，及时让 A* 换边，
+            # 避免同一位置反复重规划同一条失败边原地空转。
             stack = min(count, self._fail_max_stack)
             return self._fail_penalty * stack
         if count < self._fail_threshold:
