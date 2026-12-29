@@ -2016,6 +2016,83 @@ def teleport_align_near_takeoff_no_walk_accel() -> str:
     return "TELEPORT ALIGN 近 src_x 禁止 walk_accel 不预支 CD；远距离仍正常加速"
 
 
+def teleport_align_wide_window_fast_exec() -> str:
+    """宽窗向上瞬移：安全窗内（含边界外一个 tap 区）带速即可起手，不再反复 coast 碎步。"""
+    step = _teleport_step(
+        src_x=300.0, src_y=300.0, dst_x=300.0, dst_y=150.0,
+        takeoff=(100.0, 500.0), land=(100.0, 500.0),
+    )
+    # 安全窗 = 100+60+6 ~ 500-60-6 = [166, 434]；在窗内 vx=50 直接起手。
+    nav = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav.set_plan(RoutePlan(steps=[step]))
+    fast = nav.update(_world(170.0, 300.0, vx=50.0, eff_x=170.0, plat_id=0), _DT)
+    if fast.state != EXEC or fast.reason != "teleport" or "e" not in fast.keys:
+        raise AssertionError(f"宽窗内低速应直接瞬移起手: {fast}")
+    # 安全窗外一个 tap 区（仍在原始窗内深处）低速同样起手，不再点按。
+    nav2 = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav2.set_plan(RoutePlan(steps=[step]))
+    near = nav2.update(_world(150.0, 300.0, vx=40.0, eff_x=150.0, plat_id=0), _DT)
+    if near.state != EXEC or near.reason != "teleport" or "e" not in near.keys:
+        raise AssertionError(f"安全窗外一个 tap 区低速应直接瞬移起手: {near}")
+    # 窗内但速度过高（> teleport_align_exec_vx_px）仍先松键滑停一帧再起手。
+    nav3 = Navigator(params=_params(), teleport=_teleport_cfg())
+    nav3.set_plan(RoutePlan(steps=[step]))
+    hot = nav3.update(_world(200.0, 300.0, vx=200.0, eff_x=200.0, plat_id=0), _DT)
+    if hot.state != ALIGN or hot.keys or "e" in hot.keys:
+        raise AssertionError(f"宽窗内高速仍应先制动不瞬移: {hot}")
+    cooled = nav3.update(_world(204.0, 300.0, vx=60.0, eff_x=204.0, plat_id=0), _DT)
+    if cooled.state != EXEC or cooled.reason != "teleport" or "e" not in cooled.keys:
+        raise AssertionError(f"制动降到速度门以下应直接瞬移起手: {cooled}")
+    return "宽窗向上瞬移窗内/窗边低速即起手，高速先制动一帧后起手，不再 coast→tap 碎步循环"
+
+
+def down_jump_align_skips_street_mob_wait() -> str:
+    """DOWN_JUMP 去下跳点途中不因路边怪 landing_wait，仅落点附近有怪才等。"""
+    step = _jump_step(
+        src_x=100.0, src_y=300.0, dst_x=100.0, dst_y=420.0,
+        takeoff=(80.0, 300.0), land=(80.0, 300.0),
+        is_static=True, action="DOWN_JUMP",
+    )
+    street = {"dx": 10.0, "dy": 0.0}
+    nav = Navigator(params=_params())
+    nav.set_plan(RoutePlan(steps=[step]))
+    world = _world(20.0, 300.0, vx=0.0, eff_x=20.0, plat_id=0)
+    world.monsters = (street,)
+    res = nav.update(world, _DT)
+    if res.reason != "down_align_walk" or "right" not in res.keys:
+        raise AssertionError(f"离下跳点还远时路边怪不应触发 landing_wait: {res}")
+    # 已在窗内且落点正下方有怪：仍进入 landing_wait 等 Combat 清理。
+    drop_mob = {"dx": 0.0, "dy": -90.0}
+    nav2 = Navigator(params=_params())
+    nav2.set_plan(RoutePlan(steps=[step]))
+    world2 = _world(100.0, 300.0, vx=0.0, eff_x=100.0, plat_id=0)
+    world2.monsters = (drop_mob,)
+    wait = nav2.update(world2, _DT)
+    if wait.reason != "landing_wait" or wait.keys:
+        raise AssertionError(f"落点附近有怪仍应 landing_wait: {wait}")
+    return "DOWN_JUMP 途中路过怪不再停；落点正下方有怪保留 landing_wait"
+
+
+def down_jump_align_fast_exec_with_margin() -> str:
+    """DOWN_JUMP 宽窗内低速且两侧留足下落滑行余量时直接下跳，贴边仍需制动。"""
+    step = _jump_step(
+        src_x=100.0, src_y=300.0, dst_x=100.0, dst_y=420.0,
+        takeoff=(80.0, 300.0), land=(80.0, 300.0),
+        is_static=True, action="DOWN_JUMP",
+    )
+    nav = Navigator(params=_params())
+    nav.set_plan(RoutePlan(steps=[step]))
+    run = nav.update(_world(160.0, 300.0, vx=40.0, eff_x=160.0, plat_id=0), _DT)
+    if run.state != EXEC or run.reason != "down_hold" or "down" not in run.keys:
+        raise AssertionError(f"窗中低速且余量足够应直接下跳: {run}")
+    edge = Navigator(params=_params())
+    edge.set_plan(RoutePlan(steps=[step]))
+    bumped = edge.update(_world(85.0, 300.0, vx=40.0, eff_x=85.0, plat_id=0), _DT)
+    if bumped.state != ALIGN or bumped.keys or bumped.reason != "down_align_brake":
+        raise AssertionError(f"贴窗边余量不足仍应先制动: {bumped}")
+    return "DOWN_JUMP 窗中低速带余量直接 ↓+跳；贴边先制动"
+
+
 _TESTS = (
     ("actions", actions_contract),
     ("teleport_cooldown_sync", teleport_cooldown_sync),
@@ -2034,6 +2111,9 @@ _TESTS = (
     ("teleport_phase", teleport_phase_timing),
     ("walk_teleport", walk_teleport_accel),
     ("teleport_align_accel", teleport_align_near_takeoff_no_walk_accel),
+    ("teleport_align_exec", teleport_align_wide_window_fast_exec),
+    ("down_jump_street_mob", down_jump_align_skips_street_mob_wait),
+    ("down_jump_exec_vx", down_jump_align_fast_exec_with_margin),
     ("teleport_align_limit", teleport_align_walk_tp_limit),
     ("runup_effx_recursion", runup_effx_no_align_exec_recursion),
     ("runup_static_converge", runup_static_and_past_converges),

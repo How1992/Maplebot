@@ -72,7 +72,7 @@ from mobility_profile import (
     teleport_compiled_capable,
 )
 from perception.shm_output import ShmFramePublisher
-from planner.path_planner import PathPlanner
+from planner.path_planner import PathPlanner, edge_key
 from ui_tools.commands import CommandInbox, UICommand
 from ui_tools.config_io import (
     DEFAULT_EDGE_BLACKLIST_PATH,
@@ -157,14 +157,15 @@ _NAV_BUSY_ACTIONS = _BASE_NAV_BUSY_ACTIONS | _MOBILITY_ACTIONS
 _PRESERVABLE_ROUTE_ACTIONS = frozenset(
     {"WALK", "JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "ROPE_CHAIN"}
 ) | _MOBILITY_ACTIONS
-# ROPE_GRAB 进入助跑/起跳发射窗的瞬态原因：即使站在地面也绝不允许 Combat 抢权打断。
-_ROPE_RUNUP_PREEMPT_BLOCK_REASONS = frozenset(
-    {"grab_runup", "runup_start", "runup_align"}
-)
+# ROPE_GRAB 进入起跑/对准发射窗的瞬态原因：即使站在地面也绝不允许 Combat 抢权打断。
+# 注意不包含 ``grab_runup``：它从 EXEC 起就一路 walk 去起跳点，常是跨半张平台的长距离
+# 赶路（实测 7.5s），全程锁死会让角色一路无视怪跑向航点；改为在
+# ``_combat_may_preempt_runup`` 里按距起跳点 ``align_preempt_gap_px`` 门限放行远处。
+_ROPE_RUNUP_PREEMPT_BLOCK_REASONS = frozenset({"runup_start", "runup_align"})
 
 
 def _rope_runup_preempt_blocked(step, nav_reason: str) -> bool:
-    """ROPE_GRAB 助跑/起跳发射瞬态禁止 Combat 抢权（含 monster_priority）。"""
+    """ROPE_GRAB 起跑/对准发射瞬态禁止 Combat 抢权（含 monster_priority）。"""
     if str(getattr(step, "action", "") or "") != "ROPE_GRAB":
         return False
     return str(nav_reason or "") in _ROPE_RUNUP_PREEMPT_BLOCK_REASONS
@@ -604,6 +605,15 @@ class BotRuntime:
         self.hotkey_warning = ""
         self.plans = 0
         self._route_failures = 0
+        # 同一 TELEPORT 边连续 teleport_failed 计数与临时禁用截止时刻：达到阈值后
+        # 回退 ROPE_GRAB/CLIMB/WALK 等普通边，避免原地零间隔连炸。
+        self._teleport_fail_streak: dict[tuple, dict] = {}
+        self._teleport_edge_ban_until: dict[tuple, float] = {}
+        self._teleport_banned_keys: frozenset = frozenset()
+        # 短时连续 teleport_failed 熔断：临时禁用全部 TELEPORT 边回退普通边。
+        self._teleport_recent_fail_times: list[float] = []
+        self._teleport_global_ban_until = 0.0
+        self._teleport_global_blocked = False
         # 航点级连续重规划计数（不因中途单步成功而清零，只有航点推进才清零）：
         # 防止跨层多步路线反复「走两步→失败→重规划」在同一航点无限死循环。
         self._waypoint_replans = 0
@@ -641,6 +651,9 @@ class BotRuntime:
         self._step_preempt_elapsed = 0.0
         # DOWN_JUMP ALIGN 抢断超时后的禁抢防抖截止时刻。
         self._down_align_guard_until = 0.0
+        # TELEPORT ALIGN 抢断/交还后的短禁抢防抖截止时刻与当前步骤键。
+        self._teleport_align_guard_until = 0.0
+        self._teleport_align_guard_key: tuple | None = None
         # 上一控制帧的导航状态/动作：识别 ROPE_GRAB 刚退回 ALIGN 的下落瞬态。
         self._knockback_prev_nav_state = ""
         self._knockback_prev_step_action = ""
@@ -2493,20 +2506,140 @@ class BotRuntime:
         nav_state: str,
         now: float,
     ) -> bool:
-        """当前寻路瞬态是否禁止 Combat 抢权（ROPE_GRAB 助跑 / DOWN_JUMP 对齐防抖）。"""
+        """当前寻路瞬态是否禁止 Combat 抢权（起跑/对齐防抖）。"""
         if _rope_runup_preempt_blocked(step, nav_reason):
             return True
-        if (
-            str(getattr(step, "action", "") or "") == "DOWN_JUMP"
-            and str(nav_state or "") == "ALIGN"
-        ):
-            try:
-                return float(now) < float(
-                    getattr(self, "_down_align_guard_until", 0.0)
-                )
-            except (TypeError, ValueError):
-                return False
+        action = str(getattr(step, "action", "") or "")
+        if str(nav_state or "") == "ALIGN":
+            if action == "DOWN_JUMP":
+                try:
+                    return float(now) < float(
+                        getattr(self, "_down_align_guard_until", 0.0)
+                    )
+                except (TypeError, ValueError):
+                    return False
+            if action == "TELEPORT":
+                try:
+                    return float(now) < float(
+                        getattr(self, "_teleport_align_guard_until", 0.0)
+                    )
+                except (TypeError, ValueError):
+                    return False
         return False
+
+    def _teleport_edge_ban_sec(self) -> float:
+        patrol = self._patrol
+        params = getattr(patrol, "_params", {}) or {}
+        try:
+            return max(0.0, float(params.get("teleport_fail_edge_ban_sec", 3.0)))
+        except (TypeError, ValueError):
+            return 3.0
+
+    def _sync_teleport_edge_bans(self, now: float) -> None:
+        """把仍生效的临时禁用瞬移边/全局瞬移熔断同步给当前规划器（过期自动解除）。"""
+        blocked = float(now) < float(self._teleport_global_ban_until)
+        active = frozenset(
+            key
+            for key, until in self._teleport_edge_ban_until.items()
+            if float(until) > float(now)
+        )
+        if not active and not blocked and not self._teleport_banned_keys and not self._teleport_global_blocked:
+            return
+        if len(active) != len(self._teleport_edge_ban_until):
+            self._teleport_edge_ban_until = {
+                key: until
+                for key, until in self._teleport_edge_ban_until.items()
+                if key in active
+            }
+        changed = active != self._teleport_banned_keys or blocked != self._teleport_global_blocked
+        self._teleport_banned_keys = active
+        self._teleport_global_blocked = blocked
+        if not changed:
+            return
+        planner = self._planner
+        if planner is None or getattr(planner, "map_id", None) != self._engine_map_id:
+            return
+        setter = getattr(planner, "set_runtime_disabled_edges", None)
+        if callable(setter):
+            try:
+                setter(active)
+            except Exception:
+                pass
+        blocked_setter = getattr(planner, "set_runtime_teleport_blocked", None)
+        if callable(blocked_setter):
+            try:
+                blocked_setter(blocked)
+            except Exception:
+                pass
+
+    def _record_teleport_failure(self, step, world: WorldState, now: float) -> None:
+        """同一 TELEPORT 边连续 teleport_failed 达阈值 → 临时禁边；短时连续失败则全局熔断。"""
+        if step is None or str(getattr(step, "action", "") or "") != "TELEPORT":
+            return
+        try:
+            key = edge_key(step)
+        except (TypeError, ValueError):
+            return
+        ban_sec = self._teleport_edge_ban_sec()
+        if ban_sec > 0.0:
+            recent = [
+                t for t in self._teleport_recent_fail_times if float(now) - t <= 5.0
+            ]
+            recent.append(float(now))
+            self._teleport_recent_fail_times = recent
+            if len(recent) >= 2:
+                # 任意 TELEPORT 边短时连续失败也熔断：避免不同边接力连炸拖满航点重试预算。
+                self._teleport_global_ban_until = max(
+                    self._teleport_global_ban_until, float(now) + ban_sec
+                )
+        wx = float(world.wx)
+        prev = self._teleport_fail_streak.get(key)
+        if prev is None or abs(wx - float(prev.get("wx", wx))) > 24.0:
+            count = 1
+        else:
+            count = int(prev.get("count", 0)) + 1
+        self._teleport_fail_streak[key] = {"count": count, "wx": wx}
+        if count < 2 or ban_sec <= 0.0:
+            return
+        self._teleport_edge_ban_until[key] = max(
+            float(self._teleport_edge_ban_until.get(key, 0.0)),
+            float(now) + ban_sec,
+        )
+        self._log_once(
+            "teleport_edge_ban",
+            f"{key[0]}:{key[1]}->{key[2]}",
+            WARN,
+            "nav",
+            "同一瞬移边连续失败，临时禁用并回退普通边",
+            action=key[0],
+            src_plat=key[1],
+            dst_plat=key[2],
+            failures=count,
+            cooldown_sec=round(ban_sec, 2),
+        )
+
+    def _clear_teleport_fail_guards(self, *, clear_planner: bool = True) -> None:
+        self._teleport_fail_streak.clear()
+        self._teleport_edge_ban_until.clear()
+        self._teleport_recent_fail_times.clear()
+        self._teleport_global_ban_until = 0.0
+        need_clear = bool(self._teleport_banned_keys) or bool(self._teleport_global_blocked)
+        self._teleport_banned_keys = frozenset()
+        self._teleport_global_blocked = False
+        if need_clear and clear_planner:
+            planner = self._planner
+            setter = getattr(planner, "set_runtime_disabled_edges", None)
+            if callable(setter):
+                try:
+                    setter(())
+                except Exception:
+                    pass
+            blocked_setter = getattr(planner, "set_runtime_teleport_blocked", None)
+            if callable(blocked_setter):
+                try:
+                    blocked_setter(False)
+                except Exception:
+                    pass
 
     def _step_preempt_starved(
         self,
@@ -2671,9 +2804,10 @@ class BotRuntime:
     def _combat_may_preempt_runup(self, step, world: WorldState) -> bool:
         """起跳/抓绳/下跳/攀爬步骤是否允许 Combat 抢权。
 
-        - 仅长距离 ALIGN 行走（``align_walk`` / ``down_align_walk`` 且距起跳点超过
-          ``align_preempt_gap_px``）、角色站稳时放行，避免移动途中被零散目标反复拽停；
-        - ``grab_runup`` / ``down_hold`` / ``align_tap`` / ``align_coast`` /
+        - 仅长距离地面行走（``align_walk`` / ``down_align_walk``，以及 EXEC 的
+          ``grab_runup`` 远距赶路，距起跳点超过 ``align_preempt_gap_px``）、角色站稳时
+          放行，避免移动途中被零散目标反复拽停；也避免横穿平台抓绳全程无视怪；
+        - ``down_hold`` / ``align_tap`` / ``align_coast`` /
           ``align_brake`` / ``down_align_brake`` / ``runup_align`` 等起跳窗附近微调
           （或已发键瞬态/CRESTING）一律禁止抢权，防止起跳键被战斗取消；
         - 惯性 JUMP 助跑仍保留只保护 ``src_x`` 前 ``runup_guard_px`` 的语义。
@@ -2721,9 +2855,19 @@ class BotRuntime:
                 return False
 
         if action in ("ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
-            # 只允许长距离足地行走对齐时抢权；grab_runup/down_hold/down_align_brake/
+            # 只允许长距离足地行走对齐时抢权；grab_runup 是「从远处走向抓绳起跳窗」
+            # 的长距离赶路段，同样按距起跳点门限放行远处（否者横穿平台全程被锁死、
+            # 一路怪都不打），贴近起跳点/起跳发射窗仍禁止；down_hold/down_align_brake/
             # align_tap/align_coast/runup_align 等助跑或贴窗微调阶段全部禁止。
-            if not grounded or nav_state != "ALIGN":
+            if not grounded:
+                return False
+            if (
+                action == "ROPE_GRAB"
+                and nav_state == "EXEC"
+                and nav_reason == "grab_runup"
+            ):
+                return _far_from_takeoff()
+            if nav_state != "ALIGN":
                 return False
             if nav_reason not in ("align_walk", "down_align_walk"):
                 return False
@@ -2844,6 +2988,9 @@ class BotRuntime:
         self._step_preempt_key = None
         self._step_preempt_elapsed = 0.0
         self._down_align_guard_until = 0.0
+        self._teleport_align_guard_until = 0.0
+        self._teleport_align_guard_key = None
+        self._clear_teleport_fail_guards(clear_planner=False)
         self._knockback_prev_nav_state = ""
         self._knockback_prev_step_action = ""
         self._combat_handover_walk_hold = False
@@ -3112,6 +3259,40 @@ class BotRuntime:
             and grounded_now
         )
         preempt_limit = self._route_preempt_max_sec()
+        # TELEPORT ALIGN align_walk 防抖：
+        # 1) 新步骤开始时若 Combat 已掌权（上一步战斗延续），先用短禁抢窗让 Navigator
+        #    走完对齐/水平瞬移，避免 Combat 连续抢占直接攒满 preempt 上限；
+        # 2) 后续交还/超时也复用同一防抖截止时刻。
+        teleport_align_walk_step = bool(
+            preempt_token is not None
+            and step_action == "TELEPORT"
+            and nav_state_text == "ALIGN"
+            and nav_result_reason == "align_walk"
+        )
+        if preempt_token != self._teleport_align_guard_key:
+            if teleport_align_walk_step:
+                self._teleport_align_guard_key = preempt_token
+                if str(getattr(self._brain, "owner", "") or "") == "Combat":
+                    guard_sec = self._route_preempt_guard_sec()
+                    if guard_sec > 0.0:
+                        self._teleport_align_guard_until = max(
+                            self._teleport_align_guard_until,
+                            float(now) + guard_sec,
+                        )
+                        self._step_preempt_elapsed = 0.0
+            else:
+                self._teleport_align_guard_key = None
+        # TELEPORT ALIGN align_walk 的抢占软上限：累计抢占接近 limit-guard 时提前进入
+        # 短禁抢防抖窗让 Navigator 继续对齐/水平瞬移，而不是攒满 2.5s 硬超时。
+        if teleport_align_walk_step and preempt_phase and preempt_limit > 0.0:
+            guard_sec = self._route_preempt_guard_sec()
+            soft_limit = max(0.0, float(preempt_limit) - guard_sec)
+            if guard_sec > 0.0 and soft_limit > 0.0 and self._step_preempt_elapsed >= soft_limit - 1e-9:
+                self._teleport_align_guard_until = max(
+                    self._teleport_align_guard_until,
+                    float(now) + guard_sec,
+                )
+                self._step_preempt_elapsed = 0.0
         preempt_starved = bool(
             preempt_phase
             and preempt_limit > 0.0
@@ -3129,6 +3310,13 @@ class BotRuntime:
                         self._down_align_guard_until,
                         float(now) + guard_sec,
                     )
+            if step_action == "TELEPORT" and nav_state_text == "ALIGN":
+                guard_sec = self._route_preempt_guard_sec()
+                if guard_sec > 0.0:
+                    self._teleport_align_guard_until = max(
+                        self._teleport_align_guard_until,
+                        float(now) + guard_sec,
+                    )
             self._log_once(
                 "route_preempt_starved",
                 str(preempt_token),
@@ -3143,6 +3331,11 @@ class BotRuntime:
             )
         preempt_locked = self._combat_preempt_locked(
             step, nav_result_reason, nav_state_text, now
+        )
+        teleport_align_guard_hold = bool(
+            step_action == "TELEPORT"
+            and nav_state_text == "ALIGN"
+            and preempt_locked
         )
         monster_priority = False
         if grounded_now and not preempt_starved and not preempt_locked:
@@ -3194,7 +3387,7 @@ class BotRuntime:
         monster_priority_effective = bool(
             monster_priority and (runup_preempt_ok or not critical_preempt_gated)
         )
-        if critical_preempt_gated and not runup_preempt_ok:
+        if critical_preempt_gated and (not runup_preempt_ok or teleport_align_guard_hold):
             # 关键动作贴窗微调/保护窗/非对齐阶段：即使 _nav_busy_for 原本返回 False
             # （如 TELEPORT ALIGN），也必须禁止 Combat 打断导航。
             nav_busy = True
@@ -3314,7 +3507,22 @@ class BotRuntime:
             )
             preserve_route = bool(
                 preempt_starved and decision.handover_from == "Combat"
-            ) or self._can_preserve_route_on_handover(world, decision)
+            ) or teleport_align_guard_hold or self._can_preserve_route_on_handover(world, decision)
+            # TELEPORT ALIGN 刚由 Combat 交还（无论是否保留原路线）：短窗内禁止 Combat
+            # 立刻用 combat:teleport_pre 反向抢回同一 TELEPORT 步骤，给 Navigator 留出
+            # 完成对齐/水平瞬移并进入 EXEC 的干净窗口。
+            if (
+                decision.handover_from == "Combat"
+                and step_action == "TELEPORT"
+                and nav_state_text == "ALIGN"
+            ):
+                guard_sec = self._route_preempt_guard_sec()
+                if guard_sec > 0.0:
+                    self._teleport_align_guard_until = max(
+                        self._teleport_align_guard_until,
+                        float(now) + guard_sec,
+                    )
+                    self._step_preempt_elapsed = 0.0
             if preserve_route:
                 release_fn = getattr(self._navigator, "release_keys", None)
                 if callable(release_fn):
@@ -3502,6 +3710,8 @@ class BotRuntime:
             # 站错平台的重新规划不算这条边失败（是被击退/掉落，不该给边加权）。
             if step is not None and self._planner is not None and result.reason != "off_src_platform":
                 self._planner.note_failure(step)
+            if result.reason == "teleport_failed":
+                self._record_teleport_failure(step, world, now)
             if self._safety is not None:
                 self._safety.note_replan(now)
             if result.reason in _KNOCKBACK_REPLAN_EXEMPT_REASONS:
@@ -3535,6 +3745,8 @@ class BotRuntime:
             # 表现为「跳明明成功了，失败次数还在涨、边一直被加权」。
             if self._planner is not None:
                 self._planner.note_success(step)
+            # 路线已有步骤成功通过：清掉瞬移边连续失败计数与临时禁用，恢复正常边选择。
+            self._clear_teleport_fail_guards()
             if self._safety is not None:
                 self._safety.note_progress(now)
             self._route_failures = 0
@@ -3907,6 +4119,20 @@ class BotRuntime:
         teleport_setter = getattr(planner, "set_teleport_available", None)
         if callable(teleport_setter):
             teleport_setter(self._teleport_available)
+        banned = getattr(self, "_teleport_banned_keys", frozenset())
+        runtime_disabled_setter = getattr(planner, "set_runtime_disabled_edges", None)
+        if banned and callable(runtime_disabled_setter):
+            try:
+                runtime_disabled_setter(banned)
+            except Exception:
+                pass
+        if getattr(self, "_teleport_global_blocked", False):
+            blocked_setter = getattr(planner, "set_runtime_teleport_blocked", None)
+            if callable(blocked_setter):
+                try:
+                    blocked_setter(True)
+                except Exception:
+                    pass
         return planner
 
     def _spawn_auto_waypoints(self, map_id: int) -> list[Waypoint]:
@@ -4198,6 +4424,7 @@ class BotRuntime:
                 map_id=self._engine_map_id,
             )
             return False
+        self._sync_teleport_edge_bans(now)
         plan = self._plan_to(planner, world, waypoint)
         self.plans += 1
         if not plan.steps:

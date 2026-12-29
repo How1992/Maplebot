@@ -321,6 +321,22 @@ def auto_hp_zero_after_calibration() -> str:
     return "hp=0.0, mp=30.0 (auto cached geometry)"
 
 
+def ocr_exp_digit_insertion_reject() -> str:
+    """EXP OCR 多位误读（532325→5598685）应按误读丢弃，保留上一次有效值。"""
+    params = _params(ocr_enabled=True, exp_max_jump=100000000)
+    reader = StatusBarReader(params=params, clock=_Clock())
+    first = reader._validate_ocr({"exp_int": 532325})  # noqa: SLF001
+    if not first or first.get("exp_int") != 532325:
+        raise AssertionError(f"首个有效 EXP 应接受: {first}")
+    spike = reader._validate_ocr({"exp_int": 5598685})  # noqa: SLF001
+    if not spike or spike.get("exp_int") != 532325:
+        raise AssertionError(f"多位误读应保留上次有效值: {spike}")
+    normal = reader._validate_ocr({"exp_int": 534000})  # noqa: SLF001
+    if not normal or normal.get("exp_int") != 534000:
+        raise AssertionError(f"正常增长应接受: {normal}")
+    return "exp digit-insertion rejected, last valid kept"
+
+
 _TESTS = (
     ("hsv_fill_ratio", hsv_fill_ratio),
     ("occlusion_after_seen", occlusion_after_seen),
@@ -335,6 +351,7 @@ _TESTS = (
     ("auto_hp_zero_after_calibration", auto_hp_zero_after_calibration),
     ("throttle_keeps_last_reading", throttle_keeps_last_reading),
     ("ocr_cross_check_and_jump_reject", ocr_cross_check_and_jump_reject),
+    ("ocr_exp_digit_insertion_reject", ocr_exp_digit_insertion_reject),
 )
 
 

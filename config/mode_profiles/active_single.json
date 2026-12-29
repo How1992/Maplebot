@@ -1,11 +1,11 @@
 {
-  "gravity": 1776.0,
-  "jump_vy0": -476.0,
+  "gravity": 2239.0,
+  "jump_vy0": -596.0,
   "max_fall_speed": 670,
-  "walk_speed": 131.7,
+  "walk_speed": 132.8,
   "speed_pct": 100,
-  "safe_margin": 26.3,
-  "obs_lag": 0.178,
+  "safe_margin": 26.6,
+  "obs_lag": 0.12,
   "feet_offset": 56.0,
   "minimap_dot_y_offset_px": 65,
   "measurement_step_px": 16.06,
@@ -110,6 +110,7 @@
     "replan_knockback_air_max_sec": 2.0,
     "teleport_align_max_walk_tp": 2,
     "teleport_align_min_progress_px": 24.0,
+    "teleport_align_exec_vx_px": 70.0,
     "climb_stall_align_retries": 1,
     "runup_max_retries": 5,
     "runup_retry_extra_px": 24.0,
@@ -145,7 +146,9 @@
     "down_align_tap_px": 18.0,
     "down_align_vx_stop_px": 20.0,
     "down_align_vx_exit_px": 34.0,
-    "down_align_brake_lead_sec": 0.12
+    "down_align_brake_lead_sec": 0.12,
+    "down_jump_exec_vx_px": 45.0,
+    "down_jump_exec_drift_sec": 0.35
   },
   "patrol": {
     "arrive_radius_px": 14,

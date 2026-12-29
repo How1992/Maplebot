@@ -46,7 +46,7 @@
   },
   "brain": {
     "safety_enabled": true,
-    "event_enabled": true,
+    "event_enabled": false,
     "combat_enabled": true,
     "handover_reset_nav": true
   },
@@ -93,7 +93,7 @@
     "turn_max_sec": 0.45,
     "turn_block_sec": 0.35,
     "clustering": {
-      "enabled": false,
+      "enabled": true,
       "min_cluster_size": 1,
       "window_half_width_px": 180.0,
       "dy_min_px": -40.0,

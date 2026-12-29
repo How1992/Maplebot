@@ -259,6 +259,53 @@ def minute_gain_buckets() -> str:
     return "每分钟经验曲线：按会话分钟分桶、跨分钟不串桶、当前分钟与 60m 滚动窗口正确"
 
 
+def ocr_exp_digit_misread_filter() -> str:
+    """复现截图 bug：EXP OCR 多位误读（532325→5598685）不得被计成几百万收益。
+
+    百分比来自色条填充（连续可信），EXP 整数来自 OCR：用 exp_value/exp_percent 推出的
+    每级所需经验必须与既有估计一致，且单步 EXP 增量必须与同帧百分比增量吻合。
+    """
+    tracker = ExpTracker(confirm_frames=2)
+    # 建立每级上限估计：532325 / 46.10% ≈ 1,154,718 EXP
+    tracker.update(exp_value=532325.0, exp_percent=46.10, now=0.0)
+    tracker.update(exp_value=532825.0, exp_percent=46.15, now=1.0)
+    # 单帧 OCR 多读一位：5598685 / 46.15% ≈ 12.1M，与估计矛盾 → 沿用上次可信值与 0 收益
+    tracker.update(exp_value=5598685.0, exp_percent=46.15, now=2.0)
+    spike = tracker.snapshot(2.0)
+    if spike.total_gain_exp is None or abs(spike.total_gain_exp - 500.0) > 1e-6:
+        raise AssertionError(f"单帧多位误读不应计入收益: {spike.total_gain_exp}")
+    if tracker._baseline is None or tracker._baseline.exp_value != 532825.0:  # noqa: SLF001
+        raise AssertionError(f"误读帧应沿用上次可信 EXP: {tracker._baseline}")
+    # 恢复正常读数后继续正常累计
+    tracker.update(exp_value=533325.0, exp_percent=46.20, now=3.0)
+    after = tracker.snapshot(3.0)
+    if after.total_gain_exp is None or abs(after.total_gain_exp - 1000.0) > 1e-6:
+        raise AssertionError(f"误读帧后应继续正常累计: {after.total_gain_exp}")
+    if after.avg_rate_exp is None or after.avg_rate_exp > 5_000_000:
+        raise AssertionError(f"效率不应出现几千万 EXP/h: {after.avg_rate_exp}")
+    gains = tracker.minute_gains()
+    if not gains or abs(sum(gains) - 1000.0) > 1e-6:
+        raise AssertionError(f"分钟曲线不得出现几百万假尖峰: {gains}")
+    # 中等幅度数字误读（+9%，仍在每级上限容差内）：由「增量必须与百分比增量吻合」拦截
+    tracker.update(exp_value=580000.0, exp_percent=46.20, now=4.0)
+    mid = tracker.snapshot(4.0)
+    if mid.total_gain_exp is None or abs(mid.total_gain_exp - 1000.0) > 1e-6:
+        raise AssertionError(f"与百分比不吻合的增量不应计入: {mid.total_gain_exp}")
+    tracker.update(exp_value=533825.0, exp_percent=46.25, now=5.0)
+    recovered = tracker.snapshot(5.0)
+    if recovered.total_gain_exp is None or abs(recovered.total_gain_exp - 1500.0) > 1e-6:
+        raise AssertionError(f"异常帧后应恢复累计: {recovered.total_gain_exp}")
+    # 持续多帧误读：即使被确认成新基线也不得计收益（只能重建基线）
+    stubborn = ExpTracker(confirm_frames=2)
+    stubborn.update(exp_value=532325.0, exp_percent=46.10, now=0.0)
+    for step in range(1, 12):
+        stubborn.update(exp_value=5598685.0, exp_percent=46.10, now=float(step))
+    st = stubborn.snapshot(12.0)
+    if st.total_gain_exp not in (None, 0.0):
+        raise AssertionError(f"持续误读也不能计成几百万收益: {st.total_gain_exp}")
+    return "OCR 多位/中等误读拦截、持续误读仅重建基线、效率与分钟曲线无假尖峰"
+
+
 TESTS = (
     ("accumulation_rates", accumulation_and_rates),
     ("levelup_glitch", level_up_and_glitch_filter),
@@ -268,6 +315,7 @@ TESTS = (
     ("slow_ocr_levelup", slow_ocr_levelup_race),
     ("high_freq_sampling", high_freq_point_sampling),
     ("minute_gains", minute_gain_buckets),
+    ("ocr_exp_misread", ocr_exp_digit_misread_filter),
 )
 
 

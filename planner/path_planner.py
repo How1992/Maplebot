@@ -152,6 +152,11 @@ class PathPlanner:
         self._failures: dict[EdgeKey, int] = {}
         # T6.1 手动禁用边：UI 落盘的黑名单由组合根在此注入，A* 直接跳过。
         self._disabled: set[EdgeKey] = set()
+        # 运行期临时禁用的边（如同一 TELEPORT 边连续失败后的回退），与人工黑名单分开，
+        # 到期由组合根清除，不污染用户配置。
+        self._runtime_disabled: set[EdgeKey] = set()
+        # 瞬移连续失败熔断：短时内禁用全部 TELEPORT 边，回退普通边。
+        self._runtime_teleport_blocked = False
         # 运行时位移能力开关：默认全部关闭，由组合根按总开关/MP 每帧更新；
         # 关闭时可选位移边在 A*/可达集/连通分量中统一过滤，无缝回退基础走跳爬。
         self._teleport_available = False
@@ -216,6 +221,8 @@ class PathPlanner:
         self._compiled = compiled
         self._rebuild()
         self._failures.clear()
+        self._runtime_disabled.clear()
+        self._runtime_teleport_blocked = False
 
     def _rebuild(self) -> None:
         self._main_ids = frozenset(item.plat_id for item in self._compiled.main_platforms())
@@ -232,12 +239,22 @@ class PathPlanner:
 
     def _current_filter_key(self):
         enabled = None if self._enabled_actions is None else tuple(sorted(self._enabled_actions))
-        return (enabled, bool(self._teleport_available), tuple(sorted(self._disabled)))
+        return (
+            enabled,
+            bool(self._teleport_available),
+            tuple(sorted(self._disabled)),
+            tuple(sorted(self._runtime_disabled)),
+            bool(self._runtime_teleport_blocked),
+        )
 
     def _edge_allowed(self, edge: CompiledEdge) -> bool:
         if self._disabled and edge_key(edge) in self._disabled:
             return False
+        if self._runtime_disabled and edge_key(edge) in self._runtime_disabled:
+            return False
         if edge.action == ACTION_TELEPORT:
+            if self._runtime_teleport_blocked:
+                return False
             if self._enabled_actions is not None:
                 return ACTION_TELEPORT in self._enabled_actions
             return self._teleport_available
@@ -397,6 +414,34 @@ class PathPlanner:
 
     def clear_disabled_edges(self) -> None:
         self._disabled.clear()
+        self._refresh_graph_filters()
+
+    def set_runtime_disabled_edges(self, keys) -> int:
+        """整体替换运行期临时禁用边集合（与人工黑名单独立）；返回实际纳入条数。"""
+        cleaned: set[EdgeKey] = set()
+        for key in keys or ():
+            try:
+                cleaned.add(edge_key_tuple(key))
+            except (TypeError, ValueError):
+                continue
+        if cleaned == self._runtime_disabled:
+            return len(cleaned)
+        self._runtime_disabled = cleaned
+        self._refresh_graph_filters()
+        return len(cleaned)
+
+    def clear_runtime_disabled_edges(self) -> None:
+        if not self._runtime_disabled:
+            return
+        self._runtime_disabled.clear()
+        self._refresh_graph_filters()
+
+    def set_runtime_teleport_blocked(self, blocked: bool) -> None:
+        """运行期短暂禁用全部 TELEPORT 边（连续失败熔断），到期由组合根解除。"""
+        value = bool(blocked)
+        if value == self._runtime_teleport_blocked:
+            return
+        self._runtime_teleport_blocked = value
         self._refresh_graph_filters()
 
     def set_teleport_available(self, available: bool) -> None:

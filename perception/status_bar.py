@@ -41,6 +41,11 @@ from perception.minimap_geometry import half_up
 
 DEFAULT_PROFILE_PATH = Path(__file__).resolve().parent.parent / "config" / "safety_profile.json"
 
+# 单个 OCR 周期（1Hz）内精确 EXP 数值的相对跳变上限：EXP 是「当前等级已获得经验」，
+# 一帧内不可能涨到 8 倍以上（超过 8*last + 10 万），否则视为 OCR 多位/错位误读。
+_EXP_MAX_JUMP_RATIO = 8.0
+_EXP_MAX_JUMP_SLACK = 100_000
+
 _REQUIRED_KEYS = (
     "enabled",
     "scan_hz",
@@ -894,12 +899,18 @@ class StatusBarReader:
         if mp_int is not None and mp_max is not None and mp_max > 0 and 0 <= mp_int <= mp_max:
             values["mp_pct"] = mp_int * 100.0 / mp_max
         if exp_int is not None and exp_int >= 0:
+            last_exp = self._last_ocr_exp
+            digit_error = (
+                last_exp is not None
+                and last_exp > 0
+                and exp_int > last_exp * _EXP_MAX_JUMP_RATIO + _EXP_MAX_JUMP_SLACK
+            )
             if (
-                self._last_ocr_exp is not None
-                and abs(exp_int - self._last_ocr_exp) > self._exp_max_jump
-            ):
+                last_exp is not None
+                and abs(exp_int - last_exp) > self._exp_max_jump
+            ) or digit_error:
                 # 数字插入/跳变：丢弃本次读数，保留上一次有效 EXP。
-                exp_int = self._last_ocr_exp
+                exp_int = last_exp
             else:
                 self._last_ocr_exp = exp_int
             values["exp_int"] = exp_int

@@ -166,6 +166,14 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     params["down_align_brake_lead_sec"] = max(
         0.0, float(section.get("down_align_brake_lead_sec", 0.12))
     )
+    # 下跳起跳速度门：位于宽起跳窗内、速度不超过该值且距窗两侧留足下落水平
+    # 滑行余量时可直接起跳，不必死等 vx 降到 down_align_vx_stop_px 反复 coast/brake。
+    params["down_jump_exec_vx_px"] = max(
+        0.0, float(section.get("down_jump_exec_vx_px", 45.0))
+    )
+    params["down_jump_exec_drift_sec"] = max(
+        0.0, float(section.get("down_jump_exec_drift_sec", 0.35))
+    )
     # 可选：Navigator 因 grab_lost / off_src_platform / down_jump_stalled 重规划后，
     # 击退守卫短暂豁免，避免抓绳失败掉落的大位移被误判成被怪击退。
     params["replan_knockback_grace_sec"] = max(
@@ -182,6 +190,11 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     )
     params["teleport_align_min_progress_px"] = max(
         0.0, float(section.get("teleport_align_min_progress_px", 24.0))
+    )
+    # TELEPORT 宽起跳窗收尾速度门：安全窗本身已内缩留足余量，向上瞬移不受水平
+    # 速度影响，速度不超过该值且在窗内即可直接起手，不再先 coast 滑停到静止。
+    params["teleport_align_exec_vx_px"] = max(
+        0.0, float(section.get("teleport_align_exec_vx_px", 70.0))
     )
     # 爬绳原地卡死时先退回对齐换偏移重试的次数，超过后交回上层加权换边。
     params["climb_stall_align_retries"] = max(
@@ -704,7 +717,11 @@ class Navigator:
             and (ctx.step.is_static or ctx.phase == ALIGN)
             and (
                 self._landing_mob_near(world, ctx.step)
-                or (ctx.phase == ALIGN and self._nearby_mob(world))
+                or (
+                    ctx.step.action != "DOWN_JUMP"
+                    and ctx.phase == ALIGN
+                    and self._nearby_mob(world)
+                )
             )
         ):
             if ctx.landing_hold_until <= 0.0:
@@ -839,7 +856,7 @@ class Navigator:
             inside = low <= pos <= high
             if preferred is None:
                 if inside:
-                    if slow:
+                    if slow or self._down_jump_exec_ok(pos, world.vx, low, high):
                         self._enter(ctx, EXEC)
                         return self._tick_exec(world, ctx)
                     ctx.down_braking = True
@@ -850,14 +867,14 @@ class Navigator:
             else:
                 target = preferred
                 if inside and abs(target - pos) <= tol:
-                    if slow:
+                    if slow or self._down_jump_exec_ok(pos, world.vx, low, high):
                         self._enter(ctx, EXEC)
                         return self._tick_exec(world, ctx)
                     ctx.down_braking = True
                     return self._emit(ctx, ALIGN, self._brake(ctx), "down_align_brake")
             err = target - pos
             if abs(err) <= tol and inside:
-                if slow:
+                if slow or self._down_jump_exec_ok(pos, world.vx, low, high):
                     self._enter(ctx, EXEC)
                     return self._tick_exec(world, ctx)
                 ctx.down_braking = True
@@ -932,6 +949,7 @@ class Navigator:
         stop_px = self._align_stop_px(step)
         slow = abs(world.vx) <= self._p["align_vx_stop_px"]
         window = self._static_takeoff_window(step, stop_px)
+        narrow = True
         if window is not None:
             safe_low, safe_high = window
             raw = step.takeoff_range
@@ -969,6 +987,20 @@ class Navigator:
         else:
             err = target_x - pos
             close = abs(err) <= stop_px
+        wide_teleport = (
+            window is not None and not narrow and step.action == "TELEPORT"
+        )
+        # 宽窗向上瞬移：安全窗两端已各内缩 60px 防落地贴边，距安全窗边界一个
+        # tap 区内仍在有效起跳窗深处；且向上瞬移不受水平速度影响。满足时直接
+        # 起手，不再先 coast 滑停 → 点按 40ms → 又 coast 的碎步循环。
+        if wide_teleport and (
+            close or abs(err) <= self._p["align_tap_px"]
+        ):
+            if slow or abs(float(world.vx)) <= float(
+                self._p.get("teleport_align_exec_vx_px", 70.0)
+            ):
+                self._enter(ctx, EXEC)
+                return self._tick_exec(world, ctx)
         if close and slow:
             self._enter(ctx, EXEC)
             return self._tick_exec(world, ctx)
@@ -1099,6 +1131,19 @@ class Navigator:
         return False
 
 
+
+    def _down_jump_exec_ok(self, pos: float, vx: float, low: float, high: float) -> bool:
+        """DOWN_JUMP 带速起跳许可：低速且距起跳窗两侧留足下落水平滑行余量。
+
+        起跳窗很宽时，进窗即已满足落点安全，不必等速度降到静止再跳
+        （旧逻辑每次都要 coast/brake 反复磨几帧，观感是小碎步卡顿）；窄窗或
+        贴近窗边时余量不足仍退回制动，保持原先的安全边界。
+        """
+        speed = abs(float(vx))
+        if speed > float(self._p.get("down_jump_exec_vx_px", 45.0)):
+            return False
+        drift = speed * float(self._p.get("down_jump_exec_drift_sec", 0.35))
+        return (pos - low) >= drift and (high - pos) >= drift
 
     def _down_jump_preferred(self, plan: RoutePlan | None, index: int) -> float | None:
         """DOWN_JUMP 优先起跳 x：尽量对齐同平台后续步骤的目标落点。

@@ -84,6 +84,11 @@ class ExpTracker:
         min_average_sec: float = 1.0,
         trend_limit: int = 240,
         point_interval_sec: float = 1.0,
+        # 每级所需经验自校准 + 与百分比增量交叉校验（拦截 OCR 多位/错位误读，如 532325）
+        estimate_min_pct: float = 5.0,
+        max_exp_est_tol: float = 0.35,
+        pct_consistency_tol: float = 3.0,
+        recalibrate_frames: int = 5,
     ) -> None:
         self.window_short_sec = float(window_short_sec)
         self.window_mid_sec = float(window_mid_sec)
@@ -95,6 +100,10 @@ class ExpTracker:
         self.trend_limit = max(10, int(trend_limit))
         # 窗口/趋势队列按秒级最小间隔采样：高频 update() 不会把 1 小时参考点提前挤出队列。
         self.point_interval_sec = max(0.05, float(point_interval_sec))
+        self.estimate_min_pct = max(0.5, float(estimate_min_pct))
+        self.max_exp_est_tol = max(0.05, float(max_exp_est_tol))
+        self.pct_consistency_tol = max(0.5, float(pct_consistency_tol))
+        self.recalibrate_frames = max(1, int(recalibrate_frames))
         self.reset()
 
     # ---- 控制 -----------------------------------------------------------
@@ -116,6 +125,11 @@ class ExpTracker:
         self._kills = 0
         self._minute_buckets: dict[int, float] = {}
         self._last_point_sec: float | None = None
+        # 每级所需经验估计（由 exp_value / exp_percent 一致样本自校准），用于交叉校验；
+        # 用户重置统计时清空，暂停/恢复不动（同一等级通常不变）。
+        self._max_exp_est: float | None = None
+        self._mismatch_value: float | None = None
+        self._mismatch_count = 0
         # 必须保留覆盖最长窗口（1 小时）的历史样本，否则 1h 滑动窗口永远缺参考点。
         needed = int(math.ceil(self.window_long_sec / self.point_interval_sec))
         self._points: deque[tuple[float, float | None, float | None]] = deque(
@@ -236,6 +250,9 @@ class ExpTracker:
             self._accept(sample, exp_gain=None, pct_gain=None)
             return self.snapshot(now)
 
+        # 精确 EXP 与百分比/等级上限交叉校验：拦截 OCR 多位/错位误读造成的假收益。
+        sample = self._screen_exp_value(self._baseline, sample)
+
         assessment = self._assess(self._baseline, sample)
         if assessment[0] in ("normal", "levelup"):
             _, exp_gain, pct_gain = assessment
@@ -281,6 +298,91 @@ class ExpTracker:
         self._baseline = None
         self._pending = None
         self._pending_count = 0
+        self._mismatch_value = None
+        self._mismatch_count = 0
+
+    # ---- 每级所需经验估计与精确 EXP 交叉校验 -----------------------------
+
+    def _implied_max_exp(self, sample: _Sample) -> float | None:
+        """由同一样本的 exp_value / exp_percent 反推该等级所需总经验；样本信息不足返回 None。"""
+        if (
+            sample.exp_value is None
+            or sample.exp_percent is None
+            or sample.exp_value <= 0.0
+            or sample.exp_percent < self.estimate_min_pct
+        ):
+            return None
+        return sample.exp_value * 100.0 / float(sample.exp_percent)
+
+    def _update_max_exp_est(self, sample: _Sample) -> None:
+        implied = self._implied_max_exp(sample)
+        if implied is None or not math.isfinite(implied) or implied <= 0.0:
+            return
+        est = self._max_exp_est
+        if est is None or abs(implied / est - 1.0) > self.max_exp_est_tol:
+            # 首次建立，或换了等级上限（连续确认后的重建基线）
+            self._max_exp_est = implied
+        else:
+            # 同等级内小幅平滑，降低百分比读数分辨率带来的噪声
+            self._max_exp_est = est * 0.8 + implied * 0.2
+
+    def _screen_exp_value(self, baseline: _Sample, sample: _Sample) -> _Sample:
+        """交叉校验精确 EXP：拦截 OCR 多位/错位误读（百分比来自色条填充，连续可信）。
+
+        若样本的 exp_value/exp_percent 推出的每级上限与既有估计偏离超过容差，说明这一帧
+        精确数字不可信：沿用基线数值（百分比仍按本帧更新），本次不产生任何收益。
+        连续 ``recalibrate_frames`` 帧保持同一异常值时才放行（由 ``_assess`` 的单步上限
+        转成重建基线、同样不计收益），避免误读被永久锁死后无法自愈。
+        """
+        if sample.exp_value is None or baseline.exp_value is None:
+            return sample
+        if (
+            self._mismatch_value is not None
+            and baseline.exp_value is not None
+            and abs(baseline.exp_value - self._mismatch_value)
+            <= max(1.0, abs(self._mismatch_value) * 0.01)
+        ):
+            # 上一次异常值已被确认并重建为基线（校准完成），清空跟踪
+            self._mismatch_value = None
+            self._mismatch_count = 0
+        delta = sample.exp_value - baseline.exp_value
+        if delta <= 1e-6:
+            # 不变/回落交给 _assess 判定（升级或重建基线，不会凭空产生正收益）
+            self._mismatch_value = None
+            self._mismatch_count = 0
+            return sample
+        if (
+            sample.level is not None
+            and baseline.level is not None
+            and sample.level > baseline.level
+        ):
+            self._mismatch_value = None
+            self._mismatch_count = 0
+            return sample
+        est = self._max_exp_est or self._implied_max_exp(baseline) or baseline.max_exp
+        candidate_est = self._implied_max_exp(sample)
+        if not est or est <= 0.0 or candidate_est is None:
+            return sample
+        if abs(candidate_est / est - 1.0) <= self.max_exp_est_tol:
+            self._mismatch_value = None
+            self._mismatch_count = 0
+            return sample
+        if (
+            self._mismatch_value is not None
+            and abs(sample.exp_value - self._mismatch_value)
+            <= max(1.0, abs(self._mismatch_value) * 0.01)
+        ):
+            self._mismatch_count += 1
+        else:
+            self._mismatch_value = float(sample.exp_value)
+            self._mismatch_count = 1
+        if self._mismatch_count >= self.recalibrate_frames:
+            # 连续多帧保持同一异常值：放行给 _assess 按单步上限转成重建基线（不计收益），
+            # 等基线确实切过去后由上面的「校准完成」分支清空计数。
+            return sample
+        return _Sample(
+            sample.level, baseline.exp_value, sample.exp_percent, sample.max_exp
+        )
 
     def _assess(
         self, old: _Sample, new: _Sample, *, confirmed: bool = False
@@ -340,6 +442,18 @@ class ExpTracker:
         if old_pct is not None and new_pct is not None:
             pct_gain = new_pct - old_pct
 
+        # 单步精确 EXP 增量不可能超过一个等级所需的量：超过单步上限（或与同帧百分比增量
+        # 明显矛盾）一律按异常处理；即使连续确认也只能重建基线，绝不能把误读计成收益。
+        est_max = self._max_exp_est or old.max_exp or self._implied_max_exp(old)
+        if est_max is not None and est_max > 0.0 and exp_gain is not None:
+            if exp_gain > self.max_step_exp_ratio * est_max:
+                return ("rebased" if confirmed else "abnormal"), None, None
+            if pct_gain is not None:
+                expected_pct = exp_gain / est_max * 100.0
+                pct_tol = max(self.pct_consistency_tol, abs(expected_pct) * 0.25)
+                if abs(expected_pct - pct_gain) > pct_tol:
+                    return ("rebased" if confirmed else "abnormal"), None, None
+
         # 单步增幅超过合理上限：需确认帧才计入。
         abnormal = False
         if not confirmed:
@@ -364,6 +478,7 @@ class ExpTracker:
     ) -> None:
         self._baseline = sample
         self._samples += 1
+        self._update_max_exp_est(sample)
         if sample.level is not None:
             self._level = sample.level
         if sample.exp_value is not None:

@@ -376,17 +376,27 @@ def hold_attack_grace() -> str:
     during_lock = combat.update(_world([]), 1.0 + 0.05)
     if not during_lock.active or during_lock.reason != "cast_lock":
         raise AssertionError(f"前摇期间即使目标闪白消失也必须保持掌权: {during_lock}")
-    held = combat.update(_world([]), 1.0 + 0.35)
+    # 前摇锁结束且没有任何近期存活/闪白线索：不得无条件拖满 hold_attack_sec，立即交还。
+    no_clue = combat.update(_world([]), 1.0 + 0.35)
+    if no_clue.active or no_clue.reason != "no_target":
+        raise AssertionError(f"前摇结束后无线索应提前交还 Patrol: {no_clue}")
+
+    # 有近期闪白线索：保留 hold_attack_empty 等待目标恢复，恢复后立即继续出招。
+    combat2 = _combat(profile=profile)
+    combat2.update(_world([_monster(100.0)]), 1.0)
+    clue = combat2.update(_world([_monster(100.0, attackable=False)]), 1.25)
+    if not clue.active or clue.reason != "cast_lock":
+        raise AssertionError(f"前摇内闪白线索帧仍应保持硬锁: {clue}")
+    held = combat2.update(_world([]), 1.35)
     if not held.active or held.reason != "hold_attack_empty":
-        raise AssertionError(f"前摇后 hold-attack 宽限内应继续等待目标恢复: {held}")
-    # 宽限内目标重新出现（闪白结束）应立即继续出招，而不是交给 Patrol 离台。
-    resumed = combat.update(_world([_monster(100.0)]), 1.0 + 0.40)
+        raise AssertionError(f"锁后仍有近期线索时应在 hold 窗内继续等待: {held}")
+    resumed = combat2.update(_world([_monster(100.0)]), 1.40)
     if not resumed.active or resumed.request is None or "cast" not in resumed.reason:
         raise AssertionError(f"宽限内目标恢复应继续出招: {resumed}")
-    expired = combat.update(_world([]), 1.0 + 0.40 + 0.65 + 0.05)
+    expired = combat2.update(_world([]), 1.40 + 0.65 + 0.05)
     if expired.active:
         raise AssertionError(f"超过宽限应交还: {expired}")
-    return "目标消失 50ms 内保持 / 500ms 后交还"
+    return "前摇内保持；锁后无线索立即交还；有近期线索保留 hold 窗并在恢复后继续出招"
 
 
 def chase_moves_toward_target() -> str:
@@ -2210,29 +2220,70 @@ def hold_attack_flash_recovery_buffer() -> str:
     )
     if cast.reason != "cast:群体治愈":
         raise AssertionError(f"两只怪应触发群体治愈: {cast}")
-    # cast_lock=600ms 在 1.6s 结束；hold=0.7s 基础窗到 1.7s。
-    after_lock = combat.update(_world(), 1.65)
-    if after_lock.reason != "hold_attack_empty":
-        raise AssertionError(f"cast_lock 刚结束 50ms 应保持 hold_attack_empty: {after_lock}")
-    near_end = combat.update(_world(), 1.68)
+    # cast_lock=600ms 在 1.6s 结束；无近期线索时锁一结束就交还，不再空等 hold_attack_sec。
+    in_lock = combat.update(_world(), 1.05)
+    if in_lock.reason != "cast_lock" or not in_lock.active:
+        raise AssertionError(f"前摇硬锁不得被提前打断: {in_lock}")
+    after_lock = combat.update(_world(), 1.61)
+    if after_lock.reason != "no_target" or after_lock.active:
+        raise AssertionError(f"cast_lock 结束后无线索应提前交还 no_target: {after_lock}")
+
+    # 有近期闪白线索：保留至延长窗口(cast_lock 0.6 + post 0.4 = 1.0s)。
+    clue_combat = Combat(skills=SkillBook.from_profile(profile), params=params)
+    clue_combat.update(
+        _world([_monster(60.0, track_id=1), _monster(90.0, track_id=2)]), 1.0
+    )
+    flashed_during_lock = clue_combat.update(
+        _world([_monster(60.0, track_id=1, attackable=False)]), 1.55
+    )
+    if flashed_during_lock.reason != "cast_lock":
+        raise AssertionError(f"前摇内闪白不应打断 cast_lock: {flashed_during_lock}")
+    held = clue_combat.update(_world(), 1.65)
+    if held.reason != "hold_attack_empty":
+        raise AssertionError(f"锁结束 50ms 且有近期闪白线索应保持 hold_attack_empty: {held}")
+    near_end = clue_combat.update(_world(), 1.72)
     if near_end.reason != "hold_attack_empty":
-        raise AssertionError(f"cast_lock 结束 0.08s 仍在基础 hold 窗内: {near_end}")
-    no_clue = combat.update(_world(), 1.72)
-    if no_clue.reason != "no_target":
-        raise AssertionError(f"基础 hold 窗到期且无线索应正常交还 no_target: {no_clue}")
-    # 近期 extrapolated 闪白线索刷新后，保留至延长窗口(cast_lock 0.6 + post 0.4 = 1.0s)。
-    flashed = combat.update(
-        _world([_monster(60.0, track_id=1, attackable=False)]), 1.78
+        raise AssertionError(f"近期线索下应保留至延长窗口: {near_end}")
+    flashed = clue_combat.update(
+        _world([_monster(60.0, track_id=1, attackable=False)]), 1.80
     )
     if flashed.reason == "no_target":
         raise AssertionError(f"近期闪白漏检帧不应 no_target: {flashed}")
-    extended = combat.update(_world(), 1.95)
+    extended = clue_combat.update(_world(), 1.95)
     if extended.reason != "hold_attack_empty":
         raise AssertionError(f"近期闪白线索应保留至延长窗口结束: {extended}")
-    expired = combat.update(_world(), 2.01)
+    expired = clue_combat.update(_world(), 2.01)
     if expired.reason != "no_target":
         raise AssertionError(f"延长窗口结束且无线索应正常交还 no_target: {expired}")
-    return "真实配置 hold=0.7s/post=0.4s：cast_lock 后 0.08s 保持 hold_attack_empty，1.72s 无线索交还；近期闪白线索保留至 1.0s 延长窗，过期正常 no_target"
+    return "真实配置 hold=0.7s/post=0.4s：cast_lock 结束后无线索立即 no_target；有近期闪白线索保留至 1.0s 延长窗"
+
+
+def hold_attack_empty_early_release() -> str:
+    """无目标 hold_attack_empty 无线索提前交还：锁内不动，锁后无近期线索立即 no_target。"""
+    profile = _profile()
+    profile["combat"]["hold_attack_sec"] = 0.7
+    profile["combat"]["hold_attack_post_lock_sec"] = 0.4
+    profile["combat"]["skills"][0]["cast_lock_ms"] = 600.0
+    combat = _combat(profile=profile)
+    cast = combat.update(_world([_monster(100.0, track_id=1)]), 1.0)
+    if not cast.active or not cast.reason.startswith("cast:"):
+        raise AssertionError(f"应先出招: {cast}")
+    # 前摇硬锁必须完整保留，不允许因目标闪白提前发移动/跳跃键。
+    locked = combat.update(_world([]), 1.05)
+    if not locked.active or locked.reason != "cast_lock" or locked.request is not None:
+        raise AssertionError(f"施法动画中不得提前交还或发键: {locked}")
+    # 锁结束(1.6s)后无目标、无近期存活/闪白线索：立即交还，不能拖到 hold_attack_sec(1.7s)。
+    early = combat.update(_world([]), 1.61)
+    if early.active or early.reason != "no_target":
+        raise AssertionError(f"锁后无线索应提前结束空等: {early}")
+    # 对比：锁结束前出现近期闪白线索时仍需保留 hold 窗口等待恢复。
+    with_clue = _combat(profile=profile)
+    with_clue.update(_world([_monster(100.0, track_id=1)]), 1.0)
+    with_clue.update(_world([_monster(100.0, attackable=False, track_id=1)]), 1.55)
+    held = with_clue.update(_world([]), 1.61)
+    if not held.active or held.reason != "hold_attack_empty":
+        raise AssertionError(f"有近期闪白线索时锁后应保留 hold_attack_empty: {held}")
+    return "前摇硬锁完整保留；锁后无线索立即 no_target（不空等 hold_attack_sec）；有近期线索才保留 hold 窗"
 
 
 def real_config_baseline() -> str:
@@ -2860,6 +2911,7 @@ _OFFLINE_TESTS = (
     ("aoe_abort_no_cluster_tie", aoe_abort_does_not_chill_cluster),
     ("hold_post_lock_clue", hold_post_lock_requires_recent_clue),
     ("hold_attack_flash_buffer", hold_attack_flash_recovery_buffer),
+    ("hold_empty_release", hold_attack_empty_early_release),
     ("real_baseline", real_config_baseline),
     ("pure_aoe_chase", pure_aoe_chases_out_of_box),
     ("traveling_chase", traveling_chase_after_cluster_none),

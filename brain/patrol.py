@@ -144,10 +144,15 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     params["platform_clear_hold_sec"] = max(
         0.0, float(section.get("platform_clear_hold_sec", 0.2))
     )
-    # 热区停留清怪最大等待上限：从进入热区起累计（不被怪出现/残影反复重置），
-    # 超时仍有怪/残影或不断刷怪时强制推进，防止单点死站。
+    # 热区停留清怪的「无战斗活动」超时：只有连续该时长既无近期出招、也无活怪数量
+    # 变化（击杀/新目标进入）时才强制推进；Combat 持续交战时不会到点被踢走。
     params["platform_clear_max_wait_sec"] = max(
         0.0, float(section.get("platform_clear_max_wait_sec", 3.5))
+    )
+    # 单点停留绝对硬上限：无论是否持续交战/杀怪，达到后都必须推进，防止死站。
+    params["platform_clear_hard_max_sec"] = max(
+        params["platform_clear_max_wait_sec"],
+        float(section.get("platform_clear_hard_max_sec", 12.0)),
     )
     # 同平台相邻航点扫描时，近身仍有存活怪也短暂停留清怪（仍受 max_wait 上限约束）。
     params["same_platform_clear_guard"] = bool(
@@ -288,6 +293,12 @@ class Patrol:
         self._clear_max_wait = max(
             0.0, float(self._params.get("platform_clear_max_wait_sec", 3.5))
         )
+        self._clear_hard_max = max(
+            self._clear_max_wait,
+            float(self._params.get("platform_clear_hard_max_sec", 12.0)),
+        )
+        self._clear_activity_at: float | None = None
+        self._last_live_count = 0
         self._same_platform_clear_guard = bool(
             self._params.get("same_platform_clear_guard", True)
         )
@@ -440,6 +451,8 @@ class Patrol:
         self._dwell_since = None
         self._clear_since = None
         self._zone_since = None
+        self._clear_activity_at = None
+        self._last_live_count = 0
         self._visited_at.clear()
         self._last_reanchor_ts = float("-inf")
         self._reanchor_history.clear()
@@ -597,6 +610,8 @@ class Patrol:
         self._dwell_since = None
         self._clear_since = None
         self._zone_since = None
+        self._clear_activity_at = None
+        self._last_live_count = 0
         self._last_reanchor_ts = ts
         if self._reanchor_burst_window > 0.0:
             cutoff = ts - float(self._reanchor_burst_window)
@@ -874,12 +889,6 @@ class Patrol:
             return PatrolDecision(None, self._index, exhausted=True, reason="no_waypoint")
         if self.exhausted:
             return PatrolDecision(waypoint, self._index, exhausted=True, reason="all_unreachable")
-        alive_items = self._platform_alive_items(world, waypoint)
-        live_monsters = bool(alive_items)
-        live_count = len(alive_items)
-        flashing_near = any(
-            not bool(item.get("attackable", False)) for item in alive_items
-        )
         # 下一个航点仍在同一平台时，允许沿平台继续推进扫点，不因脚下零散刷新怪
         # 长期钉死在同一热点（长平台会被单只刷新怪拖住 100s+）；
         # 但附近仍有刚交战闪白中的残血怪时必须停下等恢复/补刀，不得直接扫走。
@@ -894,6 +903,12 @@ class Patrol:
             and next_wp.plat_id is not None
             and int(next_wp.plat_id) == int(waypoint.plat_id)
         )
+        alive_items = self._platform_alive_items(world, waypoint)
+        live_monsters = bool(alive_items)
+        live_count = len(alive_items)
+        flashing_near = any(
+            not bool(item.get("attackable", False)) for item in alive_items
+        )
         inside_now = self._inside(world, waypoint) or self._in_finish_grace(
             world, waypoint, float(now)
         )
@@ -901,6 +916,8 @@ class Patrol:
             self._dwell_since = None
             self._clear_since = None
             self._zone_since = None
+            self._clear_activity_at = None
+            self._last_live_count = 0
             if (
                 self.hotspot_enabled
                 and allow_hotspot
@@ -922,11 +939,24 @@ class Patrol:
             return PatrolDecision(waypoint, self._index, reason="travel")
         if self._zone_since is None:
             self._zone_since = float(now)
+            self._clear_activity_at = float(now)
+            self._last_live_count = live_count
         zone_elapsed = float(now) - float(self._zone_since)
-        force_advance = (
-            self._clear_max_wait > 0.0
-            and zone_elapsed >= self._clear_max_wait - 1e-9
-            and (live_monsters or flashing_near)
+        # 无战斗活动超时（不是从进热区起的固定总时长）：近期真实出招、或活怪数量
+        # 变化（击杀/新目标进入）都刷新活动时间；否则连续无活动达到
+        # platform_clear_max_wait_sec 才强制推进。同时保留绝对硬上限，防止死站。
+        engaged_now = self._combat_recently_engaged(float(now))
+        if engaged_now or live_count != self._last_live_count:
+            self._clear_activity_at = float(now)
+        self._last_live_count = live_count
+        activity_at = (
+            float(self._clear_activity_at) if self._clear_activity_at is not None else float(now)
+        )
+        idle_elapsed = float(now) - activity_at
+        hard_elapsed = float(now) - float(self._zone_since)
+        force_advance = (live_monsters or flashing_near) and (
+            (self._clear_max_wait > 0.0 and idle_elapsed >= self._clear_max_wait - 1e-9)
+            or (self._clear_hard_max > 0.0 and hard_elapsed >= self._clear_hard_max - 1e-9)
         )
         if not same_platform_next:
             if live_monsters and not force_advance:
@@ -968,6 +998,7 @@ class Patrol:
                 "平台清怪等待超时强制推进",
                 reason="force_advance",
                 zone_elapsed=round(float(zone_elapsed), 2),
+                idle_elapsed=round(float(idle_elapsed), 2),
                 live_count=live_count,
             )
         # 防抖满（或达到热区最大等待上限强制推进）：记录旧航点访问时间并推进
@@ -980,6 +1011,8 @@ class Patrol:
         self._dwell_since = None
         self._clear_since = None
         self._zone_since = None
+        self._clear_activity_at = None
+        self._last_live_count = 0
         self._consecutive_skip = 0
         if self.hotspot_enabled and allow_hotspot:
             scores = self._score_hotspots(world, float(now))
@@ -1004,6 +1037,8 @@ class Patrol:
         self._dwell_since = None
         self._clear_since = None
         self._zone_since = None
+        self._clear_activity_at = None
+        self._last_live_count = 0
         if self.hotspot_enabled:
             now = self._last_now
             self._blocked_until[self._index] = now + float(self._hotspot["skip_cooldown_sec"])

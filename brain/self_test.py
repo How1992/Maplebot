@@ -2266,6 +2266,49 @@ def patrol_same_platform_clear_guard() -> str:
     return "同平台近身存活怪短窗停留并在上限后 force_advance 日志推进；关闭开关恢复原行为；近期交战抑制 hotspot_switch"
 
 
+def patrol_clear_activity_timeout() -> str:
+    """无战斗活动超时 + 硬上限：持续交战/活怪变化不触发旧固定总时长误推进。"""
+    params = _params(
+        platform_clear_max_wait_sec=0.5,
+        platform_clear_hard_max_sec=2.0,
+    )
+    pts = [Waypoint(x=300.0, plat_id=5), Waypoint(x=100.0, plat_id=6)]
+    world = _world(300.0, y=100.0, plat_id=5)
+    live = {"dx": 10.0, "dy": 30.0, "attackable": True, "obs_age": 0.02, "misses": 0}
+    # 1) 持续交战活动期间不在 0.5s 无活动超时被踢走，达到 2s 硬上限才强制推进。
+    p1 = Patrol(pts, params=params)
+    p1.set_combat_recent_provider(lambda now: True)
+    p1.update(replace(world, monsters=[live]), 0.0)
+    if p1.update(replace(world, monsters=[live]), 0.6).arrived:
+        raise AssertionError("持续交战活动期间不得在 0.5s 无活动超时被强制推进")
+    if p1.update(replace(world, monsters=[live]), 1.4).arrived:
+        raise AssertionError("持续交战活动期间不得被中途强制推进")
+    hard = p1.update(replace(world, monsters=[live]), 2.05)
+    if not hard.arrived:
+        raise AssertionError(f"达到 platform_clear_hard_max_sec 必须推进防止死站: {hard}")
+
+    # 2) 无活动（未出招、活怪数量不变）时仍按 platform_clear_max_wait_sec 超时。
+    p2 = Patrol(pts, params=params)
+    p2.set_combat_recent_provider(lambda now: False)
+    p2.update(replace(world, monsters=[live]), 0.0)
+    if p2.update(replace(world, monsters=[live]), 0.4).arrived:
+        raise AssertionError("无活动超时未满不应推进")
+    if not p2.update(replace(world, monsters=[live]), 0.55).arrived:
+        raise AssertionError("无活动超时到期应强制推进")
+
+    # 3) 活怪数量变化（击杀/新目标进入）刷新活动时间，不误触发无活动超时。
+    two = [dict(live), {**live, "dx": 40.0}]
+    p3 = Patrol(pts, params=params)
+    p3.set_combat_recent_provider(lambda now: False)
+    p3.update(replace(world, monsters=two), 0.0)
+    p3.update(replace(world, monsters=[live]), 0.45)  # 2→1 击杀变化
+    if p3.update(replace(world, monsters=[live]), 0.8).arrived:
+        raise AssertionError("活怪数量刚变化后 0.35s 不应无活动超时推进")
+    if not p3.update(replace(world, monsters=[live]), 1.02).arrived:
+        raise AssertionError("活怪数量变化后满无活动超时应推进")
+    return "持续交战按硬上限推进；无活动按 max_wait 超时；活怪数量变化刷新活动时间"
+
+
 def patrol_landing_platform_transient() -> str:
     """落地瞬间 platform 归属短暂为空时，用拓扑表面 Y 复核热区，避免重复规划同航点。"""
     params = _params()
@@ -3214,7 +3257,8 @@ def runtime_preempt_tightening() -> str:
         (ALIGN, "align_brake", far, False, False),
         (ALIGN, "runup_align", far, False, False),
         (EXEC, "runup_start", far, False, False),
-        (EXEC, "grab_runup", far, False, False),
+        (EXEC, "grab_runup", far, False, True),
+        (EXEC, "grab_runup", near, False, False),
         (EXEC, "grab_jump", far, True, False),
         (CRESTING, "grab_air", far, True, False),
     )
@@ -3259,7 +3303,7 @@ def runtime_preempt_tightening() -> str:
     set_nav(jump, ALIGN, "align_tap")
     if BotRuntime._combat_may_preempt_runup(runtime_stub, jump, far):
         raise AssertionError("JUMP 贴窗 align_tap 微调阶段不得抢权")
-    return "ROPE_GRAB/DOWN_JUMP/JUMP 仅长距离对齐可抢权；grab_runup/down_hold/align_tap/brake/runup_align 均禁抢权"
+    return "ROPE_GRAB/DOWN_JUMP/JUMP 长距离对齐与远距 grab_runup 可抢权；贴窗/runup_start/down_hold/tap/brake/runup_align 禁抢权"
 
 
 def runtime_monster_first_priority() -> str:
@@ -3353,10 +3397,9 @@ def runtime_monster_first_priority() -> str:
     nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")  # noqa: SLF001
     if not runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
         raise AssertionError("抓绳远距 align_walk 地面阶段 + 范围内有怪仍应允许打怪优先")
-    # ROPE_GRAB 进入助跑/起跳发射瞬态后禁止 Combat 抢权（含 monster_priority 与间隙门禁）。
+    # ROPE_GRAB 进入起跑/对准发射瞬态后禁止 Combat 抢权（含 monster_priority 与间隙门禁）。
     for critical_state, critical_reason in (
         (EXEC, "runup_start"),
-        (EXEC, "grab_runup"),
         (ALIGN, "runup_align"),
     ):
         nav._last = NavResult(critical_state, (), 0, 1, reason=critical_reason)  # noqa: SLF001
@@ -3366,6 +3409,16 @@ def runtime_monster_first_priority() -> str:
             raise AssertionError(f"ROPE_GRAB {critical_reason} 禁止 Combat 抢权")
         if not runtime._combat_preempt_locked(step, critical_reason, critical_state, 1.0):  # noqa: SLF001
             raise AssertionError(f"ROPE_GRAB {critical_reason} 应命中抢权门禁锁")
+    # grab_runup 是横穿平台去抓绳点的长距离赶路：远处允许清怪，贴窗仍禁抢。
+    nav._last = NavResult(EXEC, (), 0, 1, reason="grab_runup")  # noqa: SLF001
+    if not runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
+        raise AssertionError("ROPE_GRAB 远距 grab_runup 赶路应允许打怪优先")
+    if not runtime._combat_may_preempt_runup(step, world):  # noqa: SLF001
+        raise AssertionError("ROPE_GRAB 远距 grab_runup 赶路应允许 Combat 抢权")
+    near_world = _world(150.0, y=300.0, plat_id=0)
+    near_world.monsters = list(world.monsters)
+    if runtime._combat_may_preempt_runup(step, near_world):  # noqa: SLF001
+        raise AssertionError("ROPE_GRAB 近距 grab_runup 不得抢权")
     if runtime._combat_preempt_locked(walk_step, "walk", EXEC, 1.0):  # noqa: SLF001
         raise AssertionError("普通 WALK 不应被 ROPE_GRAB 助跑门禁误锁")
     nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")  # noqa: SLF001
@@ -3383,7 +3436,7 @@ def runtime_monster_first_priority() -> str:
     air.monsters = list(world.monsters)
     if runtime._monster_first_preempt_allowed(air, 1.0):  # noqa: SLF001
         raise AssertionError("无平台/空中不得抢权打怪")
-    return "普通 WALK/抓绳远距 align_walk 允许打怪优先；ROPE_GRAB grab_runup/runup_start/runup_align 禁抢权；发射/空中禁抢权"
+    return "普通 WALK/抓绳远距 align_walk 与远距 grab_runup 允许打怪优先；近距 grab_runup 与 runup_start/runup_align 禁抢权；发射/空中禁抢权"
 
 
 def runtime_platform_hold_gate() -> str:
@@ -3957,6 +4010,344 @@ def patrol_start_index_generic() -> str:
     return "起点选择：同平台优先/横向最近/无同平台退化为全图最近/无归属不切换"
 
 
+def runtime_teleport_failed_burst_fallback() -> str:
+    """同一 TELEPORT 边连续 teleport_failed 2 次：临时禁用该边并回退普通边。"""
+    from motion.navigator import IDLE, REPLAN, NavResult
+    from planner.map_compiler import CompiledEdge, CompiledMap, CompiledPlatform, CompiledRope
+    from planner.path_planner import edge_key
+
+    def platform(pid: int, y: float) -> CompiledPlatform:
+        return CompiledPlatform(
+            plat_id=pid, role="main", decor_reason="",
+            segments=((0.0, y, 300.0, y),), x_min=0.0, x_max=300.0, y_min=y, y_max=y,
+        )
+
+    tp_edge = CompiledEdge(
+        action="TELEPORT", src_plat_id=0, dst_plat_id=1,
+        src_x=100.0, src_y=300.0, dst_x=180.0, dst_y=100.0,
+        takeoff_range=(90.0, 110.0), land_x_range=(90.0, 110.0),
+        launch_span=0.0, rope_id=None, is_static=True, cost=50.0,
+    )
+    rope_edge = CompiledEdge(
+        action="ROPE_GRAB", src_plat_id=0, dst_plat_id=1,
+        src_x=180.0, src_y=300.0, dst_x=180.0, dst_y=100.0,
+        takeoff_range=(170.0, 190.0), land_x_range=(170.0, 190.0),
+        launch_span=0.0, rope_id=7, is_static=True, cost=220.0,
+    )
+    compiled = CompiledMap(
+        map_id=1, map_name="tp-burst-fallback",
+        platforms=(platform(0, 300.0), platform(1, 100.0)),
+        ropes=(CompiledRope(rope_id=7, x=180.0, y_top=100.0, y_bottom=300.0, is_ladder=True),),
+        edges=(tp_edge, rope_edge), params={},
+    )
+    planner = PathPlanner(compiled)
+
+    class _TeleportFailNav:
+        """极简 Navigator 替身：每次执行 TELEPORT 稳定报 teleport_failed。"""
+
+        def __init__(self) -> None:
+            self.state = IDLE
+            self.plan = None
+            self._params = {"key_ttl_sec": 0.2}
+            self._last = NavResult(IDLE, (), 0, 0)
+            self.plans: list[list[str]] = []
+
+        def reset(self) -> None:
+            self.plan = None
+            self.state = IDLE
+
+        def reset_transient_state_on_resume(self, now: float) -> None:
+            self.reset()
+
+        def set_plan(self, plan) -> None:
+            self.plan = plan
+            if plan is None:
+                self._last = NavResult(IDLE, (), 0, 0)
+            elif plan.steps:
+                self.plans.append([s.action for s in plan.steps])
+
+        def current_step(self):
+            if self.plan is None or not self.plan.steps:
+                return None
+            return self.plan.steps[0]
+
+        def result(self) -> NavResult:
+            return self._last
+
+        def update(self, world, dt: float, now=None) -> NavResult:
+            step = self.current_step()
+            if step is None:
+                self._last = NavResult(IDLE, (), 0, 0)
+                return self._last
+            self.state = REPLAN
+            self._last = NavResult(
+                REPLAN, (), 0, len(self.plan.steps), replan=True, reason="teleport_failed"
+            )
+            return self._last
+
+        def launch_in_progress(self) -> bool:
+            return False
+
+        def release_keys(self) -> None:
+            pass
+
+        def recent_completed_action(self, now=None) -> str:
+            return ""
+
+    nav = _TeleportFailNav()
+    engine = _FakeEngine()
+    clock = [1.0]
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=180.0, plat_id=1)], params=_params()),
+        planner_factory=lambda map_id: planner,
+        navigator=nav,
+        enable_combat=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: clock[0],
+    )
+    runtime._engine_map_id = 1  # noqa: SLF001
+    runtime._teleport_available = True  # noqa: SLF001
+    runtime._update_teleport_availability = lambda world: None  # noqa: SLF001
+    planner.set_teleport_available(True)
+    runtime.start()
+    try:
+        engine.snapshot = _snapshot(_world(100.0, y=300.0, plat_id=0), map_id=1)
+        for index in range(3):
+            clock[0] = 1.0 + index * 0.1
+            engine.pulse()
+    finally:
+        runtime.stop()
+    if len(nav.plans) < 3:
+        raise AssertionError(f"应连续规划 3 次（2 次瞬移失败后回退普通边），实际 {nav.plans}")
+    if "TELEPORT" not in nav.plans[0] or "TELEPORT" not in nav.plans[1]:
+        raise AssertionError(f"前两次失败前仍应规划同一条 TELEPORT 边: {nav.plans}")
+    if "TELEPORT" in nav.plans[2]:
+        raise AssertionError(f"同一边连续 teleport_failed 2 次后仍原地重试 TELEPORT: {nav.plans}")
+    key = edge_key(tp_edge)
+    if key not in runtime._teleport_banned_keys:  # noqa: SLF001
+        raise AssertionError(f"失败 TELEPORT 边应进入临时禁用集合: {runtime._teleport_banned_keys}")  # noqa: SLF001
+    streak = runtime._teleport_fail_streak.get(key, {}).get("count")  # noqa: SLF001
+    if streak != 2:
+        raise AssertionError(f"连续失败计数应为 2，实际 {streak}")
+    if not runtime._teleport_edge_ban_until.get(key, 0.0) > clock[0]:  # noqa: SLF001
+        raise AssertionError("临时禁用应带未来截止时刻")
+    if runtime._teleport_global_ban_until <= clock[0]:  # noqa: SLF001
+        raise AssertionError("短时连续 teleport_failed 应触发全局瞬移熔断")
+    if planner._runtime_teleport_blocked is not True:  # noqa: SLF001
+        raise AssertionError("全局熔断应同步到规划器禁用 TELEPORT 边")
+    return f"同一 TELEPORT 边连续失败 2 次 → 临时禁用+全局熔断并回退普通边：{nav.plans}"
+
+
+def runtime_teleport_align_guard_window() -> str:
+    """TELEPORT ALIGN：交还后短禁抢窗阻止 combat:teleport_pre 反向抢回；超时/步骤切换后恢复。"""
+    from motion.navigator import ALIGN, IDLE, NavResult
+
+    class _StubCombat:
+        stand_max_vy_px = 40.0
+        attack_recovery_sec = 0.0
+
+        def __init__(self) -> None:
+            self.nav_rooted = False
+            self.traveling = False
+
+        def has_ready_attack(self, world, now: float) -> bool:
+            return True
+
+        def can_attack(self, world) -> bool:
+            return True
+
+        def active_action_lock(self, now: float) -> bool:
+            return False
+
+        def in_teleport_guard(self, now: float) -> bool:
+            return False
+
+        def set_nav_rooted(self, active: bool) -> None:
+            self.nav_rooted = bool(active)
+
+        def set_traveling(self, active: bool) -> None:
+            self.traveling = bool(active)
+
+        def set_potion_hold(self, active: bool) -> None:
+            pass
+
+        def release_control(self) -> None:
+            pass
+
+    class _StubBrain:
+        owner = "Patrol"
+        handover_resets_nav = True
+        buff = None
+
+        def __init__(self) -> None:
+            self.combat = _StubCombat()
+            self.last_nav_busy: bool | None = None
+            self.handover_once = False
+
+        def update(self, world, now: float, dt: float = 0.0, *, nav_state: str = "", nav_busy: bool = False):
+            self.last_nav_busy = bool(nav_busy)
+            if nav_busy:
+                self.owner = "Patrol"
+                return BrainDecision(owner="Patrol", request=None, reason="patrol")
+            if self.handover_once:
+                self.handover_once = False
+                self.owner = "Patrol"
+                combat_decision = CombatDecision(False, None, "out_of_range")
+                return BrainDecision(
+                    owner="Patrol",
+                    request=None,
+                    reason="patrol:out_of_range",
+                    handover_from="Combat",
+                    combat=combat_decision,
+                )
+            self.owner = "Combat"
+            combat_decision = CombatDecision(True, KeyRequest((), COMBAT, 0.2), "cast:test")
+            return BrainDecision(
+                owner="Combat",
+                request=combat_decision.request,
+                reason="combat:cast:test",
+                combat=combat_decision,
+            )
+
+        def reset(self) -> None:
+            self.owner = "Patrol"
+
+    class _AlignNav:
+        def __init__(self, step: RouteStep) -> None:
+            self.step = step
+            self.plan = RoutePlan(steps=[step])
+            self.state = ALIGN
+            self._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")
+            from motion.navigator import load_navigator_params
+
+            self._params = load_navigator_params()
+            self.reset_calls = 0
+
+        def reset(self) -> None:
+            self.plan = RoutePlan(steps=[self.step])
+
+        def reset_transient_state_on_resume(self, now: float) -> None:
+            self.reset_calls += 1
+            self.plan = None
+
+        def set_plan(self, plan) -> None:
+            self.plan = plan
+            if plan is None:
+                self.state = IDLE
+                self._last = NavResult(IDLE, (), 0, 0)
+
+        def current_step(self):
+            if self.plan is None or not self.plan.steps:
+                return None
+            return self.plan.steps[0]
+
+        def result(self) -> NavResult:
+            return self._last
+
+        def update(self, world, dt: float, now=None) -> NavResult:
+            if self.plan is not None:
+                self.state = ALIGN
+                self._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")
+            return self._last
+
+        def launch_in_progress(self) -> bool:
+            return False
+
+        def release_keys(self) -> None:
+            pass
+
+        def recent_completed_action(self, now=None) -> str:
+            return ""
+
+    step = RouteStep(
+        action="TELEPORT", src_plat_id=0, dst_plat_id=1,
+        src_x=200.0, src_y=300.0, dst_x=200.0, dst_y=150.0,
+        takeoff_range=(190.0, 210.0), land_x_range=(190.0, 210.0),
+        launch_span=0.0, rope_id=None, is_static=True, cost=0.0,
+    )
+    nav = _AlignNav(step)
+    brain = _StubBrain()
+    engine = _FakeEngine()
+    clock = [1.0]
+    patrol_params = dict(_params(), route_preempt_max_sec=2.5, route_preempt_guard_sec=1.5)
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=100.0, plat_id=0)], params=patrol_params),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        navigator=nav,
+        brain=brain,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: clock[0],
+    )
+    runtime._engine_map_id = 1  # noqa: SLF001
+    runtime.start()
+    try:
+        far = _world(20.0, y=300.0, plat_id=0)
+        engine.snapshot = _snapshot(far, map_id=1)
+        # 第 1 帧：TELEPORT ALIGN 远距 align_walk 仍允许打怪优先（初始 owner=Patrol）。
+        engine.pulse()
+        if brain.last_nav_busy is not False or brain.owner != "Combat":
+            raise AssertionError(
+                "TELEPORT 远距 align_walk 首帧应允许 Combat 抢权 "
+                f"nav_busy={brain.last_nav_busy} owner={brain.owner} plan={nav.plan} "
+                f"state={nav.state} reason={nav.result().reason} "
+                f"step={nav.current_step()} elapsed={runtime._step_preempt_elapsed}"  # noqa: SLF001
+            )
+        # 第 2 帧：Combat 因 out_of_range 轻微交还 → 保留路线并开启 TELEPORT ALIGN 禁抢窗。
+        clock[0] = 1.05
+        brain.handover_once = True
+        engine.pulse()
+        guard_until = float(runtime._teleport_align_guard_until)  # noqa: SLF001
+        if guard_until < clock[0] + 1.5 - 1e-6:
+            raise AssertionError(f"handover_preserve_route 后应开启 1.5s 禁抢窗: {guard_until}")
+        if runtime._step_preempt_elapsed != 0.0:  # noqa: SLF001
+            raise AssertionError("交还后的禁抢窗应重置抢占累计，避免立即到达 preempt_starved")
+        if nav.reset_calls != 0:
+            raise AssertionError("TELEPORT ALIGN 轻微交回应保留原 RoutePlan，不得整体重置")
+        # 第 3 帧：禁抢窗内 Combat 不得用 combat:teleport_pre 反向抢回。
+        clock[0] = 1.10
+        engine.pulse()
+        if brain.last_nav_busy is not True:
+            raise AssertionError("TELEPORT ALIGN 禁抢窗内不得被 Combat 反向抢回")
+        # 抢占累计接近 limit-guard 时：提前进入 TELEPORT ALIGN 短禁抢窗并重置累计，
+        # 不产生 route_preempt_starved 硬超时日志。
+        clock[0] = guard_until + 0.10
+        engine.pulse()
+        if brain.last_nav_busy is not False:
+            raise AssertionError("TELEPORT ALIGN 禁抢窗过期后应恢复打怪优先")
+        runtime._step_preempt_elapsed = 1.0  # noqa: SLF001
+        clock[0] += 0.05
+        engine.pulse()
+        early_guard = float(runtime._teleport_align_guard_until)  # noqa: SLF001
+        if early_guard < clock[0] + 1.5 - 1e-6:
+            raise AssertionError(f"累计抢占达软上限应提前写入防抖窗: {early_guard}")
+        if runtime._step_preempt_elapsed != 0.0:  # noqa: SLF001
+            raise AssertionError("提前进入防抖窗应重置抢占累计，避免攒满硬超时")
+        clock[0] += 0.05
+        engine.pulse()
+        if brain.last_nav_busy is not True:
+            raise AssertionError("提前进入防抖窗后应禁止 Combat 抢占")
+    finally:
+        runtime.stop()
+    return (
+        "TELEPORT ALIGN 交还后开启 1.5s 短禁抢窗且重置累计/保留路线；窗口内 Combat 无法反向抢回；"
+        "过期恢复打怪优先；累计达 limit-guard 前提前进入防抖窗，不触发 preempt_starved"
+    )
+
+
 _TESTS = (
     ("patrol_debounce", patrol_arrive_debounce),
     ("patrol_sticky", patrol_platform_sticky),
@@ -3995,6 +4386,7 @@ _TESTS = (
     ("runtime_cross_map", runtime_cross_map_patrol_degradation),
     ("patrol_start", patrol_start_index_generic),
     ("patrol_clear", patrol_platform_clear),
+    ("patrol_clear_activity", patrol_clear_activity_timeout),
     ("runtime_preempt", runtime_preempt_tightening),
     ("runtime_monster_first", runtime_monster_first_priority),
     ("runtime_hold_gate", runtime_platform_hold_gate),
@@ -4009,6 +4401,8 @@ _TESTS = (
     ("runtime_grab_exempt", runtime_grab_lost_knockback_exempt),
     ("runtime_preempt_starvation", runtime_step_preempt_starvation),
     ("runtime_critical_preempt_gate", runtime_critical_preempt_gate),
+    ("runtime_tp_align_release_guard", runtime_teleport_align_guard_window),
+    ("runtime_tp_failed_fallback", runtime_teleport_failed_burst_fallback),
     ("runtime_state_not_ready_resume", runtime_state_not_ready_auto_resume),
     ("runtime_grab_not_launched_exempt", runtime_grab_not_launched_knockback_exempt),
     ("hotkey", hotkey_dry_run),

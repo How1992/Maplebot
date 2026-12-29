@@ -1276,15 +1276,22 @@ class Combat:
         if last_attack != last_attack or last_attack < -1e12:
             return False
         base_sec = max(0.0, float(self._p["hold_attack_sec"]))
-        if (float(now) - last_attack) <= base_sec + 1e-9:
+        cast_lock_sec = max(0.0, float(self._last_cast_lock_sec))
+        elapsed = float(now) - last_attack
+        has_clue = self._recent_hold_clue(now)
+        if not has_clue:
+            # 无近期存活/闪白线索：前摇硬锁本身由 _in_cast_lock 保证；
+            # 锁结束后不再无条件拖满 hold_attack_sec，立即交还 Patrol 继续路线。
+            return elapsed <= min(base_sec, cast_lock_sec) + 1e-9
+        if elapsed <= base_sec + 1e-9:
             return True
-        if self._last_cast_lock_sec <= 0.0 or not self._recent_hold_clue(now):
+        if cast_lock_sec <= 0.0:
             return False
         extended_sec = max(
             base_sec,
-            float(self._last_cast_lock_sec) + float(self._hold_post_lock_sec),
+            cast_lock_sec + float(self._hold_post_lock_sec),
         )
-        return (float(now) - last_attack) <= extended_sec + 1e-9
+        return elapsed <= extended_sec + 1e-9
 
     def _recent_hold_clue(self, now: float) -> bool:
         """是否存在近期真实存活/闪白漏检线索（用于 post_lock 延长门禁）。"""
