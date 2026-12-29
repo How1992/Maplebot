@@ -187,6 +187,21 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     params["climb_stall_align_retries"] = max(
         0, int(section.get("climb_stall_align_retries", 1))
     )
+    # 长距离 WALK 动态单步超时：按水平距离/步行速度估算并留余量，设最大上限；
+    # 短步与其他动作仍沿用原 step_timeout_sec。
+    params["walk_speed_px"] = max(
+        1.0, float(profile.get("walk_speed", section.get("walk_speed_px", 132.6)))
+    )
+    params["step_timeout_walk_factor"] = max(
+        1.0, float(section.get("step_timeout_walk_factor", 1.1))
+    )
+    params["step_timeout_walk_margin_sec"] = max(
+        0.0, float(section.get("step_timeout_walk_margin_sec", 3.0))
+    )
+    params["step_timeout_walk_max_sec"] = max(
+        params["step_timeout_sec"],
+        float(section.get("step_timeout_walk_max_sec", 30.0)),
+    )
     # 惯性助跑速度不足连续重试：每次重试把助跑起点额外后移，超过次数重规划而非无限蹭。
     params["runup_max_retries"] = max(
         0, int(section.get("runup_max_retries", 5))
@@ -709,8 +724,8 @@ class Navigator:
                 return self._emit(ctx, EXEC, self._actions.release(), "walk_guard")
             return self._emit(ctx, EXEC, self._actions.jump(0), "stuck_jump_wait")
 
-        # 2) 单步总超时。
-        if ctx.elapsed > self._p["step_timeout_sec"]:
+        # 2) 单步总超时：WALK 按水平距离动态放宽（带上限），其余动作沿用固定阈值。
+        if ctx.elapsed > self._step_timeout_for(ctx.step):
             return self._replan(ctx, "step_timeout")
 
         # 3) 撞墙：反拉一次后再 REPLAN（不能每帧重置反拉）。
@@ -2380,6 +2395,22 @@ class Navigator:
             self._clear_walk_teleport(ctx)
 
     # ---- 小工具 ---------------------------------------------------------
+
+    def _step_timeout_for(self, step: RouteStep) -> float:
+        """单步总超时：WALK 长距离按水平距离/步行速度动态放宽并封顶，其他动作固定值。"""
+        base = float(self._p["step_timeout_sec"])
+        if str(getattr(step, "action", "") or "") != "WALK":
+            return base
+        try:
+            dist = abs(float(step.dst_x) - float(step.src_x))
+        except (TypeError, ValueError):
+            return base
+        speed = max(1e-6, float(self._p.get("walk_speed_px", 132.6)))
+        factor = max(1.0, float(self._p.get("step_timeout_walk_factor", 1.1)))
+        margin = max(0.0, float(self._p.get("step_timeout_walk_margin_sec", 3.0)))
+        cap = max(base, float(self._p.get("step_timeout_walk_max_sec", 30.0)))
+        dynamic = dist / speed * factor + margin
+        return min(cap, max(base, dynamic))
 
     @staticmethod
     def _travel_dir(step: RouteStep) -> int:

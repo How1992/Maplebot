@@ -14,5 +14,7 @@
   "window_size": [
     1366,
     768
-  ]
+  ],
+  "geometry_retry_attempts": 4,
+  "geometry_retry_interval_sec": 0.2
 }

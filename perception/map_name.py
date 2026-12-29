@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import threading
 import time
@@ -36,6 +37,14 @@ _DEFAULT_CUSTOM_MOBS = _PROJECT_ROOT / "config" / "custom_map_mobs.json"
 _ASSET_CACHE = Path(tempfile.gettempdir()) / "maplebot-asset-cache"
 _TITLE_CHECK_SEC = 0.25
 _TITLE_CHANGE_THRESHOLD = 4.0
+
+
+def _is_banner_noise(text: str | None) -> bool:
+    """是否包含地图标题外的英文横幅噪声（WelcometoScania / EweleometoScania 等）。"""
+    if not text:
+        return False
+    ascii_text = re.sub(r"[^a-z]", "", str(text).lower())
+    return "welcome" in ascii_text or "scania" in ascii_text
 
 
 def title_bounds(frame: np.ndarray) -> tuple[int, int, int, int]:
@@ -246,6 +255,92 @@ class MapNameAdapter:
             self._pending = None
         return item
 
+    def _find_local_name_in_text(self, text: str) -> str | None:
+        """从带噪声的 OCR 文本中提取最长本地地图正式名称（最长唯一命中优先）。"""
+        try:
+            norm_text = self._resolver.normalize_name(text)
+        except Exception:
+            return None
+        if not norm_text:
+            return None
+        matches: list[tuple[int, str, int]] = []
+        try:
+            entries = self._resolver.load_local_maps()
+        except Exception:
+            return None
+        for entry in entries or []:
+            map_id = entry.get("map_id")
+            if map_id is None:
+                continue
+            for field in ("name_cn", "map_name", "name_en"):
+                canonical = str(entry.get(field) or "").strip()
+                if not canonical:
+                    continue
+                try:
+                    norm_name = self._resolver.normalize_name(canonical)
+                except Exception:
+                    continue
+                if len(norm_name) >= 2 and norm_name in norm_text:
+                    matches.append((len(norm_name), canonical, int(map_id)))
+        if not matches:
+            return None
+        longest = max(item[0] for item in matches)
+        top = [item for item in matches if item[0] == longest]
+        ids = {item[2] for item in top}
+        if len(ids) != 1:
+            return None
+        # 本地表正式名称优先，返回正式中文名（若只命中英文名则返回原文）。
+        top.sort(key=lambda item: (item[1] == "", item[1]))
+        return top[0][1]
+
+    def _resolve_ocr_name(self, raw: str | None) -> tuple[str | None, dict | None]:
+        """清洗 OCR 文本并解析 map_id：过滤 Welcome/Scania 横幅噪声，保留本地正式名称优先。"""
+        if not raw:
+            return None, None
+        text = str(raw).strip()
+        if not text:
+            return None, None
+        if not _is_banner_noise(text):
+            return text, self._resolver.resolve_map_id_by_name(text)
+        canonical = self._find_local_name_in_text(text)
+        if canonical:
+            info = self._resolver.resolve_map_id_by_name(canonical)
+            if info is not None:
+                return canonical, info
+        # 去掉英文横幅噪声后若仍残留中文，仅当本地地图表能命中时才保留；
+        # 纯英文噪声（WelcometoScania / EweleometoScania）直接过滤为 None。
+        cleaned = re.sub(r"[A-Za-z]+", "", text).strip()
+        if cleaned and re.search(r"[\u4e00-\u9fa5]", cleaned):
+            info = self._resolver.resolve_map_id_by_name(cleaned)
+            if info is not None:
+                return cleaned, info
+        return None, None
+
+    def _is_exact_local_name(self, name: str | None, map_id: int) -> bool:
+        """name 是否精确等于该 map_id 在本地表中的正式名称（用于首帧直接切图）。"""
+        if not name:
+            return False
+        try:
+            target = self._resolver.normalize_name(name)
+            entries = self._resolver.load_local_maps()
+        except Exception:
+            return False
+        if not target:
+            return False
+        for entry in entries or []:
+            if entry.get("map_id") is None or int(entry["map_id"]) != int(map_id):
+                continue
+            for field in ("name_cn", "map_name", "name_en"):
+                canonical = str(entry.get(field) or "").strip()
+                if not canonical:
+                    continue
+                try:
+                    if self._resolver.normalize_name(canonical) == target:
+                        return True
+                except Exception:
+                    continue
+        return False
+
     def _recognize(self, frame: np.ndarray, epoch: int | None = None) -> None:
         started = time.perf_counter()
 
@@ -258,18 +353,18 @@ class MapNameAdapter:
 
         if _stale():
             return
-        name = self._resolver.extract_map_name_from_frame(frame)
-        info = self._resolver.resolve_map_id_by_name(name) if name else None
+        raw_name = self._resolver.extract_map_name_from_frame(frame)
+        name, info = self._resolve_ocr_name(raw_name)
         if _stale():
             return
         if info is None and self._allow_precision():
-            refined = self._resolver._extract_map_name_timed(
+            refined_raw = self._resolver._extract_map_name_timed(
                 frame, high_precision=True, pass_name="fallback3x"
             )
-            if refined:
-                refined_info = self._resolver.resolve_map_id_by_name(refined)
+            if refined_raw:
+                refined_name, refined_info = self._resolve_ocr_name(refined_raw)
                 if refined_info is not None:
-                    name, info = refined, refined_info
+                    name, info = refined_name, refined_info
                     # 1x 标题 OCR 可能持续漏字导致主识别失败；精确兜底已给出有效候选时，
                     # 在候选尚未确认前解除 30s 精度冷却，让后续帧继续用 3x 确认，避免
                     # “命中 1 次 → 1x 失败清候选 → 等 30s”永远无法达到 confirm_hits。
@@ -278,7 +373,7 @@ class MapNameAdapter:
         self.last_ocr_ms = (time.perf_counter() - started) * 1000.0
         if _stale():
             return
-        self._commit(name, info)
+        self._commit(name if name is not None else raw_name, info)
 
     def _allow_precision(self) -> bool:
         now = time.perf_counter()
@@ -290,14 +385,21 @@ class MapNameAdapter:
     def _commit(self, name: str | None, info: dict | None) -> None:
         now = time.perf_counter()
         if not info:
+            noise = _is_banner_noise(name)
             with self._lock:
-                self._candidate_id = None
-                self._candidate_hits = 0
+                # 纯英文横幅噪声不破坏已累积的新地图候选，避免噪声帧把确认计数反复清零；
+                # 真实乱码/未命中仍按原逻辑清候选。
+                if not noise:
+                    self._candidate_id = None
+                    self._candidate_hits = 0
             self.unmatched_name = name or ""
             self._failures += 1
-            # 失败退避：未识别时逐次放缓，避免弹窗遮挡/非地图画面时持续烧 OCR。
-            backoff = self._interval * (2 ** min(max(self._failures - 1, 0), 3))
-            self._next_at = now + min(3.0, backoff)
+            if noise:
+                self._next_at = now + min(self._interval, 0.75)
+            else:
+                # 失败退避：未识别时逐次放缓，避免弹窗遮挡/非地图画面时持续烧 OCR。
+                backoff = self._interval * (2 ** min(max(self._failures - 1, 0), 3))
+                self._next_at = now + min(3.0, backoff)
             return
         self.unmatched_name = ""
         self._failures = 0
@@ -319,8 +421,11 @@ class MapNameAdapter:
                 self._candidate_id = candidate
                 self._candidate_hits = 1
             hits = self._candidate_hits
-        if hits < self._confirm_hits:
-            # 候选 MapID 需要隔一帧再确认一次，避免单帧误识别导致切图。
+        exact_hit = self._is_exact_local_name(name, candidate)
+        if hits < self._confirm_hits and not exact_hit:
+            # 候选 MapID 需要隔一帧再确认一次，避免单帧误识别导致切图；
+            # 本地地图表正式名称精确命中时直接切图，避免新地图首帧命中后
+            # 被后续噪声明细/漏检拖到旧地图继续执行航点。
             self._next_at = now + min(self._interval, 0.75)
             return
         with self._lock:

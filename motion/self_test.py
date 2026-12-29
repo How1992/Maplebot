@@ -501,6 +501,59 @@ def walk_climb_stall_replans() -> str:
     return "WALK / CLIMB 卡住均直接 REPLAN，全程不跳"
 
 
+def walk_long_step_dynamic_timeout() -> str:
+    """长距离 WALK 按距离动态放宽超时（带上限）；真卡死仍按 walk_stall_sec 退出。"""
+    from dataclasses import replace
+
+    params = _params()
+    step = RouteStep(
+        action="WALK", src_plat_id=0, dst_plat_id=0,
+        src_x=0.0, src_y=300.0, dst_x=2516.0, dst_y=300.0,
+        is_static=True, cost=2516.0,
+    )
+    nav = Navigator(params=params)
+    expected = 2516.0 / params["walk_speed_px"] * params["step_timeout_walk_factor"] + params["step_timeout_walk_margin_sec"]
+    expected = min(params["step_timeout_walk_max_sec"], max(params["step_timeout_sec"], expected))
+    limit = nav._step_timeout_for(step)  # noqa: SLF001
+    if abs(limit - expected) > 1e-6 or limit <= 10.0:
+        raise AssertionError(f"2516px WALK 动态超时应为 {expected:.2f}s，实际 {limit:.2f}s")
+    maxed = nav._step_timeout_for(replace(step, dst_x=10000.0))  # noqa: SLF001
+    if abs(maxed - params["step_timeout_walk_max_sec"]) > 1e-6:
+        raise AssertionError(f"超长 WALK 应封顶 {params['step_timeout_walk_max_sec']}s，实际 {maxed}")
+    for action in ("JUMP", "DOWN_JUMP", "ROPE_GRAB", "CLIMB", "TELEPORT"):
+        fixed = nav._step_timeout_for(replace(step, action=action))  # noqa: SLF001
+        if abs(fixed - params["step_timeout_sec"]) > 1e-6:
+            raise AssertionError(f"{action} 必须保持固定 step_timeout_sec: {fixed}")
+
+    # 持续移动 12s（>10s 固定超时）但仍在动态窗口内：不误报 step_timeout。
+    nav.set_plan(RoutePlan(steps=[step]))
+    x = 0.0
+    result = None
+    speed = float(params["walk_speed_px"])
+    for _ in range(int(12.0 / _DT)):
+        x += speed * _DT
+        result = nav.update(_world(x, 300.0, vx=speed, eff_x=x, plat_id=0), _DT)
+        if result.replan:
+            raise AssertionError(f"长距离 WALK 12s 仍在动态超时内，不应重规划: {result.reason}")
+    if result is None or result.state == SETTLE:
+        raise AssertionError(f"12s 时不应已完成 2516px 长步: {result}")
+
+    # 同一条长 WALK 真正卡死：仍应按 walk_stall_sec 触发 walk_stalled。
+    stuck = Navigator(params=params)
+    stuck.set_plan(RoutePlan(steps=[step]))
+    result = None
+    for _ in range(int((params["walk_stall_sec"] + 1.0) / _DT)):
+        result = stuck.update(_world(0.0, 300.0, vx=0.0, plat_id=0), _DT)
+        if result.replan:
+            break
+    if result is None or not result.replan or result.reason != "walk_stalled":
+        raise AssertionError(f"长 WALK 卡死应触发 walk_stalled，实际 {result}")
+    return (
+        f"2516px WALK 动态超时 {limit:.2f}s（上限 {params['step_timeout_walk_max_sec']}s）；"
+        "移动 12s 不误报 step_timeout，真卡死 walk_stall_sec 内 REPLAN(walk_stalled)；其他动作保持固定超时"
+    )
+
+
 def watchdog_and_timeout() -> str:
     """0.9s 无进展看门狗（JUMP 卡在空中）与 10s 单步总超时。"""
     params = _params()
@@ -2004,6 +2057,7 @@ _TESTS = (
     ("wall", wall_reverse_then_replan),
     ("guard", stuck_jump_guard),
     ("stall_replan", walk_climb_stall_replans),
+    ("walk_long_timeout", walk_long_step_dynamic_timeout),
     ("climb_stall_align_retry", climb_stall_align_retry_then_replan),
     ("watchdog", watchdog_and_timeout),
     ("submit", submit_goes_through_callback),

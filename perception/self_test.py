@@ -299,6 +299,106 @@ def map_name_fuzzy_fallback() -> str:
     return "精确命中/单字误读唯一模糊命中/歧义与乱码拒绝 全部通过"
 
 
+def map_name_banner_noise_filter() -> str:
+    """OCR 横幅噪声过滤：纯英文噪声丢弃；含本地正式名称的复合串保留并精确命中直接切图。"""
+    import json
+    import tempfile
+
+    from perception.map_name import MapNameAdapter, _is_banner_noise
+
+    entries = [
+        {"map_id": 103000105, "name_cn": "地铁一号线<第4地区>", "name_en": "",
+         "street": "废弃都市", "ocr_aliases": [], "mob_ids": []},
+        {"map_id": 103000100, "name_cn": "地铁售票处", "name_en": "",
+         "street": "废弃都市", "ocr_aliases": ["地铁售票"], "mob_ids": []},
+    ]
+    if not _is_banner_noise("WelcometoScania") or not _is_banner_noise("EweleometoScania"):
+        raise AssertionError("Welcome/Scania 英文横幅应识别为噪声")
+    if _is_banner_noise("地铁售票处"):
+        raise AssertionError("正常中文地图名不应被误判为噪声")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "local_maps.json"
+        path.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        adapter = MapNameAdapter(local_maps_file=str(path))
+        for noise in ("WelcometoScania", "EweleometoScania", "WelcometoS"):
+            cleaned, info = adapter._resolve_ocr_name(noise)  # noqa: SLF001
+            if cleaned is not None or info is not None:
+                raise AssertionError(f"纯英文噪声应过滤: {noise} -> {cleaned}/{info}")
+        cleaned, info = adapter._resolve_ocr_name(  # noqa: SLF001
+            "地铁售票处废弃都市地铁地图WelcometoSca"
+        )
+        if cleaned != "地铁售票处" or not info or int(info["map_id"]) != 103000100:
+            raise AssertionError(f"含正式名称的噪声复合串应选用本地正式名: {cleaned}/{info}")
+        cleaned, info = adapter._resolve_ocr_name("地铁一号线<第4地区>")  # noqa: SLF001
+        if cleaned != "地铁一号线<第4地区>" or not info or int(info["map_id"]) != 103000105:
+            raise AssertionError(f"正常精确地图名应保留: {cleaned}/{info}")
+
+        # 1) 本地正式名称精确命中不同 map_id：首帧直接切换，不等第二次确认。
+        adapter._map_id = 103000105  # noqa: SLF001
+        adapter._map_name = "地铁一号线<第4地区>"  # noqa: SLF001
+        _, info_booth = adapter._resolve_ocr_name("地铁售票处")  # noqa: SLF001
+        adapter._commit("地铁售票处", info_booth)  # noqa: SLF001
+        if adapter.map_id != 103000100:
+            raise AssertionError(f"精确正式名称命中新图应立即切图，实际 {adapter.map_id}")
+        # 2) 非精确别名仍走两次确认，且纯英文噪声不会清空候选计数。
+        adapter2 = MapNameAdapter(local_maps_file=str(path))
+        adapter2._map_id = 103000105  # noqa: SLF001
+        _, info_alias = adapter2._resolve_ocr_name("地铁售票")  # noqa: SLF001
+        adapter2._commit("地铁售票", info_alias)  # noqa: SLF001
+        if adapter2.map_id != 103000105 or adapter2._candidate_hits != 1:  # noqa: SLF001
+            raise AssertionError("非精确别名首帧应只计候选，不应立即切图")
+        adapter2._commit("WelcometoScania", None)  # noqa: SLF001
+        if adapter2._candidate_hits != 1:  # noqa: SLF001
+            raise AssertionError("纯英文噪声帧不得清空已累积的新地图候选")
+        adapter2._commit("地铁售票", info_alias)  # noqa: SLF001
+        if adapter2.map_id != 103000100:
+            raise AssertionError(f"两次命中后应切到新图，实际 {adapter2.map_id}")
+
+        # 3) 模拟完整 _recognize：1x 读到 WelcometoScania 噪声，3x 读到含噪声复合串。
+        adapter3 = MapNameAdapter(local_maps_file=str(path))
+        adapter3._map_id = 103000105  # noqa: SLF001
+        adapter3._map_name = "地铁一号线<第4地区>"  # noqa: SLF001
+        adapter3._resolver.extract_map_name_from_frame = lambda frame: "WelcometoScania"  # noqa: SLF001
+        adapter3._resolver._extract_map_name_timed = (  # noqa: SLF001
+            lambda frame, high_precision=False, pass_name="": "地铁售票处废弃都市地铁地图WelcometoSca"
+        )
+        adapter3._precision_at = 0.0  # noqa: SLF001
+        adapter3._recognize(np.zeros((10, 10, 3), dtype=np.uint8), epoch=adapter3._title_epoch)  # noqa: SLF001
+        if adapter3.map_id != 103000100:
+            raise AssertionError(f"noise→3x 兜底应在首轮切图，实际 {adapter3.map_id}")
+    return "纯英文噪声过滤；复合串提取本地正式名；正式名首帧直切；噪声不清候选；_recognize 兜底切图"
+
+
+def capture_geometry_retry_helper() -> str:
+    """GPU 捕获启动窗口几何有限次重试：前两次 None，第三次返回尺寸；始终失败有界退出。"""
+    from perception.capture_source import wait_for_window_geometry
+
+    class _Stub:
+        def __init__(self, ok_at: int | None) -> None:
+            self.hwnd = 0
+            self.calls = 0
+            self.ok_at = ok_at
+
+        def find_game_window(self):
+            self.hwnd = 9307112
+            return self.hwnd
+
+        def get_client_rect(self):
+            self.calls += 1
+            if self.ok_at is not None and self.calls >= self.ok_at:
+                return {"width": 1366, "height": 768}
+            return None
+
+    ok = _Stub(3)
+    rect = wait_for_window_geometry(ok, attempts=4, interval_sec=0.0)
+    if rect != {"width": 1366, "height": 768} or ok.calls != 3:
+        raise AssertionError(f"有限重试应命中窗口几何: rect={rect} calls={ok.calls}")
+    bad = _Stub(None)
+    if wait_for_window_geometry(bad, attempts=4, interval_sec=0.0) is not None or bad.calls != 4:
+        raise AssertionError(f"持续失败应有限次退出: calls={bad.calls}")
+    return "窗口几何重试 4 次：第 3 次成功返回；始终失败有界返回 None"
+
+
 _OFFLINE_TESTS = (
     ("timing", timing_placeholders),
     ("packet_ts", packet_ts),
@@ -306,6 +406,8 @@ _OFFLINE_TESTS = (
     ("dot_y_offset", dot_y_offset),
     ("layering", layer_boundary),
     ("map_name_fuzzy", map_name_fuzzy_fallback),
+    ("map_name_noise", map_name_banner_noise_filter),
+    ("capture_geometry_retry", capture_geometry_retry_helper),
 )
 _LIVE_TEST = ("live_60hz", live_capture)
 

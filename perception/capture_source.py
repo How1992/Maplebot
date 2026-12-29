@@ -64,6 +64,10 @@ def load_capture_profile(path: Path | str | None = None) -> dict:
         "detect_min_score": float(data.get("detect_min_score", 0.55)),
         "detect_min_peak": float(data.get("detect_min_peak", 0.08)),
         "detect_min_margin": float(data.get("detect_min_margin", 0.06)),
+        "geometry_retry_attempts": max(1, int(data.get("geometry_retry_attempts", 4))),
+        "geometry_retry_interval_sec": max(
+            0.0, float(data.get("geometry_retry_interval_sec", 0.2))
+        ),
     }
 
 
@@ -90,6 +94,29 @@ class CaptureSource(ABC):
     def backend(self) -> str:
         """当前实际生效的采集后端名称，供 HUD 与排障显示。"""
         return "unknown"
+
+
+def wait_for_window_geometry(window_mgr, attempts: int = 4, interval_sec: float = 0.2) -> dict | None:
+    """启动时有限次轮询游戏窗口客户区几何，避免 WGC 首帧因窗口尚未就绪直接降级 GDI。"""
+    count = max(1, int(attempts))
+    interval = max(0.0, float(interval_sec))
+    rect = None
+    for index in range(count):
+        try:
+            if not getattr(window_mgr, "hwnd", 0):
+                window_mgr.find_game_window()
+            rect = window_mgr.get_client_rect()
+        except Exception:
+            rect = None
+        if (
+            isinstance(rect, dict)
+            and int(rect.get("width", 0) or 0) > 0
+            and int(rect.get("height", 0) or 0) > 0
+        ):
+            return rect
+        if index + 1 < count and interval > 0.0:
+            threading.Event().wait(interval)
+    return None
 
 
 def resolve_single_window_handle(
@@ -211,6 +238,22 @@ class WGCCaptureSource(CaptureSource):
                 self._window_mgr.find_game_window()
             except Exception:
                 pass
+        # 启动首次取窗口几何：有限次短重试等待窗口完成创建/还原，仍失败则明确记录原因。
+        profile: dict = {}
+        try:
+            profile = load_capture_profile()
+        except Exception:
+            profile = {}
+        attempts = int(profile.get("geometry_retry_attempts", 4))
+        interval = float(profile.get("geometry_retry_interval_sec", 0.2))
+        geometry = wait_for_window_geometry(self._window_mgr, attempts, interval)
+        if geometry is None:
+            message = (
+                f"启动取游戏窗口几何失败：已重试 {attempts} 次（间隔 {interval:g}s），"
+                "窗口可能尚未就绪/最小化或客户区尺寸为 0"
+            )
+            _LOG.warn("capture", message)
+            print(f"[warn] {message}")
         self._capture = ScreenCapture(
             window_mgr=self._window_mgr,
             use_async_thread=True,

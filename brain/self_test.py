@@ -1437,17 +1437,17 @@ def waypoints_by_map() -> str:
 
 
 def runtime_map_switch_waypoints() -> str:
-    """换图后自动加载该图航点，不沿用上一张图。"""
+    """换图后自动加载该图航点，不沿用上一张图；旧地图计划必须立即清空不续跑。"""
     import json
 
     engine = _FakeEngine()
-    service = InputService(_RecorderTransport())
-    compiled = _simple_compiled(1)
+    transport = _RecorderTransport()
+    service = InputService(transport)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "waypoints.json"
         path.write_text(
             json.dumps({"maps": {
-                "1": {"waypoints": [{"x": 100, "plat_id": 0}]},
+                "1": {"waypoints": [{"x": -500, "plat_id": 0}]},
                 "2": {"waypoints": [{"x": 200, "plat_id": 0}, {"x": 300, "plat_id": 0}]},
             }}),
             encoding="utf-8",
@@ -1455,7 +1455,7 @@ def runtime_map_switch_waypoints() -> str:
         runtime = BotRuntime(
             engine, service,
             patrol=Patrol(map_id=1, waypoint_path=path),
-            planner_factory=lambda map_id: PathPlanner(compiled),
+            planner_factory=lambda map_id: PathPlanner(_simple_compiled(map_id)),
             waypoint_path=path,
             enable_hotkey=False,
         )
@@ -1464,14 +1464,36 @@ def runtime_map_switch_waypoints() -> str:
         engine.pulse()
         if len(runtime.patrol.waypoints) != 1:
             raise AssertionError(f"地图 1 应有 1 个航点，实际 {len(runtime.patrol.waypoints)}")
+        old_plan = runtime.navigator.plan
+        if old_plan is None:
+            raise AssertionError("地图 1 首帧应已生成旧路线计划")
+        if "left" not in transport.pressed:
+            raise AssertionError(f"地图 1 旧计划应向 x=-500 左走，实际按键={transport.pressed}")
         engine.snapshot = _snapshot(_world(10.0), map_id=2)
         engine.pulse()
         if len(runtime.patrol.waypoints) != 2:
             raise AssertionError(f"换到地图 2 后应有 2 个航点，实际 {len(runtime.patrol.waypoints)}")
         if runtime.patrol.index != 0:
             raise AssertionError("换图后航点索引应归零")
+        if runtime._engine_map_id != 2:  # noqa: SLF001
+            raise AssertionError(f"换图后 runtime map_id 应为 2，实际 {runtime._engine_map_id}")  # noqa: SLF001
+        if runtime.navigator.plan is old_plan:
+            raise AssertionError("换图后不得继续沿用旧地图 RoutePlan")
+        if runtime._planner is None or int(runtime._planner.map_id) != 2:  # noqa: SLF001
+            raise AssertionError("换图后应重建新地图 PathPlanner")
+        if "right" not in transport.pressed or "left" in transport.pressed:
+            raise AssertionError(
+                f"换图后应立即执行新地图路线（右走），不得残跑旧计划（左走）: {transport.pressed}"
+            )
+        # 新地图快照尚未 ready 时也必须清空旧计划并切到新 map_id，不能继续旧图导航。
+        engine.snapshot = _snapshot(_world(10.0), ready=False, map_id=3)
+        engine.pulse()
+        if runtime._engine_map_id != 3:  # noqa: SLF001
+            raise AssertionError(f"未 ready 的新地图也应立即切换 map_id=3，实际 {runtime._engine_map_id}")  # noqa: SLF001
+        if runtime.navigator.plan is not None:
+            raise AssertionError("切到未 ready 的新地图时必须清空旧 RoutePlan")
         runtime.stop()
-    return "地图 1 → 1 个航点；切到地图 2 → 2 个航点且索引归零"
+    return "地图 1→1 航点/旧计划左走；切地图 2→2 航点/索引归零/旧计划清空并立即改右走；未 ready 新图也立刻清旧计划"
 
 
 def runtime_route_failure_skips_waypoint() -> str:
@@ -1485,7 +1507,15 @@ def runtime_route_failure_skips_waypoint() -> str:
     planner = PathPlanner(compiled)
     clock = [0.0]
     # 缩短单步超时，让「失败→重规划」在测试里几秒内跑完
-    fast_nav = Navigator(params={**load_navigator_params(), "step_timeout_sec": 0.4})
+    fast_nav = Navigator(
+        params={
+            **load_navigator_params(),
+            "step_timeout_sec": 0.4,
+            "step_timeout_walk_factor": 1.0,
+            "step_timeout_walk_margin_sec": 0.0,
+            "step_timeout_walk_max_sec": 0.4,
+        }
+    )
     runtime = BotRuntime(
         engine, service, patrol=patrol,
         planner_factory=lambda map_id: planner,
@@ -2930,9 +2960,32 @@ def runtime_step_preempt_starvation() -> str:
                 raise AssertionError(
                     f"{action}: 累计抢占时长统计不足: {runtime._step_preempt_elapsed}"  # noqa: SLF001
                 )
+            if action == "DOWN_JUMP":
+                guard_until = float(runtime._down_align_guard_until)  # noqa: SLF001
+                guard_sec = runtime._route_preempt_guard_sec()  # noqa: SLF001
+                if guard_until < now[0] + guard_sec - 1e-6:
+                    raise AssertionError(
+                        f"DOWN_JUMP 抢占超时后应开启禁抢防抖窗: until={guard_until} now={now[0]}"
+                    )
+                # 新一次 DOWN_JUMP ALIGN 尝试在防抖窗内仍不得被 Combat 抢权。
+                nav.set_plan(RoutePlan(steps=[step]))
+                nav._last = NavResult(ALIGN, (), 0, 1, reason="down_align_walk")  # noqa: SLF001
+                runtime._step_preempt_key = None  # noqa: SLF001
+                runtime._step_preempt_elapsed = 0.0  # noqa: SLF001
+                updates_before = nav.updates
+                now[0] = 1.30
+                engine.pulse()
+                if brain.last_nav_busy is not True or nav.updates <= updates_before:
+                    raise AssertionError(
+                        "DOWN_JUMP 防抖窗内应保持 nav_busy=True 禁止 Combat 再次抢占"
+                    )
+                if runtime._combat_preempt_locked(  # noqa: SLF001
+                    step, "down_align_walk", "ALIGN", guard_until + 0.01
+                ):
+                    raise AssertionError("DOWN_JUMP 防抖窗过期后应恢复正常抢权判定")
         finally:
             runtime.stop()
-    return "ROPE_GRAB/DOWN_JUMP 被抢占累计超 0.2s 后强制 nav_busy=True 放行；对齐期 rooted 禁止拉位"
+    return "ROPE_GRAB/DOWN_JUMP 被抢占累计超 0.2s 后强制 nav_busy=True 放行；DOWN_JUMP 对齐超时后禁抢防抖窗生效；对齐期 rooted 禁止拉位"
 
 
 def runtime_preempt_tightening() -> str:
@@ -2980,6 +3033,7 @@ def runtime_preempt_tightening() -> str:
         (ALIGN, "align_coast", far, False, False),
         (ALIGN, "align_brake", far, False, False),
         (ALIGN, "runup_align", far, False, False),
+        (EXEC, "runup_start", far, False, False),
         (EXEC, "grab_runup", far, False, False),
         (EXEC, "grab_jump", far, True, False),
         (CRESTING, "grab_air", far, True, False),
@@ -3032,7 +3086,7 @@ def runtime_monster_first_priority() -> str:
     """打怪优先于寻路：站稳且范围内有可出招怪时，抓绳/爬升助跑地面阶段也让位 Combat；
     已发射/空中/无平台时仍禁止抢权。"""
     from contracts import RoutePlan
-    from motion.navigator import ALIGN, NavResult, Navigator, load_navigator_params
+    from motion.navigator import ALIGN, EXEC, NavResult, Navigator, load_navigator_params
 
     engine = _FakeEngine()
     service = InputService(_RecorderTransport())
@@ -3064,9 +3118,7 @@ def runtime_monster_first_priority() -> str:
         is_static=False,
         cost=0.0,
     )
-    nav.set_plan(RoutePlan(steps=[step]))
-    nav._last = NavResult(ALIGN, (), 0, 1, reason="grab_runup")  # noqa: SLF001
-    world = _world(200.0, y=300.0, plat_id=0)
+    world = _world(20.0, y=300.0, plat_id=0)
     world.monsters = [
         {
             "cls": 4,
@@ -3097,8 +3149,46 @@ def runtime_monster_first_priority() -> str:
             "track_id": 2,
         },
     ]
+    # 普通 WALK 与 ROPE_GRAB 远距 align_walk 仍保持打怪优先。
+    walk_step = RouteStep(
+        action="WALK",
+        src_plat_id=0,
+        dst_plat_id=0,
+        src_x=20.0,
+        src_y=300.0,
+        dst_x=500.0,
+        dst_y=300.0,
+        takeoff_range=None,
+        land_x_range=None,
+        launch_span=0.0,
+        rope_id=None,
+        is_static=True,
+        cost=480.0,
+    )
+    nav.set_plan(RoutePlan(steps=[walk_step]))
+    nav._last = NavResult(EXEC, (), 0, 1, reason="walk")  # noqa: SLF001
     if not runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
-        raise AssertionError("抓绳助跑地面阶段 + 范围内有怪应允许打怪抢权")
+        raise AssertionError("普通 WALK 地面阶段 + 范围内有怪仍应允许打怪优先")
+    nav.set_plan(RoutePlan(steps=[step]))
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")  # noqa: SLF001
+    if not runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
+        raise AssertionError("抓绳远距 align_walk 地面阶段 + 范围内有怪仍应允许打怪优先")
+    # ROPE_GRAB 进入助跑/起跳发射瞬态后禁止 Combat 抢权（含 monster_priority 与间隙门禁）。
+    for critical_state, critical_reason in (
+        (EXEC, "runup_start"),
+        (EXEC, "grab_runup"),
+        (ALIGN, "runup_align"),
+    ):
+        nav._last = NavResult(critical_state, (), 0, 1, reason=critical_reason)  # noqa: SLF001
+        if runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
+            raise AssertionError(f"ROPE_GRAB {critical_reason} 禁止打怪优先抢权")
+        if runtime._combat_may_preempt_runup(step, world):  # noqa: SLF001
+            raise AssertionError(f"ROPE_GRAB {critical_reason} 禁止 Combat 抢权")
+        if not runtime._combat_preempt_locked(step, critical_reason, critical_state, 1.0):  # noqa: SLF001
+            raise AssertionError(f"ROPE_GRAB {critical_reason} 应命中抢权门禁锁")
+    if runtime._combat_preempt_locked(walk_step, "walk", EXEC, 1.0):  # noqa: SLF001
+        raise AssertionError("普通 WALK 不应被 ROPE_GRAB 助跑门禁误锁")
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")  # noqa: SLF001
     if nav._ctx is not None:
         nav._ctx.jumped = True  # noqa: SLF001
     if runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
@@ -3108,12 +3198,12 @@ def runtime_monster_first_priority() -> str:
     nav._last = NavResult(ALIGN, (), 0, 1, reason="grab_jump")  # noqa: SLF001
     if runtime._monster_first_preempt_allowed(world, 1.0):  # noqa: SLF001
         raise AssertionError("空中抓绳动作原因期间不得抢权")
-    nav._last = NavResult(ALIGN, (), 0, 1, reason="grab_runup")  # noqa: SLF001
-    air = _world(200.0, y=300.0, plat_id=None)
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")  # noqa: SLF001
+    air = _world(20.0, y=300.0, plat_id=None)
     air.monsters = list(world.monsters)
     if runtime._monster_first_preempt_allowed(air, 1.0):  # noqa: SLF001
         raise AssertionError("无平台/空中不得抢权打怪")
-    return "打怪优先于寻路：站稳+范围内可出招怪时抓绳助跑地面可抢权；发射瞬态/空中禁抢权"
+    return "普通 WALK/抓绳远距 align_walk 允许打怪优先；ROPE_GRAB grab_runup/runup_start/runup_align 禁抢权；发射/空中禁抢权"
 
 
 def runtime_platform_hold_gate() -> str:

@@ -146,6 +146,17 @@ _NAV_BUSY_ACTIONS = _BASE_NAV_BUSY_ACTIONS | _MOBILITY_ACTIONS
 _PRESERVABLE_ROUTE_ACTIONS = frozenset(
     {"WALK", "JUMP", "DROP", "DOWN_JUMP", "ROPE_GRAB", "CLIMB", "CLIMB_DOWN", "ROPE_CHAIN"}
 ) | _MOBILITY_ACTIONS
+# ROPE_GRAB 进入助跑/起跳发射窗的瞬态原因：即使站在地面也绝不允许 Combat 抢权打断。
+_ROPE_RUNUP_PREEMPT_BLOCK_REASONS = frozenset(
+    {"grab_runup", "runup_start", "runup_align"}
+)
+
+
+def _rope_runup_preempt_blocked(step, nav_reason: str) -> bool:
+    """ROPE_GRAB 助跑/起跳发射瞬态禁止 Combat 抢权（含 monster_priority）。"""
+    if str(getattr(step, "action", "") or "") != "ROPE_GRAB":
+        return False
+    return str(nav_reason or "") in _ROPE_RUNUP_PREEMPT_BLOCK_REASONS
 # 关键寻路步骤：地面 ALIGN/EXEC 阶段允许打怪优先，但持续被 Combat 抢占超时后
 # 必须临时禁止 monster_priority 抢权，强制放行 Navigator 完成动作。
 _KEY_PREEMPT_ROUTE_ACTIONS = frozenset(
@@ -613,6 +624,8 @@ class BotRuntime:
         # 当前关键寻路步骤被 Combat 持续抢占的累计时长与步骤标识。
         self._step_preempt_key: tuple | None = None
         self._step_preempt_elapsed = 0.0
+        # DOWN_JUMP ALIGN 抢断超时后的禁抢防抖截止时刻。
+        self._down_align_guard_until = 0.0
         # 是否正在用空 COMBAT 请求兜住“Brain 已交还 Patrol、但 Combat 前摇/瞬移锁仍在”的窗口。
         self._combat_action_lock_hold = False
         self._last_patrol_index = -1
@@ -2364,6 +2377,42 @@ class BotRuntime:
         except (TypeError, ValueError):
             return 0.0
 
+    def _route_preempt_guard_sec(self) -> float:
+        patrol = self._patrol
+        value = getattr(patrol, "route_preempt_guard_sec", None)
+        if value is not None:
+            try:
+                return max(0.0, float(value))
+            except (TypeError, ValueError):
+                pass
+        params = getattr(patrol, "_params", {}) or {}
+        try:
+            return max(0.0, float(params.get("route_preempt_guard_sec", 1.5)))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _combat_preempt_locked(
+        self,
+        step,
+        nav_reason: str,
+        nav_state: str,
+        now: float,
+    ) -> bool:
+        """当前寻路瞬态是否禁止 Combat 抢权（ROPE_GRAB 助跑 / DOWN_JUMP 对齐防抖）。"""
+        if _rope_runup_preempt_blocked(step, nav_reason):
+            return True
+        if (
+            str(getattr(step, "action", "") or "") == "DOWN_JUMP"
+            and str(nav_state or "") == "ALIGN"
+        ):
+            try:
+                return float(now) < float(
+                    getattr(self, "_down_align_guard_until", 0.0)
+                )
+            except (TypeError, ValueError):
+                return False
+        return False
+
     def _step_preempt_starved(
         self,
         world: WorldState | None,
@@ -2496,6 +2545,15 @@ class BotRuntime:
                 nav_reason = ""
         if nav_reason in _AIRBORNE_ACTION_REASONS:
             return False
+        step_fn = getattr(navigator, "current_step", None)
+        step = None
+        if callable(step_fn):
+            try:
+                step = step_fn()
+            except Exception:
+                step = None
+        if step is not None and _rope_runup_preempt_blocked(step, nav_reason):
+            return False
         brain = getattr(self, "_brain", None)
         combat = getattr(brain, "combat", None) if brain is not None else None
         try:
@@ -2541,6 +2599,8 @@ class BotRuntime:
         if launching or nav_state == CRESTING:
             return False
         action = str(getattr(step, "action", "") or "")
+        if _rope_runup_preempt_blocked(step, nav_reason):
+            return False
         grounded = world.plat_id is not None and world.rope_id is None
         if grounded:
             brain = getattr(self, "_brain", None)
@@ -2668,9 +2728,38 @@ class BotRuntime:
             print(f"[warn] watchdog: {alarm}")
         self.alarms = self.alarms[-20:]
 
+    def _on_map_changed(self, map_id: int | None, now: float) -> None:
+        """切图清理：即使新地图快照尚未 ready，也必须立即清空旧图计划与瞬态。"""
+        if self._buff_active:
+            self._cancel_buff(now, "map_change")
+        self._knockback_hold = False
+        self._knockback_exempt_until = 0.0
+        self._knockback_exempt_cap_until = 0.0
+        self._reanchor_lock_until = 0.0
+        self._reanchor_lock_plat = None
+        self._reanchor_lock_index = None
+        self._reanchor_lock_pending = False
+        self._finished_waypoint_index = -1
+        self._finished_waypoint_until = 0.0
+        self._finished_waypoint_at = 0.0
+        self._finished_waypoint_x = None
+        self._finished_waypoint_plat = None
+        self._last_obs_wx = None
+        self._last_obs_wy = None
+        self._step_preempt_key = None
+        self._step_preempt_elapsed = 0.0
+        self._down_align_guard_until = 0.0
+        if self._knockback is not None:
+            self._knockback.reset()
+        self._sync_map(map_id)
+
     def _tick(self, packet) -> None:
         now = self._clock()
         snapshot = self._engine.latest_snapshot()
+        if snapshot is not None and snapshot.map_id != self._engine_map_id:
+            # OCR 已切换 map_id 但新图尚未 ready（无底图/几何缺失）时也必须立刻切换，
+            # 清空旧图 plan 并禁止继续执行旧地图航点动作。
+            self._on_map_changed(snapshot.map_id, now)
         if snapshot is None or not snapshot.ready:
             if self._ready_at is None:
                 self._ready_at = now
@@ -2700,28 +2789,6 @@ class BotRuntime:
         self._last_ts = now
         self.ticks += 1
 
-        if snapshot.map_id != self._engine_map_id:
-            if self._buff_active:
-                self._cancel_buff(now, "map_change")
-            self._knockback_hold = False
-            self._knockback_exempt_until = 0.0
-            self._knockback_exempt_cap_until = 0.0
-            self._reanchor_lock_until = 0.0
-            self._reanchor_lock_plat = None
-            self._reanchor_lock_index = None
-            self._reanchor_lock_pending = False
-            self._finished_waypoint_index = -1
-            self._finished_waypoint_until = 0.0
-            self._finished_waypoint_at = 0.0
-            self._finished_waypoint_x = None
-            self._finished_waypoint_plat = None
-            self._last_obs_wx = None
-            self._last_obs_wy = None
-            self._step_preempt_key = None
-            self._step_preempt_elapsed = 0.0
-            if self._knockback is not None:
-                self._knockback.reset()
-        self._sync_map(snapshot.map_id)
         if self._phantom_filter is not None:
             world = self._phantom_filter.filter(world, now)
         self._update_teleport_availability(world)
@@ -2917,6 +2984,13 @@ class BotRuntime:
         )
         if preempt_starved:
             monster_priority = False
+            if step_action == "DOWN_JUMP" and nav_state_text == "ALIGN":
+                guard_sec = self._route_preempt_guard_sec()
+                if guard_sec > 0.0:
+                    self._down_align_guard_until = max(
+                        self._down_align_guard_until,
+                        float(now) + guard_sec,
+                    )
             self._log_once(
                 "route_preempt_starved",
                 str(preempt_token),
@@ -2927,8 +3001,11 @@ class BotRuntime:
                 elapsed=round(float(self._step_preempt_elapsed), 2),
                 limit=round(float(preempt_limit), 2),
             )
+        preempt_locked = self._combat_preempt_locked(
+            step, nav_result_reason, nav_state_text, now
+        )
         monster_priority = False
-        if grounded_now and not preempt_starved:
+        if grounded_now and not preempt_starved and not preempt_locked:
             monster_priority = self._monster_first_preempt_allowed(world, now)
         # 爬绳/跳跃/瞬移/下跳/走边等关键寻路动作进行中：真正发射/空中/挂绳阶段禁止
         # Combat 追击/走位/瞬移带离路线；但仍站在平台上且尚未发射时，打怪优先。
@@ -2972,10 +3049,11 @@ class BotRuntime:
         # 新路线起跑宽限：给 Navigator 一段纯移动时间推进航点；
         # 但范围内已有可打怪时打怪优先，直接跳过移动宽限。
         if now < self._nav_travel_until:
-            nav_busy = not monster_priority
+            nav_busy = not (monster_priority and not preempt_locked)
         elif (
             nav_busy
             and grounded_now
+            and not preempt_locked
             and (
                 monster_priority
                 or self._combat_may_preempt_runup(step, world)

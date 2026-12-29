@@ -180,6 +180,10 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     params["route_preempt_max_sec"] = max(
         0.0, float(section.get("route_preempt_max_sec", 2.5))
     )
+    # DOWN_JUMP 对齐被打断达到上限后的禁抢防抖窗口：避免下一次对齐又重新等满 2.5s。
+    params["route_preempt_guard_sec"] = max(
+        0.0, float(section.get("route_preempt_guard_sec", 1.5))
+    )
     # Navigator 报 IDLE/done 后的短到点确认宽限：平台归属/坐标滞后几十毫秒时
     # 仍按当前航点已到达处理，禁止立即重规划同航点 1 步空 WALK。
     params["route_finish_grace_sec"] = max(
@@ -290,6 +294,9 @@ class Patrol:
         )
         self._route_preempt_max_sec = max(
             0.0, float(self._params.get("route_preempt_max_sec", 2.5))
+        )
+        self._route_preempt_guard_sec = max(
+            0.0, float(self._params.get("route_preempt_guard_sec", 1.5))
         )
         self._finish_grace_until = 0.0
         self._finish_grace_radius = 0.0
@@ -479,6 +486,11 @@ class Patrol:
     def route_preempt_max_sec(self) -> float:
         """关键寻路步骤允许被 Combat 持续抢占的上限（0=关闭防饿死）。"""
         return self._route_preempt_max_sec
+
+    @property
+    def route_preempt_guard_sec(self) -> float:
+        """DOWN_JUMP 对齐抢断超时后的禁抢防抖窗口。"""
+        return self._route_preempt_guard_sec
 
     @property
     def route_finish_grace_sec(self) -> float:

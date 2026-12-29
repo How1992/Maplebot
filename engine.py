@@ -73,6 +73,10 @@ class SnapshotPublisher:
         self.count += 1
         return self._latest
 
+    def force_next(self) -> None:
+        """下一帧强制发布快照（切图等关键状态变化立即同步给 runtime/UI）。"""
+        self._last_ts = None
+
     def latest(self) -> UIStateSnapshot | None:
         return self._latest
 
@@ -458,6 +462,11 @@ class PerceptionEngine:
             # T2.3 的几何是每图比例尺的唯一事实源，优先于 profile 占位值。
             self._estimator.set_measurement_step(step, source="map")
         self._estimator.reset()
+        # 切图后下一帧立即发布带新 map_id 的快照，避免 runtime 在 10~15Hz 发布间隔内
+        # 继续用旧 map_id 航点规划/执行旧动作。
+        publisher = getattr(self, "_publisher", None)
+        if publisher is not None:
+            publisher.force_next()
 
     def bind_map_manual(self, map_id: int | None) -> None:
         """控制面板手动切图：暂停 OCR 自动跟随，避免下一帧被旧 OCR 结果绑回去。"""
