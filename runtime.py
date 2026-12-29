@@ -113,9 +113,20 @@ def _combat_action_lock_active(combat, now: float) -> bool:
     fn = getattr(combat, "active_action_lock", None)
     if callable(fn):
         try:
-            return bool(fn(now))
+            if bool(fn(now)):
+                return True
         except Exception:
-            return False
+            pass
+    # 瞬移按键/确认后的短保护窗也视为进行中动作锁：即使 preempt_starved 或关键步骤
+    # 门禁把 nav_busy 置真，也必须保留 combat_action_lock_hold 让瞬移序列收尾，
+    # 防止紧随其后的 TELEPORT 步骤因序列被打断而直接 teleport_failed。
+    guard_fn = getattr(combat, "in_teleport_guard", None)
+    if callable(guard_fn):
+        try:
+            if bool(guard_fn(now)):
+                return True
+        except Exception:
+            pass
     fn = getattr(combat, "is_cast_locked", None)
     if callable(fn):
         try:
@@ -161,6 +172,10 @@ def _rope_runup_preempt_blocked(step, nav_reason: str) -> bool:
 # 必须临时禁止 monster_priority 抢权，强制放行 Navigator 完成动作。
 _KEY_PREEMPT_ROUTE_ACTIONS = frozenset(
     {"ROPE_GRAB", "ROPE_CHAIN", "DOWN_JUMP", "TELEPORT"}
+)
+# monster_priority 也不能绕过 _combat_may_preempt_runup 的关键寻路动作。
+_CRITICAL_PREEMPT_ROUTE_ACTIONS = _KEY_PREEMPT_ROUTE_ACTIONS | frozenset(
+    {"CLIMB", "CLIMB_DOWN"}
 )
 # Navigator 因这些动作失败重规划后，击退守卫短暂豁免，避免失败掉落被误判为击退。
 _KNOCKBACK_REPLAN_EXEMPT_REASONS = frozenset(
@@ -626,6 +641,11 @@ class BotRuntime:
         self._step_preempt_elapsed = 0.0
         # DOWN_JUMP ALIGN 抢断超时后的禁抢防抖截止时刻。
         self._down_align_guard_until = 0.0
+        # 上一控制帧的导航状态/动作：识别 ROPE_GRAB 刚退回 ALIGN 的下落瞬态。
+        self._knockback_prev_nav_state = ""
+        self._knockback_prev_step_action = ""
+        # state_not_ready 自动恢复探测缓存，避免暂停期间每帧重复加载拓扑/航点。
+        self._state_resume_probe_key: tuple | None = None
         # 是否正在用空 COMBAT 请求兜住“Brain 已交还 Patrol、但 Combat 前摇/瞬移锁仍在”的窗口。
         self._combat_action_lock_hold = False
         self._last_patrol_index = -1
@@ -848,6 +868,74 @@ class BotRuntime:
             return None
         return max(0.0, float(heartbeat.get("state_not_ready_sec", 12.0)))
 
+    def _map_resume_capable(self, map_id: int | None) -> bool:
+        """切回有效地图时是否具备本地航点/自动航点与可规划拓扑。"""
+        if map_id is None:
+            return False
+        try:
+            mid = int(map_id)
+        except (TypeError, ValueError):
+            return False
+        if mid <= 0:
+            return False
+        factory = self._planner_factory or (
+            lambda target: PathPlanner.from_compiled_dir(
+                target, profile_path=self._profile_path
+            )
+        )
+        try:
+            planner = factory(mid)
+        except Exception:
+            return False
+        if planner is None:
+            return False
+        configured = load_waypoints(mid, self._waypoint_path)
+        if not configured and not self._explicit_waypoints:
+            compiled = getattr(planner, "compiled", None)
+            if compiled is not None:
+                try:
+                    from planner.spawn_waypoints import auto_waypoints_for_map
+
+                    items, _ = auto_waypoints_for_map(compiled, mid)
+                    configured = list(items or [])
+                except Exception:
+                    configured = []
+        if not configured and not (self._explicit_waypoints and self._map_waypoints):
+            return False
+        return True
+
+    def _maybe_auto_resume_state_not_ready(self) -> bool:
+        """state_not_ready 软停手后切回有有效航点/拓扑的 ready 地图时自动恢复。"""
+        if self.last_pause_reason != "state_not_ready":
+            return False
+        if self._arbiter.lease_active:
+            return False
+        if str(self.last_error).startswith("emergency:"):
+            return False
+        snapshot = self._engine.latest_snapshot()
+        if snapshot is None or not snapshot.ready or snapshot.map_id is None:
+            return False
+        try:
+            mid = int(snapshot.map_id)
+        except (TypeError, ValueError):
+            return False
+        key = (mid,)
+        if key == self._state_resume_probe_key:
+            return False
+        self._state_resume_probe_key = key
+        if not self._map_resume_capable(mid):
+            return False
+        self._ready_at = None
+        _LOG.log_event(
+            INFO,
+            "runtime",
+            "状态恢复且地图有有效航点/拓扑，自动恢复运行",
+            reason="state_not_ready",
+            map_id=mid,
+        )
+        self.resume()
+        return True
+
     def _report_status_bar(self, world: WorldState, now: float) -> None:
         """状态栏诊断：识别成功只报一次；未识别每 60s 报一次几何信息。"""
         reader = getattr(self._engine, "status_bar", None)
@@ -1041,6 +1129,7 @@ class BotRuntime:
             self._brain.reset()
         self._override_was_active = False
         self._soft_lease_active = bool(self._arbiter.lease_active)
+        self._state_resume_probe_key = None
         self._last_ts = None
 
     def standby(self, reason: str = "ui") -> None:
@@ -1069,6 +1158,7 @@ class BotRuntime:
             self._knockback.reset()
         # 手动恢复 = 重新给「状态未就绪」宽限；并清掉上一次急停原因，避免界面显示旧原因。
         self._ready_at = None
+        self._state_resume_probe_key = None
         self.last_error = ""
         self.last_pause_reason = ""
         _LOG.info("runtime", "恢复运行")
@@ -2317,6 +2407,9 @@ class BotRuntime:
                             f"外部接管结束，自动恢复（来自 {self.last_pause_reason}）",
                         )
                         self.resume()
+                elif self._maybe_auto_resume_state_not_ready():
+                    # 仅 state_not_ready 且无外部租约/非急停时，切回有效 ready 地图自动恢复。
+                    pass
                 return
             if self._heartbeat is not None:
                 self._heartbeat.touch()
@@ -2749,6 +2842,8 @@ class BotRuntime:
         self._step_preempt_key = None
         self._step_preempt_elapsed = 0.0
         self._down_align_guard_until = 0.0
+        self._knockback_prev_nav_state = ""
+        self._knockback_prev_step_action = ""
         if self._knockback is not None:
             self._knockback.reset()
         self._sync_map(map_id)
@@ -2834,6 +2929,41 @@ class BotRuntime:
             obs_dy = float(world.wy) - float(self._last_obs_wy)
         self._last_obs_wx = float(world.wx)
         self._last_obs_wy = float(world.wy)
+        try:
+            stand_vy = float(getattr(combat, "stand_max_vy_px", 40.0))
+        except (TypeError, ValueError):
+            stand_vy = 40.0
+        nav_state_now = str(getattr(self._navigator, "state", "") or "")
+        cur_step_action = str(getattr(step, "action", "") or "")
+        prev_nav_state = str(getattr(self, "_knockback_prev_nav_state", "") or "")
+        prev_step_action = str(getattr(self, "_knockback_prev_step_action", "") or "")
+        try:
+            airborne_vy = abs(float(world.vy)) > stand_vy
+        except (TypeError, ValueError):
+            airborne_vy = True
+        just_rope_align_fallback = bool(
+            cur_step_action == "ROPE_GRAB"
+            and nav_state_now == "ALIGN"
+            and prev_step_action == "ROPE_GRAB"
+            and prev_nav_state in ("EXEC", "CRESTING")
+            and airborne_vy
+        )
+        # 抓绳起跳未成功（grab_not_launched）或刚从 ROPE_GRAB 退回 ALIGN 仍在空中：
+        # 与失败重规划同口径短豁免，避免抓绳失败下落被击退守卫误判为击退。
+        if nav_reason == "grab_not_launched" or just_rope_align_fallback:
+            grab_grace = self._knockback_replan_grace_sec()
+            if grab_grace > 0.0:
+                self._knockback_exempt_until = max(
+                    self._knockback_exempt_until, float(now) + grab_grace
+                )
+                grab_air_max = self._knockback_replan_air_max_sec()
+                if grab_air_max > 0.0:
+                    self._knockback_exempt_cap_until = max(
+                        self._knockback_exempt_cap_until,
+                        float(now) + grab_air_max,
+                    )
+        self._knockback_prev_nav_state = nav_state_now
+        self._knockback_prev_step_action = cur_step_action
         knockback_exempt = float(now) < float(self._knockback_exempt_until)
         if (
             knockback_exempt
@@ -2981,6 +3111,9 @@ class BotRuntime:
             preempt_phase
             and preempt_limit > 0.0
             and self._step_preempt_elapsed >= preempt_limit - 1e-9
+            # Combat 正处于瞬移按键/确认保护窗时先让该短序列结束，避免强行抢回
+            # 打断瞬移导致紧接着的 TELEPORT 步骤直接 teleport_failed。
+            and not combat_teleport_guard
         )
         if preempt_starved:
             monster_priority = False
@@ -3046,18 +3179,29 @@ class BotRuntime:
         # 瞬移按键/确认窗（含 WALK 加速）即使步骤是 WALK，也绝不允许 Combat 抢权打断。
         if nav_result_reason in _AIRBORNE_ACTION_REASONS:
             nav_busy = True
+        # 关键寻路动作（瞬移/下跳/抓绳/爬绳）：monster_priority 不得短路
+        # _combat_may_preempt_runup 的近距离/保护窗限制，避免 align_tap/align_coast/
+        # walk_accel 等贴窗微调阶段被 Combat 反复打断并打满 preempt 上限。
+        runup_preempt_ok = self._combat_may_preempt_runup(step, world)
+        critical_preempt_gated = step_action in _CRITICAL_PREEMPT_ROUTE_ACTIONS
+        monster_priority_effective = bool(
+            monster_priority and (runup_preempt_ok or not critical_preempt_gated)
+        )
+        if critical_preempt_gated and not runup_preempt_ok:
+            # 关键动作贴窗微调/保护窗/非对齐阶段：即使 _nav_busy_for 原本返回 False
+            # （如 TELEPORT ALIGN），也必须禁止 Combat 打断导航。
+            nav_busy = True
         # 新路线起跑宽限：给 Navigator 一段纯移动时间推进航点；
         # 但范围内已有可打怪时打怪优先，直接跳过移动宽限。
         if now < self._nav_travel_until:
-            nav_busy = not (monster_priority and not preempt_locked)
+            nav_busy = not (
+                monster_priority_effective and not preempt_locked
+            )
         elif (
             nav_busy
             and grounded_now
             and not preempt_locked
-            and (
-                monster_priority
-                or self._combat_may_preempt_runup(step, world)
-            )
+            and (monster_priority_effective or runup_preempt_ok)
         ):
             nav_busy = False
         # 显式以 Combat.can_attack(world) 作为最终站姿门禁：空中/挂绳/竖直速度过大时

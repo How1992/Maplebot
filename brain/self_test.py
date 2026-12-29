@@ -3401,6 +3401,352 @@ def runtime_walk_teleport_suppression() -> str:
     return "刚出招+附近存活/闪白怪抑制同平台 WALK 瞬移；空平台/跨平台不受影响；目标过滤诊断已告警"
 
 
+def runtime_critical_preempt_gate() -> str:
+    """关键寻路动作 monster_priority 不能绕过 _combat_may_preempt_runup；瞬移保护窗内不触发 preempt_starved。"""
+    from motion.navigator import ALIGN, EXEC, NavResult, Navigator, load_navigator_params
+
+    class _FakeCombat:
+        stand_max_vy_px = 40.0
+        last_reason = "cast:test"
+        attack_recovery_sec = 0.0
+
+        def __init__(self) -> None:
+            self.nav_rooted = False
+            self.traveling = False
+            self.tp_guard = False
+
+        def has_ready_attack(self, world, now: float) -> bool:
+            return True
+
+        def can_attack(self, world) -> bool:
+            return True
+
+        def active_action_lock(self, now: float) -> bool:
+            return False
+
+        def in_teleport_guard(self, now: float) -> bool:
+            return bool(self.tp_guard)
+
+        def set_nav_rooted(self, active: bool) -> None:
+            self.nav_rooted = bool(active)
+
+        def set_traveling(self, active: bool) -> None:
+            self.traveling = bool(active)
+
+        def set_potion_hold(self, active: bool) -> None:
+            pass
+
+        def release_control(self) -> None:
+            pass
+
+    class _CombatBrain:
+        owner = "Patrol"
+        handover_resets_nav = True
+        buff = None
+
+        def __init__(self) -> None:
+            self.combat = _FakeCombat()
+            self.last_nav_busy: bool | None = None
+
+        def update(self, world, now: float, dt: float = 0.0, *, nav_state: str = "", nav_busy: bool = False):
+            self.last_nav_busy = bool(nav_busy)
+            if nav_busy:
+                self.owner = "Patrol"
+                return BrainDecision(owner="Patrol", request=None, reason="patrol")
+            self.owner = "Combat"
+            combat_decision = CombatDecision(True, KeyRequest((), COMBAT, 0.2), "cast:test")
+            return BrainDecision(
+                owner="Combat",
+                request=combat_decision.request,
+                reason="combat:cast:test",
+                combat=combat_decision,
+            )
+
+        def reset(self) -> None:
+            self.owner = "Patrol"
+
+    def make_step(action: str, *, is_static: bool = True) -> RouteStep:
+        return RouteStep(
+            action=action, src_plat_id=0, dst_plat_id=1,
+            src_x=200.0, src_y=100.0, dst_x=200.0 if action == "TELEPORT" else 500.0,
+            dst_y=100.0, takeoff_range=(190.0, 210.0), land_x_range=(195.0, 205.0),
+            launch_span=0.0, rope_id=1 if action == "ROPE_GRAB" else None,
+            is_static=is_static, cost=0.0,
+        )
+
+    engine = _FakeEngine()
+    brain = _CombatBrain()
+    nav = Navigator(params=load_navigator_params())
+    patrol = Patrol([Waypoint(x=900.0, plat_id=0)], params=_params())
+    clock = [1.0]
+    runtime = BotRuntime(
+        engine, InputService(_RecorderTransport()), patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        navigator=nav, brain=brain, clock=lambda: clock[0],
+        enable_safety=False, enable_event=False, enable_buff=False,
+        enable_watchdog=False, enable_override=False, enable_hotkey=False,
+    )
+    runtime._engine_map_id = 1  # noqa: SLF001
+    runtime.start()
+    try:
+        tp_step = make_step("TELEPORT")
+        far = _world(20.0, y=100.0, plat_id=0)
+        near = _world(200.0, y=100.0, plat_id=0)
+        # TELEPORT ALIGN 贴窗 align_tap：monster_priority 不得短路门禁。
+        nav.set_plan(RoutePlan(steps=[tp_step]))
+        nav._last = NavResult(ALIGN, (), 0, 1, reason="align_tap")  # noqa: SLF001
+        engine.snapshot = _snapshot(far, map_id=1)
+        engine.pulse()
+        if brain.last_nav_busy is not True:
+            raise AssertionError("TELEPORT align_tap 贴窗微调阶段不得被 monster_priority 短路抢权")
+        # TELEPORT ALIGN 远距 align_walk：允许打怪优先。
+        nav.set_plan(RoutePlan(steps=[tp_step]))
+        nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")  # noqa: SLF001
+        clock[0] += 0.05
+        engine.snapshot = _snapshot(far, map_id=1)
+        engine.pulse()
+        if brain.last_nav_busy is not False:
+            raise AssertionError("TELEPORT 远距 align_walk 仍应允许打怪优先")
+        # DOWN_JUMP 贴窗 align_tap 同样不得被 monster_priority 放行。
+        down_step = make_step("DOWN_JUMP")
+        nav.set_plan(RoutePlan(steps=[down_step]))
+        nav._last = NavResult(ALIGN, (), 0, 1, reason="align_tap")  # noqa: SLF001
+        clock[0] += 0.05
+        engine.snapshot = _snapshot(near, map_id=1)
+        engine.pulse()
+        if brain.last_nav_busy is not True:
+            raise AssertionError("DOWN_JUMP align_tap 不得被 monster_priority 短路抢权")
+        # 普通 WALK 仍保留打怪优先语义。
+        walk_step = make_step("WALK", is_static=True)
+        nav.set_plan(RoutePlan(steps=[walk_step]))
+        nav._last = NavResult(EXEC, (), 0, 1, reason="walk")  # noqa: SLF001
+        clock[0] += 0.05
+        engine.snapshot = _snapshot(near, map_id=1)
+        engine.pulse()
+        if brain.last_nav_busy is not False:
+            raise AssertionError("普通 WALK 地面阶段仍应允许 monster_priority 打怪优先")
+    finally:
+        runtime.stop()
+
+    # preempt_starved 到点但 Combat 正处于 teleport 保护窗：不得强行抢回。
+    engine2 = _FakeEngine()
+    brain2 = _CombatBrain()
+    nav2 = Navigator(params=load_navigator_params())
+    clock2 = [1.0]
+    runtime2 = BotRuntime(
+        engine2, InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=900.0, plat_id=0)], params=dict(_params(), route_preempt_max_sec=0.2)),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        navigator=nav2, brain=brain2, clock=lambda: clock2[0],
+        enable_safety=False, enable_event=False, enable_buff=False,
+        enable_watchdog=False, enable_override=False, enable_hotkey=False,
+    )
+    runtime2._engine_map_id = 1  # noqa: SLF001
+    runtime2.start()
+    try:
+        step = make_step("TELEPORT")
+        nav2.set_plan(RoutePlan(steps=[step]))
+        nav2._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")  # noqa: SLF001
+        brain2.combat.tp_guard = True
+        far = _world(20.0, y=100.0, plat_id=0)
+        for index in range(7):
+            clock2[0] = 1.0 + index * 0.05
+            engine2.snapshot = _snapshot(far, map_id=1)
+            engine2.pulse()
+            if brain2.last_nav_busy is not False:
+                raise AssertionError("Combat 瞬移保护窗内即使抢占超时也不得强行切回 nav_busy")
+        if runtime2._step_preempt_elapsed < 0.2 - 1e-6:  # noqa: SLF001
+            raise AssertionError("测试夹具应累计到抢占上限")
+        if runtime2.navigator.plan is None:
+            raise AssertionError("保护窗等待期间不得清空当前路线")
+        brain2.combat.tp_guard = False
+        clock2[0] += 0.05
+        engine2.snapshot = _snapshot(far, map_id=1)
+        engine2.pulse()
+        if brain2.last_nav_busy is not True:
+            raise AssertionError("瞬移保护窗结束后 preempt_starved 应正常放行 Navigator")
+    finally:
+        runtime2.stop()
+    return "关键动作 TELEPORT/DOWN_JUMP 贴窗阶段 monster_priority 不再短路禁抢；远距/普通 WALK 仍打怪优先；瞬移保护窗内延迟 preempt_starved"
+
+
+def runtime_state_not_ready_auto_resume() -> str:
+    """state_not_ready 软停手后切回 ready 且本地有航点/拓扑的地图应自动恢复，其他暂停语义不变。"""
+    import json
+
+    engine = _FakeEngine()
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "waypoints.json"
+        path.write_text(
+            json.dumps({"maps": {"1": {"waypoints": [{"x": 100, "plat_id": 0}]}}}),
+            encoding="utf-8",
+        )
+        runtime = BotRuntime(
+            engine, InputService(_RecorderTransport()),
+            patrol=Patrol(map_id=1, waypoint_path=path),
+            planner_factory=lambda map_id: PathPlanner(_simple_compiled(map_id)) if map_id == 1 else None,
+            waypoint_path=path,
+            enable_safety=False, enable_event=False, enable_buff=False,
+            enable_watchdog=False, enable_override=False, enable_hotkey=False,
+        )
+        runtime.start()
+        try:
+            runtime._soft_stop("state_not_ready", error="state_not_ready")  # noqa: SLF001
+            engine.snapshot = _snapshot(_world(10.0), map_id=1)
+            engine.pulse()
+            if runtime._paused or runtime.last_pause_reason:  # noqa: SLF001
+                raise AssertionError("切回 ready 且本地有航点/拓扑的地图应自动恢复运行")
+            if runtime._ready_at is not None:  # noqa: SLF001
+                raise AssertionError("自动恢复后 _ready_at 应置空避免立即重触发")
+
+            # standby 暂停语义不受影响。
+            runtime._soft_stop("standby")  # noqa: SLF001
+            engine.pulse()
+            if not runtime._paused or runtime.last_pause_reason != "standby":  # noqa: SLF001
+                raise AssertionError("standby 不得被 state_not_ready 自动恢复逻辑解除")
+            runtime.resume()
+
+            # emergency 错误标记不得自动恢复。
+            runtime._soft_stop("state_not_ready", error="emergency:test")  # noqa: SLF001
+            engine.pulse()
+            if not runtime._paused:  # noqa: SLF001
+                raise AssertionError("emergency 暂停不得自动恢复")
+            runtime.resume()
+
+            # snapshot 未 ready 不自动恢复。
+            runtime._soft_stop("state_not_ready", error="state_not_ready")  # noqa: SLF001
+            engine.snapshot = _snapshot(_world(10.0), ready=False, map_id=1)
+            engine.pulse()
+            if not runtime._paused:  # noqa: SLF001
+                raise AssertionError("snapshot 未 ready 时不得自动恢复")
+            runtime.resume()
+
+            # ready 但本地无有效航点/拓扑的 map_id 不自动恢复。
+            runtime._soft_stop("state_not_ready", error="state_not_ready")  # noqa: SLF001
+            engine.snapshot = _snapshot(_world(10.0), map_id=999)
+            engine.pulse()
+            if not runtime._paused:  # noqa: SLF001
+                raise AssertionError("本地无航点/拓扑的 map_id 不得自动恢复")
+        finally:
+            runtime.stop()
+    return "state_not_ready + ready + 本地有效航点/拓扑自动 resume 并清 _ready_at；standby/emergency/未ready/无拓扑不恢复"
+
+
+def runtime_grab_not_launched_knockback_exempt() -> str:
+    """grab_not_launched 或 ROPE_GRAB 刚退回 ALIGN 仍在空中：短豁免避免下落误判击退。"""
+    from motion.knockback import KnockbackGuard, load_knockback_params
+    from motion.navigator import ALIGN, EXEC, IDLE, NavResult
+
+    step = RouteStep(
+        action="ROPE_GRAB", src_plat_id=0, dst_plat_id=1,
+        src_x=200.0, src_y=100.0, dst_x=200.0, dst_y=400.0,
+        takeoff_range=(195.0, 205.0), land_x_range=(195.0, 205.0),
+        launch_span=0.0, rope_id=1, is_static=False, cost=0.0,
+    )
+
+    class _GrabNav:
+        def __init__(self) -> None:
+            self.state = ALIGN
+            self.plan = object()
+            self._params = {
+                "key_ttl_sec": 0.2,
+                "replan_knockback_grace_sec": 0.5,
+                "replan_knockback_air_max_sec": 2.0,
+            }
+            self._last = NavResult(ALIGN, (), 0, 1, reason="grab_not_launched")
+
+        def reset(self) -> None:
+            self.state = IDLE
+
+        def reset_transient_state_on_resume(self, now: float) -> None:
+            pass
+
+        def update(self, world, dt: float, now=None) -> NavResult:
+            return self._last
+
+        def result(self) -> NavResult:
+            return self._last
+
+        def current_step(self):
+            return step
+
+        def set_plan(self, plan) -> None:
+            self.plan = plan
+
+        def launch_in_progress(self) -> bool:
+            return False
+
+        def release_keys(self) -> None:
+            pass
+
+        def recent_completed_action(self, now=None) -> str:
+            return ""
+
+    def make_runtime(nav, clock):
+        return BotRuntime(
+            _FakeEngine(), InputService(_RecorderTransport()),
+            patrol=Patrol([Waypoint(x=100.0, plat_id=0)], params=_params()),
+            planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+            navigator=nav,
+            knockback=KnockbackGuard(
+                load_knockback_params(
+                    {
+                        "enabled": True, "vx_spike_px": 300.0, "vy_spike_px": 260.0,
+                        "max_step_px": 80.0, "guard_sec": 0.2,
+                        "stable_vx_px": 80.0, "stable_vy_px": 80.0,
+                        "stable_frames": 1, "force_exit_sec": 0.25,
+                        "ignore_actions": ["JUMP", "ROPE_GRAB", "DOWN_JUMP", "TELEPORT"],
+                    }
+                )
+            ),
+            enable_combat=False, enable_safety=False, enable_event=False,
+            enable_buff=False, enable_watchdog=False, enable_override=False,
+            enable_hotkey=False, clock=clock,
+        )
+
+    # 1) nav_reason == grab_not_launched 当帧即豁免（vy=435.5 下落不触发）。
+    nav = _GrabNav()
+    clock = [10.0]
+    runtime = make_runtime(nav, lambda: clock[0])
+    runtime._engine_map_id = 1  # noqa: SLF001
+    runtime.start()
+    try:
+        engine = runtime._engine  # noqa: SLF001
+        engine.snapshot = _snapshot(_world(100.0, y=300.0, plat_id=0, vy=435.5), map_id=1)
+        engine.pulse()
+        if runtime._knockback_hold:  # noqa: SLF001
+            raise AssertionError("grab_not_launched 下落帧不应误触发击退守卫")
+        if runtime._knockback_exempt_until < 10.0 + 0.5 - 1e-6:  # noqa: SLF001
+            raise AssertionError(f"grab_not_launched 应写入 0.5s 短豁免: {runtime._knockback_exempt_until}")  # noqa: SLF001
+    finally:
+        runtime.stop()
+
+    # 2) 刚从 ROPE_GRAB EXEC 退回 ALIGN（reason 非 grab_not_launched）且仍在空中：同样豁免。
+    nav2 = _GrabNav()
+    clock2 = [20.0]
+    runtime2 = make_runtime(nav2, lambda: clock2[0])
+    runtime2._engine_map_id = 1  # noqa: SLF001
+    runtime2.start()
+    try:
+        engine2 = runtime2._engine  # noqa: SLF001
+        nav2.state = EXEC
+        nav2._last = NavResult(EXEC, (), 0, 1, reason="grab_confirm_wait")  # noqa: SLF001
+        engine2.snapshot = _snapshot(_world(100.0, y=300.0, plat_id=0, vy=0.0), map_id=1)
+        engine2.pulse()
+        nav2.state = ALIGN
+        nav2._last = NavResult(ALIGN, (), 0, 1, reason="align_brake")  # noqa: SLF001
+        clock2[0] = 20.02
+        engine2.snapshot = _snapshot(_world(100.0, y=300.0, plat_id=0, vy=435.5), map_id=1)
+        engine2.pulse()
+        if runtime2._knockback_hold:  # noqa: SLF001
+            raise AssertionError("ROPE_GRAB 退回 ALIGN 空中下落不应误触发击退守卫")
+        if runtime2._knockback_exempt_until < 20.02 + 0.5 - 1e-6:  # noqa: SLF001
+            raise AssertionError("ROPE_GRAB 退回 ALIGN 空中下落应写入短豁免")
+    finally:
+        runtime2.stop()
+    return "grab_not_launched 与 ROPE_GRAB→ALIGN 空中下落均获得 0.5s 击退短豁免，不误触发 knockback_hold"
+
+
 def patrol_start_index_generic() -> str:
     """自动/手写航点起点选择：同平台优先、横向最近；无同平台航点时全图横向最近。"""
     params = _params()
@@ -3473,6 +3819,9 @@ _TESTS = (
     ("runtime_reanchor_lock", runtime_reanchor_hotspot_lock),
     ("runtime_grab_exempt", runtime_grab_lost_knockback_exempt),
     ("runtime_preempt_starvation", runtime_step_preempt_starvation),
+    ("runtime_critical_preempt_gate", runtime_critical_preempt_gate),
+    ("runtime_state_not_ready_resume", runtime_state_not_ready_auto_resume),
+    ("runtime_grab_not_launched_exempt", runtime_grab_not_launched_knockback_exempt),
     ("hotkey", hotkey_dry_run),
     ("purity", module_purity),
 )
