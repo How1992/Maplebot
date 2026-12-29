@@ -350,6 +350,8 @@ class MinimapAdapter:
                     self._dot_miss_frames = 0
                     self._inner_box = None
                     self._tracker.set_manual_inner_box(None)
+                    # 重新框选内画布后裁切尺寸会变，旧卷轴 offset 共识不再可信。
+                    self._reset_consensus()
             else:
                 self._dot_miss_frames = 0
 

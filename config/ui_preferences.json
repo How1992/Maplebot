@@ -14,7 +14,7 @@
     }
   },
   "vision": {
-    "mode": "compact",
+    "mode": "debug",
     "layers": {
       "attack_range": true,
       "monsters": true,

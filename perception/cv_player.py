@@ -650,6 +650,14 @@ class CvPlayerAdapter:
         }
 
     def _poll(self, packet: ObservationPacket) -> None:
+        # result.ts / output.ts 来自采集帧 packet.ts；必须与当前帧同一时间基比较
+        # （与 perception/vision.py::_is_stale 一致），不能在存在时钟偏移时混减墙钟。
+        try:
+            now = float(packet.ts)
+        except (TypeError, ValueError):
+            now = float("nan")
+        if not math.isfinite(now) or now <= 0.0:
+            now = float(self._clock())
         with self._state_lock:
             result = self._result
             generation = self._generation
@@ -658,7 +666,7 @@ class CvPlayerAdapter:
             if result.epoch != self._epoch:
                 self.dropped += 1
                 self._last_output = None
-            elif (self._clock() - result.ts) > self._max_age:
+            elif (now - result.ts) > self._max_age:
                 self.dropped += 1
                 self._last_output = None
             else:
@@ -671,7 +679,7 @@ class CvPlayerAdapter:
                     self._last_output = result
         output = self._last_output
         if output is not None:
-            if output.epoch != self._epoch or (self._clock() - output.ts) > self._hold_age:
+            if output.epoch != self._epoch or (now - output.ts) > self._hold_age:
                 output = None
         if output is None:
             return

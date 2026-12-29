@@ -53,7 +53,7 @@
   "combat": {
     "stand_max_vy_px": 40.0,
     "min_targets": 1,
-    "hold_attack_sec": 0.9,
+    "hold_attack_sec": 0.7,
     "hold_attack_post_lock_sec": 0.4,
     "teleport_landing_margin_px": 12.0,
     "departure_quiet_sec": 0.6,
@@ -93,8 +93,8 @@
     "turn_max_sec": 0.45,
     "turn_block_sec": 0.35,
     "clustering": {
-      "enabled": true,
-      "min_cluster_size": 2,
+      "enabled": false,
+      "min_cluster_size": 1,
       "window_half_width_px": 180.0,
       "dy_min_px": -40.0,
       "dy_max_px": 80.0,
@@ -213,5 +213,5 @@
     "travel_stop_min_targets": 1,
     "teleport_eval_flash_window_sec": 0.25
   },
-  "_comment_thresholds": "当前默认口径：群体治愈 mode=aoe_only, aoe_min_targets=2, target_names=[]；聚怪 min_cluster_size=2（与 aoe_min_targets 保持一致，未倒挂）；低优先级魔法双击 mode=single_only 用于收尾。fusion.max_obs_age_sec=0.5 与 vision_profile.max_batch_age_sec=0.5 对齐；聚怪 cluster_lure_max_walk_px=140，聚怪刚进入后 lure_switch_guard_sec 内且目标/距离未实质变化时不切 aoe_reposition；AoE 走位预算耗尽不再连坐聚怪冷却。target_names=[] 表示适配所有地图目标；按地图专用白名单只应放在独立 --combat-profile 文件，不得写进全局默认配置。"
+  "_comment_thresholds": "当前默认口径：群体治愈 mode=aoe_only, aoe_min_targets=1, target_names=[]（纯群攻遇怪即打）；聚怪对 aoe_min_targets=1 无收益，故 clustering.enabled=false 作为干净基线，min_cluster_size=1 与 aoe_min_targets 对齐（不再保留倒挂的 2 vs 1）；如需聚怪协同请同时开启 clustering 并把 min_cluster_size 设为与 aoe_min_targets 一致。hold_attack_sec=0.7 略大于 cast_lock_ms=600ms，减少空平台原地干等；fusion.max_obs_age_sec=0.5 与 vision_profile.max_batch_age_sec=0.5 对齐；聚怪 cluster_lure_max_walk_px=140，聚怪刚进入后 lure_switch_guard_sec 内且目标/距离未实质变化时不切 aoe_reposition；AoE 走位预算耗尽不再连坐聚怪冷却；聚怪遇瞬移冷却碰撞仅退避到瞬移恢复，不罚满 max_walk_cooldown_sec。target_names=[] 表示适配所有地图目标；按地图专用白名单只应放在独立 --combat-profile 文件，不得写进全局默认配置。"
 }

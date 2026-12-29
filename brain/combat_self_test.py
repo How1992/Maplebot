@@ -1858,8 +1858,12 @@ def clustering_lure_flow() -> str:
     from world.targeting import ClusterParams, load_clustering_params
 
     real_params = load_clustering_params()
-    if not real_params.enabled:
-        raise AssertionError("真实配置默认 clustering.enabled 应为 true")
+    if real_params.enabled:
+        raise AssertionError("纯 aoe_min_targets=1 基线默认 clustering.enabled 应为 false")
+    if real_params.min_cluster_size != 1:
+        raise AssertionError(
+            f"默认 min_cluster_size 应与 aoe_min_targets=1 对齐，实际 {real_params.min_cluster_size}"
+        )
     if real_params.target_names:
         raise AssertionError(f"默认应适配所有怪物 target_names 为空: {real_params.target_names}")
     if real_params.max_walk_cooldown_sec < 1.0 - 1e-9:
@@ -2195,8 +2199,9 @@ def hold_attack_flash_recovery_buffer() -> str:
         )
     )
     params = load_combat_params()
-    if params["hold_attack_sec"] < 0.9 - 1e-9:
-        raise AssertionError(f"真实配置 hold_attack_sec 应 >=0.9s，实际 {params['hold_attack_sec']}")
+    hold_sec = float(params["hold_attack_sec"])
+    if not (0.65 - 1e-9 <= hold_sec <= 0.70 + 1e-9):
+        raise AssertionError(f"真实配置 hold_attack_sec 应回调至 0.65~0.70s，实际 {hold_sec}")
     if params.get("hold_attack_post_lock_sec", 0.0) < 0.4 - 1e-9:
         raise AssertionError("真实配置 hold_attack_post_lock_sec 应 >=0.4s")
     combat = Combat(skills=SkillBook.from_profile(profile), params=params)
@@ -2205,13 +2210,16 @@ def hold_attack_flash_recovery_buffer() -> str:
     )
     if cast.reason != "cast:群体治愈":
         raise AssertionError(f"两只怪应触发群体治愈: {cast}")
-    # cast_lock=600ms 在 1.6s 结束；旧 hold_attack_sec=0.7 会在 1.7s 交还 no_target。
+    # cast_lock=600ms 在 1.6s 结束；hold=0.7s 基础窗到 1.7s。
     after_lock = combat.update(_world(), 1.65)
     if after_lock.reason != "hold_attack_empty":
         raise AssertionError(f"cast_lock 刚结束 50ms 应保持 hold_attack_empty: {after_lock}")
-    after_100ms = combat.update(_world(), 1.71)
-    if after_100ms.reason != "hold_attack_empty":
-        raise AssertionError(f"cast_lock 结束 0.11s 不得直接 no_target: {after_100ms}")
+    near_end = combat.update(_world(), 1.68)
+    if near_end.reason != "hold_attack_empty":
+        raise AssertionError(f"cast_lock 结束 0.08s 仍在基础 hold 窗内: {near_end}")
+    no_clue = combat.update(_world(), 1.72)
+    if no_clue.reason != "no_target":
+        raise AssertionError(f"基础 hold 窗到期且无线索应正常交还 no_target: {no_clue}")
     # 近期 extrapolated 闪白线索刷新后，保留至延长窗口(cast_lock 0.6 + post 0.4 = 1.0s)。
     flashed = combat.update(
         _world([_monster(60.0, track_id=1, attackable=False)]), 1.78
@@ -2224,11 +2232,11 @@ def hold_attack_flash_recovery_buffer() -> str:
     expired = combat.update(_world(), 2.01)
     if expired.reason != "no_target":
         raise AssertionError(f"延长窗口结束且无线索应正常交还 no_target: {expired}")
-    return "真实配置 hold=0.9s/post=0.4s：cast_lock 后 0.1s 保持 hold_attack_empty；近期闪白线索保留至 1.0s 延长窗，过期正常 no_target"
+    return "真实配置 hold=0.7s/post=0.4s：cast_lock 后 0.08s 保持 hold_attack_empty，1.72s 无线索交还；近期闪白线索保留至 1.0s 延长窗，过期正常 no_target"
 
 
-def single_finisher_real_profile() -> str:
-    """真实默认配置启用低优先级单攻：单只残血怪由魔法双击补刀收尾而非 out_of_range。"""
+def real_config_baseline() -> str:
+    """真实默认配置基线：纯群攻 aoe_min_targets=1 遇怪即打；聚怪关闭且口径对齐；hold 回调。"""
     import json
 
     profile = json.loads(
@@ -2238,23 +2246,35 @@ def single_finisher_real_profile() -> str:
     )
     book = SkillBook.from_profile(profile)
     names = [skill.name for skill in book.skills]
-    if "群体治愈" not in names or "魔法双击" not in names:
-        raise AssertionError(f"真实默认配置应同时启用群攻与单攻补刀: {names}")
+    if names != ["群体治愈"]:
+        raise AssertionError(f"默认应只启用纯群攻 群体治愈（魔法双击禁用）: {names}")
     group = book.get("群体治愈")
-    magic = book.get("魔法双击")
-    if group.aoe_min_targets < 2:
-        raise AssertionError("群体治愈 aoe_min_targets 不得低于聚怪门槛 2")
-    if magic.priority > group.priority:
-        raise AssertionError("单攻补刀优先级不得高于群攻")
+    if group is None or int(group.aoe_min_targets) != 1:
+        raise AssertionError(f"群体治愈应为 aoe_min_targets=1: {group}")
     if any(skill.target_names for skill in book.skills):
         raise AssertionError("全局默认战斗配置不得写死地图专用 target_names")
-    combat = Combat(skills=book, params=load_combat_params())
+    cluster = profile["combat"]["clustering"]
+    if bool(cluster.get("enabled", True)):
+        raise AssertionError("纯 aoe_min_targets=1 基线应关闭聚怪，避免与 aoe_min_targets 倒挂")
+    if int(cluster.get("min_cluster_size", 0)) != int(group.aoe_min_targets):
+        raise AssertionError(
+            f"clustering.min_cluster_size={cluster.get('min_cluster_size')} 应与 aoe_min_targets={group.aoe_min_targets} 对齐"
+        )
+    params = load_combat_params()
+    if not (0.65 - 1e-9 <= float(params["hold_attack_sec"]) <= 0.70 + 1e-9):
+        raise AssertionError(f"hold_attack_sec 应回落到 0.65~0.70: {params['hold_attack_sec']}")
+    if params.get("hold_attack_post_lock_sec", 0.0) < 0.4 - 1e-9:
+        raise AssertionError("hold_attack_post_lock_sec 应保留 >=0.4s")
+    combat = Combat(skills=book, params=params)
     decision = combat.update(_world([_monster(60.0, track_id=1)]), 1.0)
-    if decision.request is None or decision.reason != "cast:魔法双击":
-        raise AssertionError(f"单怪应使用魔法双击补刀而非 out_of_range: {decision}")
-    if "ctrl" not in decision.request.keys:
-        raise AssertionError(f"单攻补刀应按已标定按键 ctrl 出招: {decision.request}")
-    return f"真实配置技能={names}；单怪自动 cast:魔法双击(ctrl) 收尾；默认 target_names 全空"
+    if decision.request is None or decision.reason != "cast:群体治愈":
+        raise AssertionError(f"单怪也应直接群体治愈而非 out_of_range: {decision}")
+    if "a" not in decision.request.keys:
+        raise AssertionError(f"群体治愈应按已标定按键 a 出招: {decision.request}")
+    return (
+        f"真实配置技能={names}；单怪直接 cast:群体治愈(a)；"
+        f"聚怪 disabled 且 min_cluster_size={cluster['min_cluster_size']}；hold={params['hold_attack_sec']}"
+    )
 
 
 def cluster_landing_low_value_boundary() -> str:
@@ -2626,6 +2646,199 @@ def dying_or_stale_does_not_refresh_clues() -> str:
     return "dying/dead 与过期框不刷新线索、不阻塞空落点确认；存活目标正常刷新"
 
 
+def _pure_aoe_profile(min_targets: int = 1) -> dict:
+    """纯群攻夹具：仅一个 aoe_only 技能，短射程/短扫描半径便于验证追怪兜底。"""
+    profile = _profile()
+    aoe = next(item for item in profile["combat"]["skills"] if item["name"] == "aoe")
+    skill = dict(aoe)
+    skill["enabled"] = True
+    skill["mode"] = "aoe_only"
+    skill["aoe_min_targets"] = int(min_targets)
+    skill["reach_x_px"] = 100.0
+    skill["behind_x_px"] = 100.0
+    profile["combat"]["skills"] = [skill]
+    profile["combat"]["aoe_scan_radius_px"] = 100.0
+    return profile
+
+
+def pure_aoe_chases_out_of_box() -> str:
+    """纯群攻 aoe_min_targets=1：同平台框外目标应短追；超程或门槛>1 仍不追。"""
+    combat = _combat(profile=_pure_aoe_profile(1))
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    # dx=230 在 AoE 框(±100)与扫描覆盖(100+100)外，但仍在 chase_range=320 内、同平台 dy=0。
+    decision = combat.update(_world([_monster(230.0, track_id=1)]), 1.0)
+    if decision.reason != "chase" or decision.request is None:
+        raise AssertionError(f"纯群攻 aoe_min_targets=1 应追框外近怪: {decision}")
+    if tuple(decision.request.keys) != ("right",):
+        raise AssertionError(f"追怪方向错误: {decision.request.keys}")
+
+    far = _combat(profile=_pure_aoe_profile(1))
+    far.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    far_decision = far.update(_world([_monster(400.0, track_id=1)]), 1.0)
+    if far_decision.reason != "out_of_range" or far_decision.active:
+        raise AssertionError(f"超出 chase_range 不得追: {far_decision}")
+
+    need2 = _combat(profile=_pure_aoe_profile(2))
+    need2.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    blocked = need2.update(_world([_monster(230.0, track_id=1)]), 1.0)
+    if blocked.reason != "out_of_range" or blocked.active:
+        raise AssertionError(f"aoe_min_targets>1 纯群攻不应追零散单怪: {blocked}")
+    return "纯群攻 aoe_min_targets=1 可追框外近怪；超 chase_range 或 aoe_min_targets>1 仍不追"
+
+
+def traveling_chase_after_cluster_none() -> str:
+    """移动途中聚怪返回 None 后：允许单目标策略下短追，而不是立刻 out_of_range。"""
+    section = {
+        "enabled": True,
+        "min_cluster_size": 3,
+        "window_half_width_px": 100.0,
+        "dy_min_px": -40.0,
+        "dy_max_px": 80.0,
+        "edge_margin_px": 36.0,
+        "switch_hysteresis_px": 35.0,
+        "min_gain_targets": 1,
+        "settle_hold_sec": 0.1,
+        "lure_budget_sec": 1.2,
+        "lure_cooldown_sec": 1.5,
+        "use_teleport": False,
+    }
+    profile = _pure_aoe_profile(1)
+    profile["combat"]["travel_allow_single_attack"] = True
+    one = [_monster(230.0, track_id=1)]
+
+    combat = _combat(profile=profile)
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(section)
+    combat.set_traveling(True)
+    decision = combat.update(_world(one), 1.0)
+    if decision.reason != "chase" or decision.request is None:
+        raise AssertionError(f"traveling 聚怪无簇后应短追同平台近怪: {decision}")
+    if tuple(decision.request.keys) != ("right",):
+        raise AssertionError(f"traveling 追怪方向错误: {decision.request.keys}")
+    if combat.runtime_state(1.0).get("clustering_diag") != "no_cluster":
+        raise AssertionError(
+            f"应确实经过聚怪 no_cluster 分支: {combat.runtime_state(1.0).get('clustering_diag')}"
+        )
+
+    # nav_rooted：关键发射/对齐阶段仍禁止追怪，直接交还。
+    rooted = _combat(profile=profile)
+    rooted.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    rooted.set_clustering_params(section)
+    rooted.set_traveling(True)
+    rooted.set_nav_rooted(True)
+    blocked = rooted.update(_world(one), 1.0)
+    if blocked.reason != "out_of_range" or blocked.active:
+        raise AssertionError(f"nav_rooted 时不得追怪: {blocked}")
+
+    # travel_allow_single_attack=False：保持原策略不开追。
+    off_profile = _pure_aoe_profile(1)
+    off_profile["combat"]["travel_allow_single_attack"] = False
+    off = _combat(profile=off_profile)
+    off.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    off.set_clustering_params(section)
+    off.set_traveling(True)
+    closed = off.update(_world(one), 1.0)
+    if closed.reason != "out_of_range" or closed.active:
+        raise AssertionError(f"关闭单目标停步后仍应交还 Patrol: {closed}")
+    return (
+        "traveling 且 travel_allow_single、非 nav_rooted：聚怪无簇后短追同平台近怪；"
+        "nav_rooted 或关闭单目标停步仍 out_of_range"
+    )
+
+
+def cluster_max_walk_tp_cooldown_short() -> str:
+    """max_walk 撞瞬移冷却只退避到瞬移恢复；landing_low_value 仍罚满长冷却。"""
+    section = {
+        "enabled": True,
+        "min_cluster_size": 3,
+        "window_half_width_px": 100.0,
+        "dy_min_px": -40.0,
+        "dy_max_px": 80.0,
+        "edge_margin_px": 36.0,
+        "switch_hysteresis_px": 35.0,
+        "min_gain_targets": 1,
+        "settle_hold_sec": 0.1,
+        "lure_budget_sec": 1.2,
+        "lure_cooldown_sec": 1.8,
+        "max_walk_cooldown_sec": 1.2,
+        "prefer_over_single": False,
+        "use_teleport": True,
+        "target_names": [],
+    }
+    tp_cfg = {
+        "enabled": True,
+        "key": "e",
+        "horizontal_dist_px": 130.0,
+        "min_confirm_dist_px": 40.0,
+        "press_sec": 0.05,
+        "press_min_sec": 0.05,
+        "press_max_sec": 0.05,
+        "confirm_sec": 0.25,
+        "cooldown_sec": 0.6,
+        "cooldown_min_sec": 0.6,
+        "cooldown_max_sec": 0.6,
+        "walk_edge_margin_px": 30.0,
+        "walk_min_dist_px": 105.0,
+        "walk_speed_scale_min": 0.8,
+        "walk_prefer_margin_px": 8.0,
+        "guard_sec": 0.35,
+        "direction_pre_hold_sec": 0.0,
+        "up_pre_hold_sec": 0.0,
+        "up_post_hold_sec": 0.0,
+    }
+    profile = _profile()
+    profile["combat"]["cluster_lure_max_walk_px"] = 40.0
+    near_cluster = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+
+    # 瞬移剩余冷却仅 0.3s：max_walk 只退避 0.3s，不得罚满 1.2s。
+    cooling = _combat(profile=profile)
+    cooling.set_platform_bounds(lambda plat_id: (0.0, 5000.0) if plat_id == 1 else None)
+    cooling.set_clustering_params(section)
+    cooling.set_teleport_config(tp_cfg)
+    cooling.set_teleport_available(True)
+    cooling.set_teleport_cooldown_remaining(1.0, 0.3)
+    cooling.update(_world(near_cluster), 1.0)
+    info = cooling.runtime_state(1.0)
+    if info.get("clustering_diag") != "max_walk":
+        raise AssertionError(f"应命中 max_walk 诊断: {info.get('clustering_diag')}")
+    extra = info.get("clustering_diag_extra") or {}
+    if extra.get("tp_skip") != "cooldown":
+        raise AssertionError(f"诊断应保留 tp_skip=cooldown: {extra}")
+    cd = float(info.get("clustering_cooldown_sec", 0.0))
+    if not (0.25 - 1e-6 <= cd <= 0.31 + 1e-6):
+        raise AssertionError(f"瞬移冷却碰撞应只退避到剩余冷却(~0.3s)，实际 {cd}")
+
+    # landing_low_value：非冷却类拒绝仍按 max_walk_cooldown_sec=1.2s 退避。
+    far_targets = [
+        _monster(500.0, track_id=1),
+        _monster(550.0, track_id=2),
+        _monster(600.0, track_id=3),
+    ]
+    landing = _combat(profile=profile)
+    landing.set_platform_bounds(lambda plat_id: (0.0, 5000.0) if plat_id == 1 else None)
+    landing.set_clustering_params(section)
+    landing.set_teleport_config(tp_cfg)
+    landing.set_teleport_available(True)
+    landing.update(_world(far_targets), 1.0)
+    l_info = landing.runtime_state(1.0)
+    if l_info.get("clustering_diag") != "max_walk":
+        raise AssertionError(f"远距无收益瞬移应回落到 max_walk: {l_info.get('clustering_diag')}")
+    l_extra = l_info.get("clustering_diag_extra") or {}
+    if l_extra.get("tp_skip") != "landing_low_value":
+        raise AssertionError(f"诊断应记录 landing_low_value: {l_extra}")
+    l_cd = float(l_info.get("clustering_cooldown_sec", 0.0))
+    if not (1.15 - 1e-6 <= l_cd <= 1.20 + 1e-6):
+        raise AssertionError(f"landing_low_value 仍应罚满 1.2s 长冷却，实际 {l_cd}")
+    return (
+        "max_walk 撞瞬移冷却仅退避到剩余冷却(0.3s，不罚满 1.2s)；"
+        "landing_low_value 仍按 max_walk_cooldown_sec=1.2s 退避"
+    )
+
+
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
     ("dying_clue", dying_or_stale_does_not_refresh_clues),
@@ -2647,7 +2860,10 @@ _OFFLINE_TESTS = (
     ("aoe_abort_no_cluster_tie", aoe_abort_does_not_chill_cluster),
     ("hold_post_lock_clue", hold_post_lock_requires_recent_clue),
     ("hold_attack_flash_buffer", hold_attack_flash_recovery_buffer),
-    ("single_finisher_real", single_finisher_real_profile),
+    ("real_baseline", real_config_baseline),
+    ("pure_aoe_chase", pure_aoe_chases_out_of_box),
+    ("traveling_chase", traveling_chase_after_cluster_none),
+    ("cluster_tp_cooldown", cluster_max_walk_tp_cooldown_short),
     ("cluster_landing_boundary", cluster_landing_low_value_boundary),
     ("flash_hold_no_damage", flash_hold_missing_damage_warning),
     ("cluster_teleport_min", cluster_teleport_min_targets_relaxed),

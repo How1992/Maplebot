@@ -434,6 +434,37 @@ def stale_result_discarded() -> str:
 # ---------------------------------------------------------------------------
 
 
+def clock_offset_same_timebase() -> str:
+    """packet.ts 与墙钟 clock() 存在固定偏移时，_poll 不误判结果过期丢帧。"""
+    stub = _StubLocalizer()
+    clock = _FakeClock(start=1000.0)
+    adapter = CvPlayerAdapter(_profile(), localizer=stub, clock=clock)
+    offset = -100.0  # 采集帧时间戳比墙钟慢 100s（例如采集源另一时间基）
+    adapter.start()
+    try:
+        adapter.observe(_packet(clock.now + offset), _frame())
+        _wait_result_frame(adapter, adapter.frame_id)
+        clock.advance(0.02)
+        fresh = _packet(clock.now + offset)
+        adapter.observe(fresh, _frame())
+        if adapter.dropped != 0:
+            raise AssertionError(f"时间基偏移下不得误判过期丢帧: dropped={adapter.dropped}")
+        if fresh.cv_player is None:
+            raise AssertionError("时间基偏移下本应有效的结果被丢弃")
+        # 结果保持窗同基判断；同基真正超龄仍必须丢弃。
+        _wait_result_frame(adapter, adapter.frame_id)
+        clock.advance(0.9)
+        stale = _packet(clock.now + offset)
+        adapter.observe(stale, _frame())
+        if stale.cv_player is not None or adapter.dropped < 1:
+            raise AssertionError(
+                f"同一时间基超龄结果仍应丢弃: cv={stale.cv_player} dropped={adapter.dropped}"
+            )
+    finally:
+        adapter.stop()
+    return "packet.ts 与 clock() 偏移 -100s 时不误丢帧；同时间基超龄仍正常丢弃"
+
+
 def lock_facing_non_blocking() -> str:
     idle = _StubLocalizer()
     idle_adapter = CvPlayerAdapter(_profile(), localizer=idle)
@@ -681,6 +712,7 @@ _OFFLINE_TESTS = (
     ("crosscheck", crosscheck_with_yolo),
     ("async", async_not_blocking),
     ("stale", stale_result_discarded),
+    ("clock_offset", clock_offset_same_timebase),
     ("lock", lock_facing_non_blocking),
     ("reset", reset_drops_inflight),
 )

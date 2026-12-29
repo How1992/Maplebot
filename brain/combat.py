@@ -898,6 +898,12 @@ class Combat:
             cluster = self._cluster_lure(world, targets, now)
             if cluster is not None:
                 return cluster
+            if traveling_exit and self._travel_allow_single and not self._nav_rooted:
+                # 移动途中允许为同平台有效目标短追（含纯群攻 aoe_min_targets==1），
+                # 不得因聚怪返回 None 就直接交还 Navigator；nav_rooted 关键发射窗仍禁止。
+                chase = self._chase(world, targets, now)
+                if chase is not None:
+                    return chase
             if traveling_exit:
                 # 聚怪不可用/冷却/无合格簇：移动途中不追怪/不 AoE 微调，交还 Patrol 推进。
                 self._clear_target()
@@ -1395,9 +1401,12 @@ class Combat:
         """
         if self._nav_rooted:
             return None
-        # 没有可用单体/共存回退技能时（纯群攻流派）不追击零散单怪：追过去也只能原地站桩/
+        # 没有可用单体/共存回退技能时（纯群攻流派）默认不追击零散单怪：追过去也只能原地站桩/
         # 空耗时间，交给 Patrol 继续移动到下一个 ≥aoe_min_targets 的怪簇更高效。
-        if not any(skill.mode in (MODE_SINGLE, MODE_COEXIST) for skill in self._skills.skills):
+        # 例外：群攻 aoe_min_targets==1 且冷却就绪时单怪也能一击命中，框外几十像素值得短追。
+        if not any(
+            skill.mode in (MODE_SINGLE, MODE_COEXIST) for skill in self._skills.skills
+        ) and not self._has_ready_single_target_aoe(now):
             return None
         if now < self._chase_abort_until:
             return None
@@ -1451,6 +1460,15 @@ class Combat:
         key = KEY_RIGHT if chosen.dx > 0 else KEY_LEFT
         request = KeyRequest(keys=(key,), priority=COMBAT, ttl=self._p["key_ttl_sec"])
         return self._decision(True, request, "chase", target=chosen)
+
+    def _has_ready_single_target_aoe(self, now: float) -> bool:
+        """纯群攻流派兜底：存在 aoe_min_targets<=1 且冷却就绪的群攻技能。"""
+        return any(
+            skill.mode == MODE_AOE
+            and int(skill.aoe_min_targets) <= 1
+            and float(now) >= float(self._cooldowns.get(skill.name, 0.0))
+            for skill in self._skills.skills
+        )
 
     def _chase_dy_band(self) -> tuple[float, float]:
         """追击的垂直带 (min, max)；配置优先，未配置时回退旧口径（框 + 24px 余量）。"""
@@ -2110,13 +2128,21 @@ class Combat:
             # 聚怪目标较远但瞬移不可用：放弃本次聚怪，只进入短冷却避免拖满整段
             # lure_cooldown_sec 造成后续有近距离簇时仍被长时间锁死。
             self._clear_cluster_transient()
-            self._cluster_abort_until = now + float(params.max_walk_cooldown_sec)
-            self._cluster_diag_reason = "max_walk"
             tp_skip = (
                 str(self._teleport_diag_reason or "-")
                 if params.use_teleport
                 else "use_teleport_off"
             )
+            cooldown_sec = float(params.max_walk_cooldown_sec)
+            if tp_skip == "cooldown":
+                # 瞬移只是暂时冷却（多数是 Navigator 刚用瞬移赶路）：只退避到瞬移恢复，
+                # 不罚满 max_walk_cooldown_sec，避免“赶路瞬移→聚怪撞冷却→长冷却→再赶路”循环。
+                cooldown_sec = min(
+                    cooldown_sec, self.teleport_cooldown_remaining(now)
+                )
+            if cooldown_sec > 0.0:
+                self._cluster_abort_until = now + cooldown_sec
+            self._cluster_diag_reason = "max_walk"
             self._cluster_diag_extra = {
                 "delta": round(float(delta), 1),
                 "max_walk": (

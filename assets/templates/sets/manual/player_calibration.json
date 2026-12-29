@@ -1,19 +1,19 @@
 {
-  "nametag_feet_offset_y": 1.0,
+  "nametag_feet_offset_y": 0.0,
   "feet_point": [
-    654,
-    408
+    670,
+    407
   ],
   "nametag_box": {
-    "x": 624,
+    "x": 634,
     "y": 407,
     "w": 64,
-    "h": 18
+    "h": 19
   },
   "version": 1,
   "client_size": [
     1366,
     768
   ],
-  "updated": "2026-12-29T00:32:36"
+  "updated": "2026-12-29T18:50:54"
 }

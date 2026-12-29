@@ -3138,6 +3138,8 @@ class BotRuntime:
                 action=step_action,
                 elapsed=round(float(self._step_preempt_elapsed), 2),
                 limit=round(float(preempt_limit), 2),
+                nav_state=nav_state_text or "-",
+                nav_reason=nav_result_reason or "-",
             )
         preempt_locked = self._combat_preempt_locked(
             step, nav_result_reason, nav_state_text, now
