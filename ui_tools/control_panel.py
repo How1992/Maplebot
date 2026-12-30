@@ -238,8 +238,14 @@ class ControlPanel(QtWidgets.QWidget):
             "gap_sec": 0.25,
             "cooldown_sec": 15.0,
         }
+        self._guard_rope_evade_config: dict[str, Any] = {}
+        self._guard_active_clear_config: dict[str, Any] = {}
         self._guard_active_clear_workflow: dict[str, Any] = {}
         self._guard_rope_ids: list[int] = []
+        self._guard_clear_step_index = -1
+        self._guard_clear_step_pages: dict[str, int] = {}
+        self._guard_clear_loading = False
+        self._guard_clear_editor_error = ""
         self._waypoint_table: QtWidgets.QTableWidget
         self._penalty_table: QtWidgets.QTableWidget
         self._blacklist_list: QtWidgets.QListWidget
@@ -2115,90 +2121,6 @@ class ControlPanel(QtWidgets.QWidget):
             guard_form.addRow(guard_labels[key], widget)
         global_body.addLayout(guard_form)
 
-        extra_card, extra_body = self._card(
-            "挂绳避险与主动消除",
-            "挂绳避险按当前地图拓扑动态选绳；主动消除为配置驱动非阻塞按键序列。",
-            effect="instant",
-        )
-        rope_row = QtWidgets.QHBoxLayout()
-        rope_row.setSpacing(SPACE_SM)
-        rope_enabled = self._check("挂绳避险", False)
-        self._guard_rope_enabled_check = rope_enabled
-        rope_row.addWidget(rope_enabled)
-        rope_row.addWidget(QtWidgets.QLabel("安全绳"))
-        rope_combo = QtWidgets.QComboBox()
-        rope_combo.setMinimumWidth(112)
-        rope_combo.addItem("自动", None)
-        self._guard_rope_select = rope_combo
-        rope_row.addWidget(rope_combo, 1)
-        rope_row.addWidget(QtWidgets.QLabel("Y位置"))
-        rope_y = self._spin(75.0, 5.0, 95.0, 1.0, 1)
-        rope_y.setSuffix("%")
-        rope_y.setToolTip("挂绳目标 Y 位置百分比（5~95），夹紧在绳顶/绳底内 4px")
-        self._guard_rope_y_spin = rope_y
-        rope_row.addWidget(rope_y)
-        extra_body.addLayout(rope_row)
-
-        active_row = QtWidgets.QHBoxLayout()
-        active_row.setSpacing(SPACE_SM)
-        active_enabled = self._check("主动消除防挂机", False)
-        self._guard_active_clear_enabled_check = active_enabled
-        active_row.addWidget(active_enabled)
-        active_badge = QtWidgets.QLabel("未启用")
-        active_badge.setStyleSheet(badge_style(_MUTED))
-        self._guard_active_clear_badge = active_badge
-        active_row.addWidget(active_badge)
-        active_row.addStretch(1)
-        extra_body.addLayout(active_row)
-
-        active_keys_row = QtWidgets.QHBoxLayout()
-        active_keys_row.setSpacing(SPACE_SM)
-        active_keys_row.addWidget(QtWidgets.QLabel("普通攻击键"))
-        attack_edit = self._line()
-        attack_edit.setMaximumWidth(64)
-        attack_edit.setPlaceholderText("a")
-        self._guard_attack_key_edit = attack_edit
-        active_keys_row.addWidget(attack_edit)
-        active_keys_row.addWidget(QtWidgets.QLabel("背包键"))
-        inventory_edit = self._line()
-        inventory_edit.setMaximumWidth(64)
-        inventory_edit.setPlaceholderText("i")
-        self._guard_inventory_key_edit = inventory_edit
-        active_keys_row.addWidget(inventory_edit)
-        active_keys_row.addStretch(1)
-        self._guard_test_clear_button = self._save_button(
-            self._post_test_guard_clear, "实测主动消除流程", "secondary"
-        )
-        self._guard_test_clear_btn = self._guard_test_clear_button
-        self._guard_rope_checkbox = rope_enabled
-        self._guard_rope_combo = rope_combo
-        self._guard_rope_y = rope_y
-        self._guard_active_clear_checkbox = active_enabled
-        self._guard_active_clear_status = active_badge
-        active_keys_row.addWidget(self._guard_test_clear_button)
-        extra_body.addLayout(active_keys_row)
-        extra_body.addWidget(
-            self._hint(
-                "主动消除时序：普通攻击 → 间隔 → 打开背包 → 间隔 → 关闭背包；"
-                "实测按钮仅投递 test_guard_clear 单向指令。"
-            )
-        )
-        self._guard_fields.update(
-            {
-                "rope_enabled": rope_enabled,
-                "rope_select": rope_combo,
-                "rope_y_pct": rope_y,
-                "active_clear_enabled": active_enabled,
-                "active_clear_attack_key": attack_edit,
-                "active_clear_inventory_key": inventory_edit,
-            }
-        )
-        rope_enabled.toggled.connect(self._sync_guard_extra_controls)
-        rope_combo.currentIndexChanged.connect(self._sync_guard_extra_controls)
-        active_enabled.toggled.connect(self._sync_guard_extra_controls)
-        attack_edit.textChanged.connect(self._sync_guard_extra_controls)
-        inventory_edit.textChanged.connect(self._sync_guard_extra_controls)
-
         rules_card, rules_body = self._card(
             "守卫规则",
             "按 priority 从高到低锁定主目标；双击单元格编辑基础字段，选中行后在下方编辑扩展字段。",
@@ -2218,7 +2140,17 @@ class ControlPanel(QtWidgets.QWidget):
         self._guard_rules_table.setHorizontalScrollMode(
             QtWidgets.QAbstractItemView.ScrollPerPixel
         )
-        self._guard_rules_table.setMinimumHeight(150)
+        self._guard_rules_table.setAlternatingRowColors(True)
+        self._guard_rules_table.setMinimumHeight(160)
+        for column, width in (
+            (0, 112),
+            (2, 66),
+            (3, 92),
+            (4, 92),
+            (5, 98),
+            (6, 92),
+        ):
+            self._guard_rules_table.setColumnWidth(column, width)
         self._polish_table(self._guard_rules_table)
         self._guard_rules_table.currentCellChanged.connect(
             self._on_guard_selection_changed
@@ -2229,8 +2161,10 @@ class ControlPanel(QtWidgets.QWidget):
         detail.setObjectName("subPanel")
         detail_layout = QtWidgets.QVBoxLayout(detail)
         detail_layout.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
-        detail_layout.setSpacing(6)
-        detail_layout.addWidget(self._hint("选中规则详情（扩展字段）"))
+        detail_layout.setSpacing(8)
+        detail_layout.addWidget(
+            self._hint("选中规则详情：识别字段、模板与按步骤执行的消除流程")
+        )
         detail_form = self._form()
         self._guard_detail_fields = {
             "yolo_classes": self._line(),
@@ -2266,13 +2200,16 @@ class ControlPanel(QtWidgets.QWidget):
         self._guard_template_pick_button = self._save_button(
             self._pick_guard_template_images, "选择图片...", "secondary"
         )
+        self._guard_template_pick_button.setMinimumWidth(92)
         self._guard_template_clear_button = self._save_button(
             self._clear_guard_templates, "清空模板", "ghost"
         )
+        self._guard_template_clear_button.setMinimumWidth(64)
         template_buttons.addWidget(self._guard_template_pick_button)
         template_buttons.addWidget(self._guard_template_clear_button)
         template_buttons.addStretch(1)
         detail_layout.addLayout(template_buttons)
+        self._build_guard_clear_steps_panel(detail_layout)
         rules_body.addWidget(detail)
         rules_body.addLayout(
             self._footer(
@@ -2290,7 +2227,6 @@ class ControlPanel(QtWidgets.QWidget):
 
         page.layout().addWidget(diag_card)
         page.layout().addWidget(global_card)
-        page.layout().addWidget(extra_card)
         page.layout().addWidget(rules_card)
         page.layout().addStretch(1)
         self._guard_reload_button = self._save_button(
@@ -2308,6 +2244,1300 @@ class ControlPanel(QtWidgets.QWidget):
     def _guard_split_list(value: Any) -> list[str]:
         raw = str(value or "").replace("，", ",")
         return [part.strip() for part in raw.split(",") if part.strip()]
+
+    # ---- 守卫规则：可视化解步骤流（clear_steps） -------------------------
+
+    def _build_guard_clear_steps_panel(self, parent_layout: QtWidgets.QVBoxLayout) -> None:
+        flow = QtWidgets.QFrame()
+        flow_layout = QtWidgets.QVBoxLayout(flow)
+        flow_layout.setContentsMargins(0, SPACE_SM, 0, 0)
+        flow_layout.setSpacing(8)
+        flow_layout.addWidget(
+            self._hint(
+                "消除流程：按当前选中守卫规则独立保存 clear_steps；步骤按顺序执行，留空则回退旧版主动消除。"
+            )
+        )
+
+        policy_form = self._form()
+        self._guard_clear_before_kill_check = self._check(
+            "击杀前先执行消除流程", False
+        )
+        policy_form.addRow(self._guard_clear_before_kill_check, full=True)
+        self._guard_clear_post_clear_combo = QtWidgets.QComboBox()
+        self._guard_clear_post_clear_combo.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
+        )
+        for text, value in (
+            ("继承", ""),
+            ("优先击杀", "kill_priority"),
+            ("规避", "evade"),
+            ("停手", "alert_pause"),
+        ):
+            self._guard_clear_post_clear_combo.addItem(text, value)
+        policy_form.addRow(
+            "消除后策略", self._guard_clear_post_clear_combo, full=True
+        )
+        flow_layout.addLayout(policy_form)
+
+        preset_row = QtWidgets.QHBoxLayout()
+        preset_row.setSpacing(SPACE_SM)
+        preset_label = QtWidgets.QLabel("预设模板")
+        preset_label.setMinimumWidth(56)
+        preset_row.addWidget(preset_label)
+        self._guard_clear_preset_combo = QtWidgets.QComboBox()
+        self._guard_clear_preset_combo.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
+        )
+        self._guard_clear_preset_combo.setSizeAdjustPolicy(
+            QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._guard_clear_preset_combo.setMinimumContentsLength(10)
+        for text, value, tooltip in (
+            (
+                "无流程",
+                "none",
+                "清空当前规则的消除步骤（保留 clear_before_kill 复选框设置）。",
+            ),
+            (
+                "点击模板 → 按键确认",
+                "click_confirm",
+                "预设 2 步：点击模板 → 按键确认。适用于点击交互物后再按确认键的流程。",
+            ),
+            (
+                "走到目标 → 丢物 → 攻击至消失",
+                "full_clear",
+                "预设 6 步：走到目标 → 按键打开背包 → 点击页签 → 拖拽丢物 → 按键关闭背包 → 攻击至消失。"
+                "可按需追加 wait_template 等待目标出现。",
+            ),
+        ):
+            self._guard_clear_preset_combo.addItem(text, value)
+            idx = self._guard_clear_preset_combo.count() - 1
+            self._guard_clear_preset_combo.setItemData(
+                idx, tooltip, QtCore.Qt.ToolTipRole
+            )
+        preset_row.addWidget(self._guard_clear_preset_combo, 1)
+        self._guard_clear_preset_button = self._save_button(
+            self._apply_guard_clear_preset, "应用预设", "secondary"
+        )
+        self._guard_clear_preset_button.setMinimumWidth(84)
+        preset_row.addWidget(self._guard_clear_preset_button)
+        flow_layout.addLayout(preset_row)
+        self._guard_clear_preset_desc_label = self._hint(
+            "选择预设后点击「应用预设」，只写入当前选中规则的 clear_steps。"
+        )
+        flow_layout.addWidget(self._guard_clear_preset_desc_label)
+        self._guard_clear_preset_combo.currentIndexChanged.connect(
+            self._on_guard_clear_preset_changed
+        )
+
+        test_row = QtWidgets.QHBoxLayout()
+        test_row.setSpacing(SPACE_SM)
+        test_row.addWidget(
+            self._hint("测试将按当前步骤在游戏内执行（无需先保存）"), 1
+        )
+        self._guard_clear_test_button = self._save_button(
+            self._test_guard_clear_steps, "测试步骤流程", "secondary"
+        )
+        self._guard_clear_test_btn = self._guard_clear_test_button
+        self._guard_clear_test_button.setMinimumWidth(112)
+        self._guard_clear_test_button.setToolTip(
+            "直接按当前界面的步骤在游戏内执行一次（无需先保存）。"
+            "执行期间暂停、急停、人工接管或 Safety 抢权会立即中断。"
+        )
+        test_row.addWidget(self._guard_clear_test_button)
+        flow_layout.addLayout(test_row)
+
+        self._guard_clear_steps_table = QtWidgets.QTableWidget(0, 4)
+        self._guard_clear_table = self._guard_clear_steps_table
+        self._guard_clear_steps_table.setHorizontalHeaderLabels(
+            ["顺序", "类型", "参数摘要", "超时(s)"]
+        )
+        self._guard_clear_steps_table.setEditTriggers(
+            QtWidgets.QAbstractItemView.NoEditTriggers
+        )
+        self._guard_clear_steps_table.setSelectionBehavior(
+            QtWidgets.QAbstractItemView.SelectRows
+        )
+        self._guard_clear_steps_table.setSelectionMode(
+            QtWidgets.QAbstractItemView.SingleSelection
+        )
+        self._guard_clear_steps_table.setAlternatingRowColors(True)
+        header = self._guard_clear_steps_table.horizontalHeader()
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
+        header.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeToContents)
+        self._guard_clear_steps_table.setMinimumHeight(120)
+        self._polish_table(self._guard_clear_steps_table)
+        self._guard_clear_steps_table.currentCellChanged.connect(
+            self._on_guard_clear_step_selected
+        )
+        flow_layout.addWidget(self._guard_clear_steps_table)
+
+        step_types = (
+            "move_to",
+            "press_key",
+            "wait_template",
+            "click_template",
+            "drag_item_drop",
+            "attack_until_gone",
+            "wait",
+        )
+
+        add_row = QtWidgets.QHBoxLayout()
+        add_row.setSpacing(SPACE_SM)
+        add_label = QtWidgets.QLabel("新增步骤类型")
+        add_label.setMinimumWidth(72)
+        add_row.addWidget(add_label)
+        self._guard_clear_add_type_combo = QtWidgets.QComboBox()
+        self._guard_clear_add_type_combo.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
+        )
+        for step_type in step_types:
+            self._guard_clear_add_type_combo.addItem(
+                active_clear_phase_label(step_type), step_type
+            )
+        add_row.addWidget(self._guard_clear_add_type_combo, 1)
+        self._guard_clear_add_button = self._save_button(
+            self._add_guard_clear_step, "+ 添加步骤", "secondary"
+        )
+        self._guard_clear_add_button.setMinimumWidth(92)
+        add_row.addWidget(self._guard_clear_add_button)
+        flow_layout.addLayout(add_row)
+
+        type_row = QtWidgets.QHBoxLayout()
+        type_row.setSpacing(SPACE_SM)
+        selected_label = QtWidgets.QLabel("选中步骤类型")
+        selected_label.setMinimumWidth(72)
+        type_row.addWidget(selected_label)
+        self._guard_clear_step_type_combo = QtWidgets.QComboBox()
+        self._guard_clear_step_type_combo.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
+        )
+        for step_type in step_types:
+            self._guard_clear_step_type_combo.addItem(
+                active_clear_phase_label(step_type), step_type
+            )
+        self._guard_clear_step_type_combo.setEnabled(False)
+        self._guard_clear_step_type_combo.currentIndexChanged.connect(
+            self._on_guard_clear_step_type_changed
+        )
+        type_row.addWidget(self._guard_clear_step_type_combo, 1)
+        flow_layout.addLayout(type_row)
+
+        step_buttons = QtWidgets.QHBoxLayout()
+        step_buttons.setSpacing(SPACE_SM)
+        step_buttons.addStretch(1)
+        self._guard_clear_up_button = self._save_button(
+            lambda: self._move_guard_clear_step(-1), "上移", "ghost"
+        )
+        self._guard_clear_down_button = self._save_button(
+            lambda: self._move_guard_clear_step(1), "下移", "ghost"
+        )
+        self._guard_clear_delete_button = self._save_button(
+            self._delete_guard_clear_step, "删除步骤", "ghostDanger"
+        )
+        self._guard_clear_up_button.setMinimumWidth(64)
+        self._guard_clear_down_button.setMinimumWidth(64)
+        self._guard_clear_delete_button.setMinimumWidth(88)
+        step_buttons.addWidget(self._guard_clear_up_button)
+        step_buttons.addWidget(self._guard_clear_down_button)
+        step_buttons.addWidget(self._guard_clear_delete_button)
+        flow_layout.addLayout(step_buttons)
+
+        self._guard_clear_editor_stack = QtWidgets.QStackedWidget()
+        self._guard_clear_editor_stack.setMinimumHeight(230)
+        blank = QtWidgets.QLabel("请选择或添加一个步骤后编辑参数")
+        blank.setAlignment(QtCore.Qt.AlignCenter)
+        blank.setStyleSheet(f"color:{_MUTED};")
+        self._guard_clear_editor_stack.addWidget(blank)
+        self._guard_clear_page_controls: dict[str, dict[str, QtWidgets.QWidget]] = {}
+        self._guard_clear_step_pages: dict[str, int] = {}
+        self._build_guard_clear_editor_pages()
+        self._guard_clear_editor_stack.setEnabled(False)
+        flow_layout.addWidget(self._guard_clear_editor_stack)
+        parent_layout.addWidget(flow)
+
+        self._guard_clear_before_kill_check.toggled.connect(
+            self._on_guard_clear_editor_changed
+        )
+        self._guard_clear_post_clear_combo.currentIndexChanged.connect(
+            self._on_guard_clear_editor_changed
+        )
+        self._on_guard_clear_preset_changed()
+
+    def _build_guard_clear_editor_pages(self) -> None:
+        stack = self._guard_clear_editor_stack
+        pages = self._guard_clear_page_controls
+        indices = self._guard_clear_step_pages
+
+        def make_page(step_type: str):
+            page = QtWidgets.QWidget()
+            form = self._form()
+            page_layout = QtWidgets.QVBoxLayout(page)
+            page_layout.setContentsMargins(0, 0, 0, 0)
+            page_layout.addLayout(form)
+            stack.addWidget(page)
+            indices[step_type] = stack.indexOf(page)
+            controls: dict[str, QtWidgets.QWidget] = {}
+            pages[step_type] = controls
+            return form, controls
+
+        def add_template_row(form, controls, key: str, caption: str):
+            edit = self._line()
+            edit.setMinimumHeight(30)
+            edit.setSizePolicy(
+                QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
+            )
+            pick = self._save_button(
+                lambda _checked=False, line=edit: self._pick_clear_template_path(line),
+                "选择图片...",
+                "secondary",
+            )
+            pick.setMinimumWidth(92)
+            pick.setMaximumWidth(104)
+            clear = self._save_button(
+                lambda _checked=False, line=edit: line.setText(""),
+                "清空",
+                "ghost",
+            )
+            clear.setMinimumWidth(52)
+            clear.setMaximumWidth(60)
+            container = QtWidgets.QWidget()
+            row = QtWidgets.QHBoxLayout(container)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(SPACE_SM)
+            row.addWidget(edit, 1)
+            row.addWidget(pick)
+            row.addWidget(clear)
+            form.addRow(caption, container, full=True)
+            controls[key] = edit
+            edit.textChanged.connect(self._on_guard_clear_editor_changed)
+            return edit
+
+        def add_timeout(form, controls, default: float, *, key="timeout_sec", caption="超时（秒）"):
+            spin = self._spin(default, 0.1, 600.0, 0.1, 2)
+            spin.valueChanged.connect(self._on_guard_clear_editor_changed)
+            form.addRow(caption, spin)
+            controls[key] = spin
+            return spin
+
+        # move_to
+        form, controls = make_page("move_to")
+        map_edit = self._line()
+        map_edit.setPlaceholderText("地图 ID，例如 100000000")
+        map_edit.textChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("地图 ID", map_edit)
+        controls["map_id"] = map_edit
+        plat_edit = self._line()
+        plat_edit.setPlaceholderText("平台 ID；留空表示不限平台（需校验 Y 容差）")
+        plat_edit.textChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("目标平台 ID", plat_edit)
+        controls["target_plat_id"] = plat_edit
+        tx = self._spin(0.0, -100000.0, 100000.0, 1.0, 2)
+        ty = self._spin(0.0, -100000.0, 100000.0, 1.0, 2)
+        tol = self._spin(25.0, 0.0, 500.0, 1.0, 2)
+        tx.valueChanged.connect(self._on_guard_clear_editor_changed)
+        ty.valueChanged.connect(self._on_guard_clear_editor_changed)
+        tol.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("目标 X", tx)
+        form.addRow("目标 Y", ty)
+        form.addRow("到达容差（px）", tol)
+        controls["target_x"] = tx
+        controls["target_y"] = ty
+        controls["arrive_tol_px"] = tol
+        settle_sec = self._spin(0.25, 0.0, 10.0, 0.05, 2)
+        settle_vx = self._spin(15.0, 0.0, 1000.0, 1.0, 1)
+        settle_vy = self._spin(25.0, 0.0, 1000.0, 1.0, 1)
+        settle_sec.valueChanged.connect(self._on_guard_clear_editor_changed)
+        settle_vx.valueChanged.connect(self._on_guard_clear_editor_changed)
+        settle_vy.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("停稳确认（秒）", settle_sec)
+        form.addRow("停稳水平速度≤（px/s）", settle_vx)
+        form.addRow("停稳垂直速度≤（px/s）", settle_vy)
+        controls["settle_sec"] = settle_sec
+        controls["settle_vx_px"] = settle_vx
+        controls["settle_vy_px"] = settle_vy
+        add_timeout(form, controls, 10.0)
+        self._guard_clear_fill_current_button = self._save_button(
+            self._fill_guard_clear_move_to_current,
+            "填入当前角色坐标",
+            "secondary",
+        )
+        form.addRow("", self._guard_clear_fill_current_button, full=True)
+
+        # press_key
+        form, controls = make_page("press_key")
+        key_edit = self._line()
+        key_edit.setPlaceholderText("单键，例如 a / i / enter")
+        key_edit.textChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("按键", key_edit)
+        controls["key"] = key_edit
+        press = self._spin(0.08, 0.001, 10.0, 0.01, 3)
+        gap = self._spin(0.25, 0.0, 10.0, 0.01, 2)
+        press.valueChanged.connect(self._on_guard_clear_editor_changed)
+        gap.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("按住（秒）", press)
+        form.addRow("间隔（秒）", gap)
+        controls["press_sec"] = press
+        controls["gap_sec"] = gap
+        add_timeout(form, controls, 2.0)
+
+        # wait_template
+        form, controls = make_page("wait_template")
+        add_template_row(form, controls, "template_path", "等待模板")
+        threshold = self._spin(0.75, 0.0, 1.0, 0.01, 2)
+        threshold.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("匹配阈值", threshold)
+        controls["threshold"] = threshold
+        add_timeout(form, controls, 3.0)
+
+        # click_template
+        form, controls = make_page("click_template")
+        add_template_row(form, controls, "template_path", "点击模板")
+        threshold = self._spin(0.75, 0.0, 1.0, 0.01, 2)
+        threshold.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("匹配阈值", threshold)
+        controls["threshold"] = threshold
+        button_combo = QtWidgets.QComboBox()
+        button_combo.addItem("左键", "left")
+        button_combo.addItem("右键", "right")
+        button_combo.currentIndexChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("鼠标按键", button_combo)
+        controls["button"] = button_combo
+        count = self._int_spin(1, 1, 100)
+        count.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("点击次数", count)
+        controls["count"] = count
+        offset = self._line()
+        offset.setPlaceholderText("dx,dy（可选，相对模板中心像素偏移）")
+        offset.textChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("点击偏移", offset)
+        controls["offset"] = offset
+        add_timeout(form, controls, 3.0)
+
+        # drag_item_drop
+        form, controls = make_page("drag_item_drop")
+        add_template_row(form, controls, "item_template", "物品模板")
+        threshold = self._spin(0.75, 0.0, 1.0, 0.01, 2)
+        threshold.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("匹配阈值", threshold)
+        controls["threshold"] = threshold
+        drag_dx = self._spin(160.0, -4095.0, 4095.0, 1.0, 1)
+        drag_dy = self._spin(0.0, -4095.0, 4095.0, 1.0, 1)
+        drag_dx.valueChanged.connect(self._on_guard_clear_editor_changed)
+        drag_dy.valueChanged.connect(self._on_guard_clear_editor_changed)
+        drag_dx.setToolTip("点击物品后，鼠标从物品位置水平移动的像素距离（正值向右）")
+        drag_dy.setToolTip("点击物品后，鼠标从物品位置垂直移动的像素距离（正值向下）")
+        form.addRow("水平移动距离（px）", drag_dx)
+        form.addRow("垂直移动距离（px）", drag_dy)
+        controls["drag_dx"] = drag_dx
+        controls["drag_dy"] = drag_dy
+        popup_delay = self._spin(0.10, 0.0, 5.0, 0.01, 2)
+        popup_delay.valueChanged.connect(self._on_guard_clear_editor_changed)
+        popup_delay.setToolTip("第二次点击后等待数量弹窗出现的时长（不识别弹窗模板时使用）")
+        form.addRow("弹窗输入延迟（秒）", popup_delay)
+        controls["popup_delay_sec"] = popup_delay
+        add_template_row(
+            form,
+            controls,
+            "quantity_popup_template",
+            "数量弹窗模板（可选）",
+        )
+        drop_count = self._int_spin(1, 1, 999)
+        drop_count.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("丢弃数量", drop_count)
+        controls["drop_count"] = drop_count
+        confirm = self._line()
+        confirm.setPlaceholderText("例如 enter")
+        confirm.textChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("弹窗确认键", confirm)
+        controls["confirm_key"] = confirm
+        add_timeout(form, controls, 5.0)
+
+        # attack_until_gone
+        form, controls = make_page("attack_until_gone")
+        attack_key = self._line()
+        attack_key.setPlaceholderText("例如 a")
+        attack_key.textChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("攻击键", attack_key)
+        controls["attack_key"] = attack_key
+        add_template_row(form, controls, "target_template", "目标模板（可选）")
+        threshold = self._spin(0.75, 0.0, 1.0, 0.01, 2)
+        threshold.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("匹配阈值", threshold)
+        controls["threshold"] = threshold
+        missing = self._int_spin(4, 1, 120)
+        missing.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("连续消失确认帧数", missing)
+        controls["missing_frames"] = missing
+        missing_sec = self._spin(0.8, 0.0, 60.0, 0.1, 2)
+        missing_sec.valueChanged.connect(self._on_guard_clear_editor_changed)
+        missing_sec.setToolTip(
+            "目标模板消失需持续超过该时长才停手，避免攻击特效短暂遮挡导致提前结束"
+        )
+        form.addRow("消失确认时长（秒）", missing_sec)
+        controls["missing_confirm_sec"] = missing_sec
+        press = self._spin(0.08, 0.001, 10.0, 0.01, 3)
+        gap = self._spin(0.25, 0.0, 10.0, 0.01, 2)
+        press.valueChanged.connect(self._on_guard_clear_editor_changed)
+        gap.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("按住（秒）", press)
+        form.addRow("间隔（秒）", gap)
+        controls["press_sec"] = press
+        controls["gap_sec"] = gap
+        add_timeout(form, controls, 4.0)
+
+        # wait
+        form, controls = make_page("wait")
+        duration = self._spin(1.0, 0.0, 600.0, 0.1, 2)
+        duration.valueChanged.connect(self._on_guard_clear_editor_changed)
+        form.addRow("持续时间（秒）", duration)
+        controls["duration_sec"] = duration
+
+        # 统一清内部控件高度/横向伸缩，避免不同步骤表单选项大小不一。
+        for page_controls in pages.values():
+            for widget in page_controls.values():
+                if isinstance(
+                    widget,
+                    (
+                        QtWidgets.QLineEdit,
+                        QtWidgets.QComboBox,
+                        QtWidgets.QSpinBox,
+                        QtWidgets.QDoubleSpinBox,
+                    ),
+                ):
+                    widget.setMinimumHeight(30)
+                if isinstance(widget, (QtWidgets.QLineEdit, QtWidgets.QComboBox)):
+                    widget.setSizePolicy(
+                        QtWidgets.QSizePolicy.Expanding,
+                        QtWidgets.QSizePolicy.Fixed,
+                    )
+
+    def _current_guard_rule_meta(self) -> dict[str, Any] | None:
+        row = self._guard_detail_row
+        if 0 <= row < len(self._guard_rule_meta):
+            return self._guard_rule_meta[row]
+        return None
+
+    def _current_guard_clear_steps(self) -> list[dict[str, Any]] | None:
+        meta = self._current_guard_rule_meta()
+        if meta is None:
+            return None
+        steps = meta.setdefault("clear_steps", [])
+        if not isinstance(steps, list):
+            steps = [dict(step) for step in (steps or ()) if isinstance(step, dict)]
+            meta["clear_steps"] = steps
+        return steps
+
+    @staticmethod
+    def _guard_clear_float_text(value: float) -> str:
+        try:
+            return f"{float(value):g}"
+        except (TypeError, ValueError):
+            return ""
+
+    @staticmethod
+    def _guard_clear_pair_text(value: Any) -> str:
+        if isinstance(value, (list, tuple)) and len(value) >= 2:
+            try:
+                return f"{float(value[0]):g}, {float(value[1]):g}"
+            except (TypeError, ValueError):
+                return ""
+        return ""
+
+    @staticmethod
+    def _guard_clear_parse_pair(text: str) -> list[float]:
+        raw = str(text or "").replace("，", ",").strip()
+        if not raw:
+            return []
+        parts = [part.strip() for part in raw.split(",") if part.strip()]
+        if len(parts) != 2:
+            raise ValueError(f"偏移必须是 dx,dy 两个数字: {text!r}")
+        try:
+            return [float(parts[0]), float(parts[1])]
+        except ValueError as exc:
+            raise ValueError(f"偏移必须是数字: {text!r}") from exc
+
+    def _refresh_guard_clear_steps_table(self, select_index: int | None = None) -> None:
+        table = self._guard_clear_steps_table
+        steps = self._current_guard_clear_steps() or []
+        if select_index is None:
+            select_index = self._guard_clear_step_index
+        self._guard_clear_loading = True
+        try:
+            table.blockSignals(True)
+            table.setRowCount(len(steps))
+            for row, step in enumerate(steps):
+                order = QtWidgets.QTableWidgetItem(str(row + 1))
+                type_item = QtWidgets.QTableWidgetItem(
+                    active_clear_phase_label(str(step.get("type") or ""))
+                )
+                type_item.setToolTip(str(step.get("type") or ""))
+                summary_item = QtWidgets.QTableWidgetItem(
+                    self._guard_clear_step_summary(step)
+                )
+                timeout_value = step.get(
+                    "duration_sec" if step.get("type") == "wait" else "timeout_sec",
+                    0.0,
+                )
+                timeout_item = QtWidgets.QTableWidgetItem(
+                    self._guard_clear_float_text(timeout_value)
+                )
+                for column, item in enumerate(
+                    (order, type_item, summary_item, timeout_item)
+                ):
+                    item.setTextAlignment(QtCore.Qt.AlignCenter)
+                    table.setItem(row, column, item)
+            if not steps:
+                self._guard_clear_step_index = -1
+                table.clearSelection()
+                table.blockSignals(False)
+            else:
+                selected = max(0, min(len(steps) - 1, int(select_index)))
+                self._guard_clear_step_index = selected
+                table.setCurrentCell(selected, 0)
+                table.selectRow(selected)
+                table.blockSignals(False)
+        finally:
+            self._guard_clear_loading = False
+        if not steps:
+            self._guard_clear_editor_stack.setEnabled(False)
+            self._guard_clear_editor_stack.setCurrentIndex(0)
+            self._guard_clear_step_type_combo.setEnabled(False)
+            return
+        self._load_guard_clear_step_editor(self._guard_clear_step_index)
+
+    @staticmethod
+    def _guard_clear_step_summary(step: dict[str, Any]) -> str:
+        stype = str(step.get("type") or "")
+
+        def _base(path_value: Any) -> str:
+            text = str(path_value or "").strip()
+            return Path(text).name if text else "未配置模板"
+
+        if stype == "move_to":
+            targets = step.get("targets_by_map") or {}
+            parts: list[str] = []
+            if isinstance(targets, dict):
+                for map_key, target in list(targets.items())[:2]:
+                    if not isinstance(target, dict):
+                        continue
+                    plat = target.get("target_plat_id")
+                    plat_text = "不限平台" if plat is None else f"P{plat}"
+                    parts.append(
+                        f"地图 {map_key} {plat_text} "
+                        f"x={ControlPanel._guard_clear_float_text(target.get('target_x', 0))} "
+                        f"y={ControlPanel._guard_clear_float_text(target.get('target_y', 0))} "
+                        f"容差{ControlPanel._guard_clear_float_text(target.get('arrive_tol_px', 25))} "
+                        f"停稳{ControlPanel._guard_clear_float_text(step.get('settle_sec', 0.25))}s"
+                    )
+            return "；".join(parts) or "未配置目标地图"
+        if stype == "press_key":
+            return (
+                f"按键 {step.get('key', '')} "
+                f"按住{ControlPanel._guard_clear_float_text(step.get('press_sec', 0.08))}s "
+                f"间隔{ControlPanel._guard_clear_float_text(step.get('gap_sec', 0.25))}s"
+            )
+        if stype == "wait_template":
+            return (
+                f"模板 {_base(step.get('template_path'))} "
+                f"阈值{ControlPanel._guard_clear_float_text(step.get('threshold', 0.75))}"
+            )
+        if stype == "click_template":
+            return (
+                f"模板 {_base(step.get('template_path'))} "
+                f"{step.get('button', 'left')} x{int(step.get('count', 1) or 1)} "
+                f"阈值{ControlPanel._guard_clear_float_text(step.get('threshold', 0.75))}"
+            )
+        if stype == "drag_item_drop":
+            return (
+                f"物品 {_base(step.get('item_template'))} "
+                f"移动({ControlPanel._guard_clear_float_text(step.get('drag_dx', 0.0))},"
+                f"{ControlPanel._guard_clear_float_text(step.get('drag_dy', 0.0))})px "
+                f"数量{int(step.get('drop_count', 1) or 1)} 确认{step.get('confirm_key', 'enter')}"
+            )
+        if stype == "attack_until_gone":
+            target = str(step.get("target_template") or "").strip()
+            target_text = _base(target) if target else "无目标模板"
+            return (
+                f"攻击 {step.get('attack_key', '')} {target_text} "
+                f"消失{int(step.get('missing_frames', 4) or 4)}帧"
+            )
+        if stype == "wait":
+            return f"持续 {ControlPanel._guard_clear_float_text(step.get('duration_sec', 0))}s"
+        return stype
+
+    def _load_guard_clear_step_editor(self, index: int) -> None:
+        steps = self._current_guard_clear_steps() or []
+        if index < 0 or index >= len(steps):
+            self._guard_clear_editor_stack.setEnabled(False)
+            self._guard_clear_editor_stack.setCurrentIndex(0)
+            self._guard_clear_step_type_combo.setEnabled(False)
+            return
+        step = steps[index]
+        stype = str(step.get("type") or "")
+        page_index = self._guard_clear_step_pages.get(stype)
+        controls = self._guard_clear_page_controls.get(stype) or {}
+        if page_index is None or not controls:
+            self._guard_clear_editor_stack.setEnabled(False)
+            self._guard_clear_editor_stack.setCurrentIndex(0)
+            self._guard_clear_step_type_combo.setEnabled(False)
+            return
+        self._guard_clear_loading = True
+        try:
+            for widget in controls.values():
+                widget.blockSignals(True)
+            if stype == "move_to":
+                targets = step.get("targets_by_map") or {}
+                if not isinstance(targets, dict):
+                    targets = {}
+                map_id = getattr(self, "_map_id", None)
+                chosen_key = ""
+                if map_id is not None and str(map_id) in targets:
+                    chosen_key = str(map_id)
+                elif targets:
+                    chosen_key = str(next(iter(targets.keys())))
+                target = targets.get(chosen_key) if chosen_key else {}
+                if not isinstance(target, dict):
+                    target = {}
+                controls["map_id"].setText(chosen_key)
+                plat_raw = target.get("target_plat_id")
+                controls["target_plat_id"].setText(
+                    "" if plat_raw is None else str(plat_raw)
+                )
+                controls["target_x"].setValue(
+                    _as_float(target.get("target_x", 0.0), 0.0)
+                )
+                controls["target_y"].setValue(
+                    _as_float(target.get("target_y", 0.0), 0.0)
+                )
+                controls["arrive_tol_px"].setValue(
+                    _as_float(target.get("arrive_tol_px", 25.0), 25.0)
+                )
+                controls["settle_sec"].setValue(
+                    _as_float(step.get("settle_sec", 0.25), 0.25)
+                )
+                controls["settle_vx_px"].setValue(
+                    _as_float(step.get("settle_vx_px", 15.0), 15.0)
+                )
+                controls["settle_vy_px"].setValue(
+                    _as_float(step.get("settle_vy_px", 25.0), 25.0)
+                )
+            elif stype == "press_key":
+                controls["key"].setText(str(step.get("key") or ""))
+                controls["press_sec"].setValue(
+                    _as_float(step.get("press_sec", 0.08), 0.08)
+                )
+                controls["gap_sec"].setValue(
+                    _as_float(step.get("gap_sec", 0.25), 0.25)
+                )
+            elif stype == "wait_template":
+                controls["template_path"].setText(
+                    str(step.get("template_path") or "")
+                )
+                controls["threshold"].setValue(
+                    _as_float(step.get("threshold", 0.75), 0.75)
+                )
+            elif stype == "click_template":
+                controls["template_path"].setText(
+                    str(step.get("template_path") or "")
+                )
+                controls["threshold"].setValue(
+                    _as_float(step.get("threshold", 0.75), 0.75)
+                )
+                button_value = str(step.get("button", "left") or "left")
+                idx = controls["button"].findData(button_value)
+                controls["button"].setCurrentIndex(max(0, idx))
+                controls["count"].setValue(
+                    max(1, _as_int(step.get("count", 1), 1))
+                )
+                controls["offset"].setText(
+                    self._guard_clear_pair_text(step.get("offset"))
+                )
+            elif stype == "drag_item_drop":
+                controls["item_template"].setText(
+                    str(step.get("item_template") or "")
+                )
+                controls["threshold"].setValue(
+                    _as_float(step.get("threshold", 0.75), 0.75)
+                )
+                controls["drag_dx"].setValue(
+                    _as_float(step.get("drag_dx", 0.0), 0.0)
+                )
+                controls["drag_dy"].setValue(
+                    _as_float(step.get("drag_dy", 0.0), 0.0)
+                )
+                controls["popup_delay_sec"].setValue(
+                    _as_float(step.get("popup_delay_sec", 0.10), 0.10)
+                )
+                controls["quantity_popup_template"].setText(
+                    str(step.get("quantity_popup_template") or "")
+                )
+                controls["drop_count"].setValue(
+                    max(1, _as_int(step.get("drop_count", 1), 1))
+                )
+                controls["confirm_key"].setText(
+                    str(step.get("confirm_key") or "enter")
+                )
+            elif stype == "attack_until_gone":
+                controls["attack_key"].setText(
+                    str(step.get("attack_key") or "")
+                )
+                controls["target_template"].setText(
+                    str(step.get("target_template") or "")
+                )
+                controls["threshold"].setValue(
+                    _as_float(step.get("threshold", 0.75), 0.75)
+                )
+                controls["missing_frames"].setValue(
+                    max(1, _as_int(step.get("missing_frames", 4), 4))
+                )
+                controls["missing_confirm_sec"].setValue(
+                    _as_float(step.get("missing_confirm_sec", 0.8), 0.8)
+                )
+                controls["press_sec"].setValue(
+                    _as_float(step.get("press_sec", 0.08), 0.08)
+                )
+                controls["gap_sec"].setValue(
+                    _as_float(step.get("gap_sec", 0.25), 0.25)
+                )
+            elif stype == "wait":
+                controls["duration_sec"].setValue(
+                    _as_float(step.get("duration_sec", 1.0), 1.0)
+                )
+            if "timeout_sec" in controls:
+                default_timeout = 10.0 if stype == "move_to" else 3.0
+                controls["timeout_sec"].setValue(
+                    _as_float(
+                        step.get("timeout_sec", default_timeout),
+                        default_timeout,
+                    )
+                )
+            type_combo = self._guard_clear_step_type_combo
+            type_combo.blockSignals(True)
+            type_idx = type_combo.findData(stype)
+            type_combo.setCurrentIndex(max(0, type_idx))
+            type_combo.blockSignals(False)
+        finally:
+            for widget in controls.values():
+                widget.blockSignals(False)
+            self._guard_clear_loading = False
+        self._guard_clear_editor_stack.setEnabled(True)
+        self._guard_clear_editor_stack.setCurrentIndex(page_index)
+        self._guard_clear_step_type_combo.setEnabled(True)
+
+    def _sync_guard_clear_editor_to_model(self) -> None:
+        if self._guard_clear_loading:
+            return
+        steps = self._current_guard_clear_steps()
+        if steps is None:
+            return
+        index = self._guard_clear_step_index
+        if index < 0 or index >= len(steps):
+            return
+        step = steps[index]
+        stype = str(step.get("type") or "")
+        controls = self._guard_clear_page_controls.get(stype) or {}
+        if not controls:
+            return
+        self._guard_clear_editor_error = ""
+        try:
+            if stype == "move_to":
+                map_key = str(controls["map_id"].text() or "").strip()
+                plat_text = str(controls["target_plat_id"].text() or "").strip()
+                if plat_text:
+                    target_plat_id: int | None = int(float(plat_text))
+                else:
+                    target_plat_id = None
+                targets = step.get("targets_by_map")
+                if not isinstance(targets, dict):
+                    targets = {}
+                if map_key:
+                    targets[map_key] = {
+                        "target_plat_id": target_plat_id,
+                        "target_x": float(controls["target_x"].value()),
+                        "target_y": float(controls["target_y"].value()),
+                        "arrive_tol_px": float(controls["arrive_tol_px"].value()),
+                    }
+                elif not targets:
+                    map_key = str(getattr(self, "_map_id", "") or "")
+                    if map_key:
+                        targets[map_key] = {
+                            "target_plat_id": target_plat_id,
+                            "target_x": float(controls["target_x"].value()),
+                            "target_y": float(controls["target_y"].value()),
+                            "arrive_tol_px": float(controls["arrive_tol_px"].value()),
+                        }
+                step["targets_by_map"] = targets
+                step["settle_sec"] = float(controls["settle_sec"].value())
+                step["settle_vx_px"] = float(controls["settle_vx_px"].value())
+                step["settle_vy_px"] = float(controls["settle_vy_px"].value())
+            elif stype == "press_key":
+                step["key"] = str(controls["key"].text() or "").strip().lower()
+                step["press_sec"] = float(controls["press_sec"].value())
+                step["gap_sec"] = float(controls["gap_sec"].value())
+            elif stype == "wait_template":
+                step["template_path"] = str(
+                    controls["template_path"].text() or ""
+                ).strip()
+                step["threshold"] = float(controls["threshold"].value())
+            elif stype == "click_template":
+                step["template_path"] = str(
+                    controls["template_path"].text() or ""
+                ).strip()
+                step["threshold"] = float(controls["threshold"].value())
+                step["button"] = str(
+                    controls["button"].currentData() or "left"
+                )
+                step["count"] = int(controls["count"].value())
+                step["offset"] = self._guard_clear_parse_pair(
+                    controls["offset"].text()
+                )
+            elif stype == "drag_item_drop":
+                step["item_template"] = str(
+                    controls["item_template"].text() or ""
+                ).strip()
+                step["threshold"] = float(controls["threshold"].value())
+                step["drag_dx"] = float(controls["drag_dx"].value())
+                step["drag_dy"] = float(controls["drag_dy"].value())
+                step["popup_delay_sec"] = float(
+                    controls["popup_delay_sec"].value()
+                )
+                step["quantity_popup_template"] = str(
+                    controls["quantity_popup_template"].text() or ""
+                ).strip()
+                step["drop_count"] = int(controls["drop_count"].value())
+                step["confirm_key"] = str(
+                    controls["confirm_key"].text() or ""
+                ).strip().lower()
+            elif stype == "attack_until_gone":
+                step["attack_key"] = str(
+                    controls["attack_key"].text() or ""
+                ).strip().lower()
+                step["target_template"] = str(
+                    controls["target_template"].text() or ""
+                ).strip()
+                step["threshold"] = float(controls["threshold"].value())
+                step["missing_frames"] = int(controls["missing_frames"].value())
+                step["missing_confirm_sec"] = float(
+                    controls["missing_confirm_sec"].value()
+                )
+                step["press_sec"] = float(controls["press_sec"].value())
+                step["gap_sec"] = float(controls["gap_sec"].value())
+            elif stype == "wait":
+                step["duration_sec"] = float(controls["duration_sec"].value())
+            if "timeout_sec" in controls:
+                step["timeout_sec"] = float(controls["timeout_sec"].value())
+        except ValueError as exc:
+            # 偏移/平台等文本暂不合法时保留原值，保存时会拦截并提示错误。
+            self._guard_clear_editor_error = str(exc)
+            return
+
+    @staticmethod
+    def _guard_clear_step_default(step_type: str) -> dict[str, Any]:
+        if step_type == "move_to":
+            return {
+                "type": "move_to",
+                "timeout_sec": 10.0,
+                "targets_by_map": {},
+                "settle_sec": 0.25,
+                "settle_vx_px": 15.0,
+                "settle_vy_px": 25.0,
+            }
+        if step_type == "wait_template":
+            return {
+                "type": "wait_template",
+                "timeout_sec": 3.0,
+                "template_path": "",
+                "threshold": 0.75,
+            }
+        if step_type == "click_template":
+            return {
+                "type": "click_template",
+                "timeout_sec": 3.0,
+                "template_path": "",
+                "threshold": 0.75,
+                "button": "left",
+                "count": 1,
+                "offset": [],
+            }
+        if step_type == "drag_item_drop":
+            return {
+                "type": "drag_item_drop",
+                "timeout_sec": 5.0,
+                "item_template": "",
+                "threshold": 0.75,
+                "drop_mode": "drag",
+                "drop_norm_x": 0.5,
+                "drop_norm_y": 0.5,
+                "drop_offset": [],
+                "drag_dx": 160.0,
+                "drag_dy": 0.0,
+                "popup_delay_sec": 0.10,
+                "quantity_popup_template": "",
+                "drop_count": 1,
+                "confirm_key": "enter",
+            }
+        if step_type == "attack_until_gone":
+            return {
+                "type": "attack_until_gone",
+                "timeout_sec": 4.0,
+                "attack_key": "a",
+                "target_template": "",
+                "threshold": 0.75,
+                "missing_frames": 4,
+                "missing_confirm_sec": 0.8,
+                "press_sec": 0.08,
+                "gap_sec": 0.25,
+            }
+        if step_type == "wait":
+            return {"type": "wait", "duration_sec": 1.0}
+        return {
+            "type": "press_key",
+            "timeout_sec": 2.0,
+            "key": "a",
+            "press_sec": 0.08,
+            "gap_sec": 0.25,
+        }
+
+    def _on_guard_clear_step_type_changed(self, *_args) -> None:
+        if self._guard_clear_loading:
+            return
+        steps = self._current_guard_clear_steps()
+        if steps is None:
+            return
+        index = self._guard_clear_step_index
+        if index < 0 or index >= len(steps):
+            return
+        new_type = str(
+            self._guard_clear_step_type_combo.currentData() or ""
+        )
+        if not new_type:
+            return
+        current_type = str(steps[index].get("type") or "")
+        if new_type == current_type:
+            return
+        self._guard_clear_editor_error = ""
+        steps[index] = self._guard_clear_step_default(new_type)
+        self._refresh_guard_clear_steps_table(index)
+        self._status(
+            f"步骤 {index + 1} 已切换类型为 {active_clear_phase_label(new_type)}",
+            _OK,
+        )
+
+    def _on_guard_clear_editor_changed(self, *_args) -> None:
+        if self._guard_clear_loading:
+            return
+        meta = self._current_guard_rule_meta()
+        if meta is not None:
+            meta["clear_before_kill"] = bool(
+                self._guard_clear_before_kill_check.isChecked()
+            )
+            meta["post_clear_strategy"] = str(
+                self._guard_clear_post_clear_combo.currentData() or ""
+            )
+        self._sync_guard_clear_editor_to_model()
+        table = self._guard_clear_steps_table
+        index = self._guard_clear_step_index
+        steps = self._current_guard_clear_steps() or []
+        if 0 <= index < len(steps) and 0 <= index < table.rowCount():
+            step = steps[index]
+            summary_item = table.item(index, 2)
+            if summary_item is not None:
+                summary_item.setText(self._guard_clear_step_summary(step))
+            timeout_item = table.item(index, 3)
+            if timeout_item is not None:
+                timeout_value = step.get(
+                    "duration_sec"
+                    if step.get("type") == "wait"
+                    else "timeout_sec",
+                    0.0,
+                )
+                timeout_item.setText(
+                    self._guard_clear_float_text(timeout_value)
+                )
+
+    def _on_guard_clear_step_selected(
+        self, current_row: int, *_args
+    ) -> None:
+        if self._guard_clear_loading:
+            return
+        if current_row < 0 or current_row >= len(
+            self._current_guard_clear_steps() or []
+        ):
+            self._guard_clear_step_index = -1
+            self._guard_clear_editor_stack.setEnabled(False)
+            self._guard_clear_editor_stack.setCurrentIndex(0)
+            return
+        self._sync_guard_clear_editor_to_model()
+        self._guard_clear_step_index = int(current_row)
+        self._load_guard_clear_step_editor(int(current_row))
+
+    def _pick_clear_template_path(self, target_line: QtWidgets.QLineEdit) -> None:
+        project_root = Path(__file__).resolve().parent.parent
+        start_dir = project_root / "assets" / "templates" / "guard"
+        path, _selected = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "选择步骤模板图片",
+            str(start_dir if start_dir.exists() else project_root),
+            "图片 (*.png *.jpg *.jpeg *.bmp *.webp)",
+        )
+        if not path:
+            return
+        chosen = Path(path)
+        try:
+            display = chosen.resolve().relative_to(project_root.resolve()).as_posix()
+        except ValueError:
+            display = str(chosen)
+        target_line.setText(display)
+        self._status("已选择步骤模板图片（保存后生效）", _OK)
+
+    def _fill_guard_clear_move_to_current(self) -> None:
+        snapshot = None
+        provider = getattr(self, "_snapshot_provider", None)
+        if callable(provider):
+            try:
+                snapshot = provider()
+            except Exception:
+                snapshot = None
+        world = getattr(snapshot, "world", None) if snapshot is not None else None
+        if world is None:
+            self._status("尚未取得感知快照，无法填入当前角色坐标", _WARN)
+            return
+        steps = self._current_guard_clear_steps()
+        if not steps or self._guard_clear_step_index < 0:
+            return
+        step = steps[self._guard_clear_step_index]
+        if str(step.get("type") or "") != "move_to":
+            return
+        controls = self._guard_clear_page_controls.get("move_to") or {}
+        map_id = getattr(snapshot, "map_id", None)
+        if map_id is None:
+            map_id = getattr(self, "_map_id", None)
+        plat_id = getattr(world, "plat_id", None)
+        controls["map_id"].setText("" if map_id is None else str(map_id))
+        controls["target_plat_id"].setText(
+            "" if plat_id is None else str(plat_id)
+        )
+        controls["target_x"].setValue(
+            _as_float(getattr(world, "wx", 0.0), 0.0)
+        )
+        controls["target_y"].setValue(
+            _as_float(getattr(world, "wy", 0.0), 0.0)
+        )
+        self._sync_guard_clear_editor_to_model()
+        self._refresh_guard_clear_steps_table(self._guard_clear_step_index)
+        self._status("已填入当前角色坐标到 move_to 步骤", _OK)
+
+    def _add_guard_clear_step(self) -> None:
+        steps = self._current_guard_clear_steps()
+        if steps is None:
+            self._status("请先选中一条守卫规则", _WARN)
+            return
+        step_type = str(
+            self._guard_clear_add_type_combo.currentData() or "move_to"
+        )
+        steps.append(self._guard_clear_step_default(step_type))
+        self._refresh_guard_clear_steps_table(len(steps) - 1)
+        self._status(
+            f"已添加步骤：{active_clear_phase_label(step_type)}", _OK
+        )
+
+    def _delete_guard_clear_step(self) -> None:
+        steps = self._current_guard_clear_steps()
+        if steps is None or not steps:
+            return
+        index = self._guard_clear_step_index
+        if index < 0 or index >= len(steps):
+            index = self._guard_clear_steps_table.currentRow()
+        if index < 0 or index >= len(steps):
+            return
+        steps.pop(index)
+        self._refresh_guard_clear_steps_table(min(index, len(steps) - 1))
+
+    def _move_guard_clear_step(self, delta: int) -> None:
+        steps = self._current_guard_clear_steps()
+        if steps is None or not steps:
+            return
+        index = self._guard_clear_step_index
+        target = index + int(delta)
+        if index < 0 or index >= len(steps) or target < 0 or target >= len(steps):
+            return
+        self._sync_guard_clear_editor_to_model()
+        steps[index], steps[target] = steps[target], steps[index]
+        self._refresh_guard_clear_steps_table(target)
+
+    def _on_guard_clear_preset_changed(self, *_args) -> None:
+        desc_label = getattr(self, "_guard_clear_preset_desc_label", None)
+        if desc_label is None:
+            return
+        combo = getattr(self, "_guard_clear_preset_combo", None)
+        preset = str(combo.currentData() or "none") if combo is not None else "none"
+        descriptions = {
+            "none": "清空当前规则的消除步骤（不修改「击杀前先执行」与「消除后策略」）。",
+            "click_confirm": "2 步：点击模板 → 按键确认。适用于点击交互物后再按确认键的流程。",
+            "full_clear": (
+                "6 步：走到目标 → 打开背包 → 点击页签 → 拖拽丢物 → 关闭背包 → 攻击至消失。"
+                "需要等待交互物出现时，可自行追加「等待模板出现」步骤。"
+            ),
+        }
+        desc_label.setText(descriptions.get(preset, ""))
+
+    def _test_guard_clear_steps(self) -> None:
+        self._sync_guard_clear_editor_to_model()
+        if self._guard_clear_editor_error:
+            self._status(
+                f"测试步骤流程校验失败: {self._guard_clear_editor_error}",
+                _ERROR,
+            )
+            return
+        row = self._guard_detail_row
+        table = self._guard_rules_table
+        if not (0 <= row < table.rowCount()):
+            self._status("请先选中一条守卫规则", _WARN)
+            return
+        key_item = table.item(row, 0)
+        guard_key = "" if key_item is None else key_item.text().strip()
+        if not guard_key:
+            self._status("当前规则缺少 key，无法测试步骤流程", _ERROR)
+            return
+        meta = (
+            self._guard_rule_meta[row]
+            if row < len(self._guard_rule_meta)
+            else {}
+        )
+        raw_steps = [
+            dict(step)
+            for step in (meta.get("clear_steps") or ())
+            if isinstance(step, dict)
+        ]
+        if not raw_steps:
+            self._status("当前规则没有消除步骤，请先添加步骤或应用预设", _WARN)
+            return
+        try:
+            from guard_profile import normalize_guard_profile
+
+            normalized = normalize_guard_profile(
+                {
+                    "guards": [
+                        {
+                            "key": guard_key,
+                            "clear_steps": raw_steps,
+                        }
+                    ]
+                }
+            )["guards"][0]["clear_steps"]
+        except ValueError as exc:
+            self._status(f"测试步骤流程校验失败: {exc}", _ERROR)
+            return
+        self._command(
+            "test_guard_clear",
+            {
+                "guard_key": guard_key,
+                "clear_steps": normalized,
+            },
+        )
+        self._status(
+            f"已发送步骤流测试指令（{len(normalized)} 步，规则 {guard_key}），请观察游戏窗口",
+            _OK,
+        )
+
+    def _apply_guard_clear_preset(self) -> None:
+        steps = self._current_guard_clear_steps()
+        if steps is None:
+            self._status("请先选中一条守卫规则", _WARN)
+            return
+        preset = str(self._guard_clear_preset_combo.currentData() or "none")
+        if preset == "none":
+            steps.clear()
+        elif preset == "click_confirm":
+            steps[:] = [
+                {
+                    "type": "click_template",
+                    "timeout_sec": 3.0,
+                    "template_path": "assets/templates/guard/clear_click_target.png",
+                    "threshold": 0.75,
+                    "button": "left",
+                    "count": 1,
+                    "offset": [],
+                },
+                {
+                    "type": "press_key",
+                    "timeout_sec": 2.0,
+                    "key": "enter",
+                    "press_sec": 0.08,
+                    "gap_sec": 0.25,
+                },
+            ]
+        elif preset == "full_clear":
+            steps[:] = [
+                {
+                    "type": "move_to",
+                    "timeout_sec": 15.0,
+                    "targets_by_map": {},
+                    "settle_sec": 0.25,
+                    "settle_vx_px": 15.0,
+                    "settle_vy_px": 25.0,
+                },
+                {
+                    "type": "press_key",
+                    "timeout_sec": 2.0,
+                    "key": "i",
+                    "press_sec": 0.08,
+                    "gap_sec": 0.25,
+                },
+                {
+                    "type": "click_template",
+                    "timeout_sec": 3.0,
+                    "template_path": "assets/templates/guard/clear_tab.png",
+                    "threshold": 0.75,
+                    "button": "left",
+                    "count": 1,
+                    "offset": [],
+                },
+                {
+                    "type": "drag_item_drop",
+                    "timeout_sec": 5.0,
+                    "item_template": "assets/templates/guard/clear_item.png",
+                    "threshold": 0.75,
+                    "drop_mode": "drag",
+                    "drop_norm_x": 0.8,
+                    "drop_norm_y": 0.5,
+                    "drop_offset": [],
+                    "drag_dx": 200.0,
+                    "drag_dy": 0.0,
+                    "popup_delay_sec": 0.10,
+                    "quantity_popup_template": "",
+                    "drop_count": 1,
+                    "confirm_key": "enter",
+                },
+                {
+                    "type": "press_key",
+                    "timeout_sec": 2.0,
+                    "key": "i",
+                    "press_sec": 0.08,
+                    "gap_sec": 0.25,
+                },
+                {
+                    "type": "attack_until_gone",
+                    "timeout_sec": 5.0,
+                    "attack_key": "a",
+                    "target_template": "assets/templates/guard/clear_target_box.png",
+                    "threshold": 0.75,
+                    "missing_frames": 4,
+                    "missing_confirm_sec": 0.8,
+                    "press_sec": 0.08,
+                    "gap_sec": 0.25,
+                },
+            ]
+        else:
+            return
+        self._refresh_guard_clear_steps_table(0 if steps else -1)
+        self._status(
+            f"已应用消除流程预设（{len(steps)} 步），请按需修改模板路径/坐标后保存",
+            _OK,
+        )
 
     def _load_guard_form(self, *, show_status: bool = True) -> bool:
         try:
@@ -2335,22 +3565,13 @@ class ControlPanel(QtWidgets.QWidget):
         self._guard_fields["template_threshold"].setValue(
             _as_float(data.get("template_threshold", 0.75), 0.75)
         )
-        rope = data.get("rope_evade") or {}
+        rope = data.get("rope_evade")
+        rope = dict(rope) if isinstance(rope, dict) else {}
+        self._guard_rope_evade_config = rope
         self._guard_rope_hold_sec = _as_float(rope.get("hold_sec", 0.5), 0.5)
-        self._guard_fields["rope_enabled"].setChecked(bool(rope.get("enabled", False)))
-        rope_mode = str(rope.get("rope_mode", "auto") or "auto").lower()
-        rope_id_raw = rope.get("rope_id")
-        selected_rope: int | None = None
-        if rope_mode == "manual" and rope_id_raw is not None:
-            try:
-                selected_rope = int(rope_id_raw)
-            except (TypeError, ValueError):
-                selected_rope = None
-        self._refresh_guard_rope_options(selected_id=selected_rope)
-        self._guard_fields["rope_y_pct"].setValue(
-            _as_float(rope.get("y_pct", 75.0), 75.0)
-        )
-        active = data.get("active_clear") or {}
+        active = data.get("active_clear")
+        active = dict(active) if isinstance(active, dict) else {}
+        self._guard_active_clear_config = active
         workflow_raw = active.get("workflow")
         self._guard_active_clear_workflow = (
             dict(workflow_raw) if isinstance(workflow_raw, dict) else {}
@@ -2360,16 +3581,6 @@ class ControlPanel(QtWidgets.QWidget):
             "gap_sec": _as_float(active.get("gap_sec", 0.25), 0.25),
             "cooldown_sec": _as_float(active.get("cooldown_sec", 15.0), 15.0),
         }
-        self._guard_fields["active_clear_enabled"].setChecked(
-            bool(active.get("enabled", False))
-        )
-        self._guard_fields["active_clear_attack_key"].setText(
-            str(active.get("attack_key", "a") or "")
-        )
-        self._guard_fields["active_clear_inventory_key"].setText(
-            str(active.get("inventory_key", "i") or "")
-        )
-        self._sync_guard_extra_controls()
         self._fill_guard_rules(data.get("guards") or [])
         if show_status:
             self._status("已从磁盘重新加载守卫配置（未保存修改已丢弃）", _OK)
@@ -2381,7 +3592,9 @@ class ControlPanel(QtWidgets.QWidget):
     def _refresh_guard_rope_options(
         self, selected_id: int | None = None, *, preserve_selection: bool = False
     ) -> None:
-        combo = self._guard_rope_select
+        combo = getattr(self, "_guard_rope_select", None)
+        if combo is None:
+            return
         if preserve_selection:
             data = combo.currentData()
             selected_id = int(data) if data is not None else None
@@ -2506,6 +3719,17 @@ class ControlPanel(QtWidgets.QWidget):
                 meta["yolo_classes"] = list(meta.get("yolo_classes") or [])
                 meta["match_keywords"] = list(meta.get("match_keywords") or [])
                 meta["template_paths"] = list(meta.get("template_paths") or [])
+                meta["clear_before_kill"] = bool(
+                    meta.get("clear_before_kill", False)
+                )
+                meta["post_clear_strategy"] = str(
+                    meta.get("post_clear_strategy", "") or ""
+                )
+                meta["clear_steps"] = [
+                    dict(step)
+                    for step in (meta.get("clear_steps") or ())
+                    if isinstance(step, dict)
+                ]
                 self._guard_rule_meta.append(meta)
             table.blockSignals(False)
         finally:
@@ -2527,20 +3751,61 @@ class ControlPanel(QtWidgets.QWidget):
             widget = self._guard_detail_fields.get(key)
             if widget is not None:
                 meta[key] = self._guard_split_list(widget.text())
+        if hasattr(self, "_guard_clear_before_kill_check"):
+            meta["clear_before_kill"] = bool(
+                self._guard_clear_before_kill_check.isChecked()
+            )
+        if hasattr(self, "_guard_clear_post_clear_combo"):
+            meta["post_clear_strategy"] = str(
+                self._guard_clear_post_clear_combo.currentData() or ""
+            )
+        self._sync_guard_clear_editor_to_model()
 
     def _load_guard_detail_for_row(self, row: int) -> None:
         if not (0 <= row < len(self._guard_rule_meta)):
             self._guard_detail_row = -1
             for widget in self._guard_detail_fields.values():
                 widget.setText("")
+            self._guard_clear_loading = True
+            try:
+                if hasattr(self, "_guard_clear_before_kill_check"):
+                    self._guard_clear_before_kill_check.setChecked(False)
+                if hasattr(self, "_guard_clear_post_clear_combo"):
+                    self._guard_clear_post_clear_combo.setCurrentIndex(0)
+                self._guard_clear_steps_table.blockSignals(True)
+                self._guard_clear_steps_table.setRowCount(0)
+                self._guard_clear_steps_table.blockSignals(False)
+            finally:
+                self._guard_clear_loading = False
+            self._guard_clear_step_index = -1
+            self._guard_clear_editor_stack.setEnabled(False)
+            self._guard_clear_editor_stack.setCurrentIndex(0)
+            self._guard_clear_step_type_combo.setEnabled(False)
             return
         meta = self._guard_rule_meta[row]
+        self._guard_detail_row = row
         for key in ("yolo_classes", "match_keywords", "template_paths"):
             widget = self._guard_detail_fields.get(key)
             if widget is not None:
                 values = meta.get(key) or []
                 widget.setText(", ".join(str(item) for item in values))
-        self._guard_detail_row = row
+        self._guard_clear_loading = True
+        try:
+            self._guard_clear_before_kill_check.setChecked(
+                bool(meta.get("clear_before_kill", False))
+            )
+            strategy = str(meta.get("post_clear_strategy", "") or "")
+            combo = self._guard_clear_post_clear_combo
+            idx = combo.findData(strategy)
+            combo.setCurrentIndex(max(0, idx))
+            meta["clear_before_kill"] = bool(
+                self._guard_clear_before_kill_check.isChecked()
+            )
+            meta["post_clear_strategy"] = str(combo.currentData() or "")
+        finally:
+            self._guard_clear_loading = False
+        self._guard_clear_step_index = -1
+        self._refresh_guard_clear_steps_table(0)
 
     def _on_guard_selection_changed(self, current_row: int, *_args) -> None:
         if self._filling_tables:
@@ -2565,7 +3830,14 @@ class ControlPanel(QtWidgets.QWidget):
         for column, value in enumerate(defaults):
             table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
         self._guard_rule_meta.append(
-            {"yolo_classes": [], "match_keywords": [], "template_paths": []}
+            {
+                "yolo_classes": [],
+                "match_keywords": [],
+                "template_paths": [],
+                "clear_before_kill": False,
+                "post_clear_strategy": "",
+                "clear_steps": [],
+            }
         )
         self._fit_table_columns(table)
         table.setCurrentCell(row, 0)
@@ -2624,6 +3896,10 @@ class ControlPanel(QtWidgets.QWidget):
 
     def _collect_guard_profile(self) -> dict[str, Any]:
         self._sync_guard_detail_to_meta()
+        if self._guard_clear_editor_error:
+            raise ValueError(
+                f"消除流程步骤参数非法: {self._guard_clear_editor_error}"
+            )
         table = self._guard_rules_table
         rules: list[dict[str, Any]] = []
         for row in range(table.rowCount()):
@@ -2665,11 +3941,33 @@ class ControlPanel(QtWidgets.QWidget):
                     "post_clear_strategy": str(
                         meta.get("post_clear_strategy", "") or ""
                     ),
+                    "clear_steps": [
+                        dict(step)
+                        for step in (meta.get("clear_steps") or ())
+                        if isinstance(step, dict)
+                    ],
                 }
             )
-        rope_data = self._guard_fields["rope_select"].currentData()
-        rope_mode = "manual" if rope_data is not None else "auto"
-        rope_id = int(rope_data) if rope_data is not None else None
+        rope_evade = dict(self._guard_rope_evade_config)
+        if not rope_evade:
+            rope_evade = {
+                "enabled": False,
+                "rope_mode": "auto",
+                "rope_id": None,
+                "y_pct": 75.0,
+                "hold_sec": 0.5,
+            }
+        active_clear = dict(self._guard_active_clear_config)
+        if not active_clear:
+            active_clear = {
+                "enabled": False,
+                "attack_key": "a",
+                "inventory_key": "i",
+                "press_sec": 0.08,
+                "gap_sec": 0.25,
+                "cooldown_sec": 15.0,
+                "workflow": {},
+            }
         data: dict[str, Any] = {
             "enabled": bool(self._guard_fields["enabled"].isChecked()),
             "confirm_frames": int(self._guard_fields["confirm_frames"].value()),
@@ -2682,30 +3980,8 @@ class ControlPanel(QtWidgets.QWidget):
             "template_threshold": float(
                 self._guard_fields["template_threshold"].value()
             ),
-            "rope_evade": {
-                "enabled": bool(self._guard_fields["rope_enabled"].isChecked()),
-                "rope_mode": rope_mode,
-                "rope_id": rope_id,
-                "y_pct": float(self._guard_fields["rope_y_pct"].value()),
-                "hold_sec": float(self._guard_rope_hold_sec),
-            },
-            "active_clear": {
-                "enabled": bool(
-                    self._guard_fields["active_clear_enabled"].isChecked()
-                ),
-                "attack_key": str(
-                    self._guard_fields["active_clear_attack_key"].text()
-                ).strip(),
-                "inventory_key": str(
-                    self._guard_fields["active_clear_inventory_key"].text()
-                ).strip(),
-                "press_sec": float(self._guard_active_clear_timing.get("press_sec", 0.08)),
-                "gap_sec": float(self._guard_active_clear_timing.get("gap_sec", 0.25)),
-                "cooldown_sec": float(
-                    self._guard_active_clear_timing.get("cooldown_sec", 15.0)
-                ),
-                "workflow": dict(self._guard_active_clear_workflow),
-            },
+            "rope_evade": rope_evade,
+            "active_clear": active_clear,
             "guards": rules,
         }
         if self._guard_profile_comment:
@@ -2846,6 +4122,17 @@ class ControlPanel(QtWidgets.QWidget):
         active_source = str(guard.get("active_clear_source") or "")
         active_last = str(guard.get("active_clear_last_reason") or "")
         active_parts = [phase_text]
+        raw_step_index = guard.get("active_clear_step_index")
+        if raw_step_index is not None:
+            try:
+                step_index = int(raw_step_index)
+            except (TypeError, ValueError):
+                step_index = -1
+            step_type = str(guard.get("active_clear_step_type") or "")
+            if step_index >= 0 and step_type:
+                active_parts.append(
+                    f"步骤 {step_index + 1} {active_clear_phase_label(step_type)}"
+                )
         if active_source:
             active_parts.append(f"来源 {active_source}")
         if active_last:

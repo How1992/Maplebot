@@ -42,6 +42,7 @@ from brain.buff import BuffCast, BuffManager, load_buff_profile
 from brain.combat import CombatDecision
 from brain.event import EventManager
 from brain.guard_handler import GuardHandler, GuardState
+from guard_profile import normalize_guard_profile
 from brain.override_guard import OverrideGuard
 from brain.patrol import DEFAULT_WAYPOINT_PATH, Patrol, Waypoint, load_waypoints
 from brain.safety import Safety
@@ -940,6 +941,17 @@ class BotRuntime:
             if self._active_clear is not None
             else int(getattr(self, "_active_clear_last_retries", 0) or 0)
         )
+        active_clear = self._active_clear
+        if active_clear is not None and active_clear.get("mode") == "steps":
+            state["active_clear_step_index"] = int(
+                active_clear.get("step_index", -1)
+            )
+            state["active_clear_step_type"] = str(
+                active_clear.get("step_type") or ""
+            )
+        else:
+            state["active_clear_step_index"] = -1
+            state["active_clear_step_type"] = ""
         return state
 
     def capture_geometry(self) -> dict | None:
@@ -1897,7 +1909,30 @@ class BotRuntime:
         elif kind == "test_guard_clear":
             if self._calibration is not None and self._calibration.active:
                 raise ValueError("标定进行中，先取消标定再实测主动消除")
-            if not self._start_active_clear("manual", self._clock(), manual=True):
+            raw_steps = payload.get("clear_steps")
+            clear_steps = None
+            if isinstance(raw_steps, list) and raw_steps:
+                normalized = normalize_guard_profile(
+                    {
+                        "guards": [
+                            {
+                                "key": "_manual_test",
+                                "clear_steps": raw_steps,
+                            }
+                        ]
+                    }
+                )
+                clear_steps = list(normalized["guards"][0]["clear_steps"])
+            guard_key = str(payload.get("guard_key") or "").strip()
+            started = self._start_active_clear(
+                "manual",
+                self._clock(),
+                manual=True,
+                guard_key=guard_key or None,
+                track_id=0,
+                clear_steps=clear_steps,
+            )
+            if not started:
                 raise ValueError("主动消除流程正在执行或无法启动")
             self._pump_active_clear()
         elif kind == "start_calibration":
@@ -1964,6 +1999,63 @@ class BotRuntime:
         workflow = self._active_clear_config().get("workflow")
         return dict(workflow) if isinstance(workflow, dict) else {}
 
+    def _guard_clear_steps_for(self, guard_key) -> list[dict]:
+        """取某条守卫规则的可视化步骤流；仅 clear_before_kill=true 且非空时生效。"""
+        key = str(guard_key or "")
+        if not key:
+            return []
+        handler = self._guard_handler
+        if handler is None:
+            return []
+        rule = None
+        getter = getattr(handler, "rule", None)
+        if callable(getter):
+            try:
+                rule = getter(key)
+            except Exception:
+                rule = None
+        if rule is None:
+            profile = getattr(handler, "profile", None)
+            if isinstance(profile, dict):
+                for item in profile.get("guards") or ():
+                    if (
+                        isinstance(item, dict)
+                        and str(item.get("key") or "") == key
+                    ):
+                        rule = item
+                        break
+        if rule is None:
+            return []
+        if isinstance(rule, dict):
+            clear_before = bool(rule.get("clear_before_kill", False))
+            raw_steps = rule.get("clear_steps") or ()
+        else:
+            clear_before = bool(getattr(rule, "clear_before_kill", False))
+            raw_steps = getattr(rule, "clear_steps", ()) or ()
+        if not clear_before:
+            return []
+        return [dict(step) for step in raw_steps if isinstance(step, dict)]
+
+    @staticmethod
+    def _active_clear_target_reached(
+        world, target_x: float, target_y: float, tol: float, plat_id
+    ) -> bool:
+        if world is None:
+            return False
+        try:
+            wx = float(getattr(world, "wx", 0.0))
+            wy = float(getattr(world, "wy", 0.0))
+        except (TypeError, ValueError):
+            return False
+        if abs(wx - float(target_x)) > float(tol):
+            return False
+        if getattr(world, "rope_id", None) is not None:
+            return False
+        if plat_id is not None:
+            return getattr(world, "plat_id", None) == int(plat_id)
+        # 未指定平台时必须同时校验 Y 容差，避免跨层同 X 被误判为已到点。
+        return abs(wy - float(target_y)) <= float(tol)
+
     @staticmethod
     def _canonical_single_key(value, fallback: str) -> str:
         text = str(value or "").strip() or fallback
@@ -2000,10 +2092,22 @@ class BotRuntime:
         manual: bool = False,
         guard_key: str | None = None,
         track_id: int | None = None,
+        clear_steps: list[dict] | None = None,
     ) -> bool:
         moment = self._clock() if now is None else float(now)
         cfg = self._active_clear_config()
-        if not manual and not bool(cfg.get("enabled", False)):
+        handler = self._guard_handler
+        if guard_key is None:
+            guard_key = str(getattr(handler, "locked_key", "") or "")
+        if track_id is None:
+            track_id = int(getattr(handler, "locked_track_id", 0) or 0)
+        if clear_steps is not None:
+            rule_steps = [
+                dict(step) for step in clear_steps if isinstance(step, dict)
+            ]
+        else:
+            rule_steps = self._guard_clear_steps_for(guard_key)
+        if not manual and not rule_steps and not bool(cfg.get("enabled", False)):
             return False
         if self._active_clear is not None:
             return False
@@ -2014,15 +2118,65 @@ class BotRuntime:
                 cooldown = 15.0
             if moment - self._active_clear_last_started_at < cooldown - 1e-9:
                 return False
+        if rule_steps:
+            attack = self._canonical_single_key(cfg.get("attack_key"), "a")
+            inventory = self._canonical_single_key(cfg.get("inventory_key"), "i")
+            total_timeout = 0.0
+            for step in rule_steps:
+                try:
+                    total_timeout += float(
+                        step.get("timeout_sec", step.get("duration_sec", 1.0))
+                        or 0.0
+                    )
+                except (TypeError, ValueError):
+                    total_timeout += 1.0
+            budget = max(1.0, total_timeout) + 10.0
+            first_type = str(rule_steps[0].get("type") or "")
+            self._active_clear = {
+                "source": str(source),
+                "manual": bool(manual),
+                "started_at": moment,
+                "mode": "steps",
+                "steps": [dict(step) for step in rule_steps],
+                "step_index": 0,
+                "step_type": first_type,
+                "step_vars": {},
+                "phase": first_type,
+                "phase_started_at": moment,
+                "subphase": "",
+                "retries": 0,
+                "last_pump_at": moment,
+                "released_pause": False,
+                "deadline": moment + budget,
+                "guard_key": str(guard_key or ""),
+                "track_id": int(track_id or 0),
+                "inventory_open": False,
+                "mouse_held": False,
+                "attack_key": attack,
+                "inventory_key": inventory,
+            }
+            self._active_clear_phase = first_type
+            self._active_clear_last_result = ""
+            self._active_clear_last_retries = 0
+            self._active_clear_last_started_at = moment
+            _LOG.log_event(
+                INFO,
+                "guard",
+                "主动消除流程开始",
+                origin=source,
+                manual=bool(manual),
+                mode="steps",
+                guard_key=str(guard_key or ""),
+                track_id=int(track_id or 0),
+                step_count=len(rule_steps),
+                step_type=first_type,
+            )
+            self.command_log.append(f"active_clear start ({source})")
+            return True
         workflow = cfg.get("workflow")
         if isinstance(workflow, dict) and bool(workflow.get("enabled", False)):
             attack = self._canonical_single_key(cfg.get("attack_key"), "a")
             inventory = self._canonical_single_key(cfg.get("inventory_key"), "i")
-            handler = self._guard_handler
-            if guard_key is None:
-                guard_key = str(getattr(handler, "locked_key", "") or "")
-            if track_id is None:
-                track_id = int(getattr(handler, "locked_track_id", 0) or 0)
             try:
                 nav_timeout = float(workflow.get("nav_timeout_sec", 10.0))
                 ui_timeout = float(workflow.get("ui_step_timeout_sec", 2.5))
@@ -2114,7 +2268,8 @@ class BotRuntime:
         track_id: int | None = None,
     ) -> bool:
         cfg = self._active_clear_config()
-        if not bool(cfg.get("enabled", False)):
+        rule_steps = self._guard_clear_steps_for(guard_key)
+        if not rule_steps and not bool(cfg.get("enabled", False)):
             return False
         if self._active_clear is not None:
             return False
@@ -2227,14 +2382,12 @@ class BotRuntime:
         self._active_clear_last_retries = int(state["retries"])
         return elapsed >= timeout - 1e-9 or int(state["retries"]) > max_retries
 
-    def _workflow_match(self, frame, template_path: str, wf: dict) -> dict | None:
+    def _active_clear_match(
+        self, frame, template_path: str, threshold: float = 0.75
+    ) -> dict | None:
         path = str(template_path or "").strip()
         if not path or frame is None:
             return None
-        try:
-            threshold = float(wf.get("template_threshold", 0.75))
-        except (TypeError, ValueError):
-            threshold = 0.75
         matcher = getattr(self, "_active_clear_matcher", None)
         if matcher is None:
             try:
@@ -2243,10 +2396,17 @@ class BotRuntime:
                 return None
             self._active_clear_matcher = matcher
         try:
-            result = matcher.match(frame, path, threshold=threshold)
+            result = matcher.match(frame, path, threshold=float(threshold))
         except Exception:
             return None
         return result if isinstance(result, dict) else None
+
+    def _workflow_match(self, frame, template_path: str, wf: dict) -> dict | None:
+        try:
+            threshold = float(wf.get("template_threshold", 0.75))
+        except (TypeError, ValueError):
+            threshold = 0.75
+        return self._active_clear_match(frame, template_path, threshold)
 
     def _workflow_drop_target_abs(
         self, wf: dict, frame, item_hit: dict, item_abs: tuple[int, int]
@@ -2260,8 +2420,8 @@ class BotRuntime:
                 geometry = None
         shape = getattr(frame, "shape", None)
         try:
-            nx = float(wf.get("drop_norm_x", 0.5))
-            ny = float(wf.get("drop_norm_y", 0.5))
+            nx = max(0.0, min(1.0, float(wf.get("drop_norm_x", 0.5))))
+            ny = max(0.0, min(1.0, float(wf.get("drop_norm_y", 0.5))))
         except (TypeError, ValueError):
             nx = ny = 0.5
         offset = wf.get("drop_offset") or []
@@ -2276,20 +2436,15 @@ class BotRuntime:
             cx = float(item_hit.get("cx", 0.0)) + dx
             cy = float(item_hit.get("cy", 0.0)) + dy
             return frame_px_to_abs(cx, cy, geometry, shape)
-        if 0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0:
-            if shape is not None and len(shape) >= 2:
-                h = float(shape[0])
-                w = float(shape[1])
-                cx = nx * max(0.0, w - 1.0)
-                cy = ny * max(0.0, h - 1.0)
-                return frame_px_to_abs(cx, cy, geometry, shape)
-            return (
-                max(0, min(4095, int(round(nx * 4095.0)))),
-                max(0, min(4095, int(round(ny * 4095.0)))),
-            )
+        if shape is not None and len(shape) >= 2:
+            h = float(shape[0])
+            w = float(shape[1])
+            cx = nx * max(0.0, w - 1.0)
+            cy = ny * max(0.0, h - 1.0)
+            return frame_px_to_abs(cx, cy, geometry, shape)
         return (
-            max(0, min(4095, int(round(nx)))),
-            max(0, min(4095, int(round(ny)))),
+            max(0, min(4095, int(round(nx * 4095.0)))),
+            max(0, min(4095, int(round(ny * 4095.0)))),
         )
 
     def _pump_active_clear_workflow(
@@ -2365,10 +2520,9 @@ class BotRuntime:
                 plat_id = None if plat_raw is None else int(plat_raw)
             except (TypeError, ValueError):
                 plat_id = None
-            at_x = abs(float(getattr(world, "wx", 0.0)) - tx) <= tol
-            plat_ok = plat_id is None or getattr(world, "plat_id", None) == plat_id
-            rope_ok = getattr(world, "rope_id", None) is None
-            if at_x and plat_ok and rope_ok:
+            if self._active_clear_target_reached(
+                world, tx, ty, tol, plat_id
+            ):
                 try:
                     self._arbiter.clear_priority(NAV)
                 except Exception:
@@ -2377,6 +2531,12 @@ class BotRuntime:
                 if callable(release_fn):
                     try:
                         release_fn()
+                    except Exception:
+                        pass
+                set_plan_fn = getattr(self._navigator, "set_plan", None)
+                if callable(set_plan_fn):
+                    try:
+                        set_plan_fn(None)
                     except Exception:
                         pass
                 self._workflow_goto(state, "OPEN_INVENTORY", moment)
@@ -2776,6 +2936,7 @@ class BotRuntime:
                 self._workflow_goto(state, "BREAK_BOX", moment)
                 return
             if self._workflow_match(frame, box_path, wf) is not None:
+                state["box_missing_streak"] = 0
                 self._workflow_goto(state, "BREAK_BOX", moment)
                 return
             try:
@@ -2790,6 +2951,7 @@ class BotRuntime:
                     phase="WAIT_BOX",
                     timeout_sec=round(timeout, 2),
                 )
+                state["box_missing_streak"] = 0
                 self._workflow_goto(state, "BREAK_BOX", moment)
                 return
             self._workflow_release_event_keys()
@@ -2816,11 +2978,23 @@ class BotRuntime:
                 or self._canonical_single_key(cfg.get("attack_key"), "a")
             )
             box_path = str(wf.get("box_template") or "").strip()
+            try:
+                missing_frames = max(
+                    1,
+                    int(
+                        wf.get(
+                            "box_missing_frames",
+                            wf.get("missing_frames", 4),
+                        )
+                    ),
+                )
+            except (TypeError, ValueError):
+                missing_frames = 4
             if box_path and frame is not None:
                 if self._workflow_match(frame, box_path, wf) is None:
                     streak = int(state.get("box_missing_streak", 0) or 0) + 1
                     state["box_missing_streak"] = streak
-                    if streak >= 2:
+                    if streak >= missing_frames:
                         self._workflow_release_event_keys()
                         self._workflow_goto(state, "HANDOVER_KILL", moment)
                         return
@@ -2875,6 +3049,894 @@ class BotRuntime:
         )
         self._finish_active_clear("invalid_phase", moment)
 
+    # ---- per-guard clear_steps 通用步骤执行器 ----------------------------
+
+    def _steps_set_step(self, state: dict, index: int, moment: float) -> bool:
+        steps = state.get("steps") or []
+        if index < 0 or index >= len(steps):
+            return False
+        step = steps[index]
+        stype = str(step.get("type") or "")
+        state["step_index"] = int(index)
+        state["step_type"] = stype
+        state["phase"] = stype
+        state["phase_started_at"] = float(moment)
+        state["subphase"] = ""
+        state["retries"] = 0
+        state["step_vars"] = {}
+        self._active_clear_phase = stype
+        self._active_clear_last_retries = 0
+        return True
+
+    def _steps_handover(self, state: dict, moment: float) -> None:
+        self._workflow_release_event_keys()
+        handler = self._guard_handler
+        mark_done = getattr(handler, "mark_active_clear_done", None)
+        if callable(mark_done):
+            try:
+                mark_done(
+                    str(state.get("guard_key") or ""),
+                    int(state.get("track_id", 0) or 0),
+                    float(moment),
+                )
+            except Exception as exc:
+                _LOG.log_event(
+                    WARN,
+                    "guard",
+                    "主动消除步骤移交击杀失败",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+        state["step_type"] = ""
+        state["phase"] = "HANDOVER_KILL"
+        self._active_clear_phase = "HANDOVER_KILL"
+        self._finish_active_clear("done", moment)
+
+    def _steps_advance(self, state: dict, moment: float) -> None:
+        steps = state.get("steps") or []
+        next_index = int(state.get("step_index", 0) or 0) + 1
+        if next_index >= len(steps):
+            self._steps_handover(state, moment)
+            return
+        self._steps_set_step(state, next_index, moment)
+
+    @staticmethod
+    def _steps_timeout_reached(state: dict, step: dict, moment: float) -> bool:
+        try:
+            timeout = float(step.get("timeout_sec", 0.0) or 0.0)
+            elapsed = max(
+                0.0,
+                float(moment) - float(state.get("phase_started_at", moment)),
+            )
+        except (TypeError, ValueError):
+            return False
+        return timeout > 0.0 and elapsed >= timeout - 1e-9
+
+    def _steps_fail_timeout(
+        self, state: dict, step: dict, moment: float
+    ) -> None:
+        try:
+            timeout = float(step.get("timeout_sec", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            timeout = 0.0
+        template_hint = str(
+            step.get("template_path")
+            or step.get("item_template")
+            or step.get("target_template")
+            or ""
+        )
+        _LOG.log_event(
+            WARN,
+            "guard",
+            "主动消除步骤超时",
+            origin=state.get("source", "-"),
+            step_index=int(state.get("step_index", 0) or 0),
+            step_type=str(step.get("type") or ""),
+            timeout_sec=round(timeout, 2),
+            retries=int(state.get("retries", 0) or 0),
+            template=template_hint or "-",
+        )
+        self._workflow_release_event_keys()
+        self._finish_active_clear("timeout", moment)
+
+    def _steps_mouse_failed(
+        self, state: dict, moment: float, reason: str
+    ) -> None:
+        del state
+        if self._active_clear_lease_active(moment):
+            self._finish_active_clear("override", moment)
+        elif getattr(self._arbiter, "paused", False):
+            self._finish_active_clear("paused", moment, release=False)
+        else:
+            self._finish_active_clear(reason, moment)
+
+    def _active_clear_drag_target_abs(
+        self, frame, hit: dict, step: dict, item_abs: tuple[int, int]
+    ) -> tuple[int, int]:
+        try:
+            dx = float(step.get("drag_dx", 0.0) or 0.0)
+            dy = float(step.get("drag_dy", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            dx = dy = 0.0
+        if abs(dx) > 1e-9 or abs(dy) > 1e-9:
+            return self._active_clear_hit_abs(frame, hit, [dx, dy])
+        # 未配置自定义拖拽距离时兼容旧版 drop_norm / drop_offset 落点。
+        return self._workflow_drop_target_abs(step, frame, hit, item_abs)
+
+    def _active_clear_hit_abs(
+        self, frame, hit: dict, offset=None
+    ) -> tuple[int, int]:
+        geometry = None
+        getter = getattr(self, "capture_geometry", None)
+        if callable(getter):
+            try:
+                geometry = getter()
+            except Exception:
+                geometry = None
+        cx = float(hit.get("cx", 0.0))
+        cy = float(hit.get("cy", 0.0))
+        if isinstance(offset, (list, tuple)) and len(offset) >= 2:
+            try:
+                cx += float(offset[0])
+                cy += float(offset[1])
+            except (TypeError, ValueError):
+                pass
+        return frame_px_to_abs(
+            cx, cy, geometry, getattr(frame, "shape", None)
+        )
+
+    def _pump_step_move_to(
+        self, state: dict, step: dict, moment: float, world
+    ) -> None:
+        map_id = self._current_map_id()
+        targets = step.get("targets_by_map")
+        target = None
+        if isinstance(targets, dict):
+            candidate = targets.get(str(map_id))
+            if isinstance(candidate, dict):
+                target = candidate
+        if (
+            target is None
+            or target.get("target_x") is None
+            or target.get("target_y") is None
+        ):
+            _LOG.log_event(
+                WARN,
+                "guard",
+                "主动消除步骤目标地图未配置",
+                map_id=str(map_id),
+                step_index=int(state.get("step_index", 0) or 0),
+                step_type="move_to",
+            )
+            self._finish_active_clear("no_target", moment)
+            return
+        if world is None:
+            self._workflow_release_event_keys()
+            return
+        try:
+            tx = float(target.get("target_x"))
+            ty = float(target.get("target_y"))
+            tol = float(target.get("arrive_tol_px", 25.0))
+            plat_raw = target.get("target_plat_id")
+            plat_id = None if plat_raw is None else int(plat_raw)
+        except (TypeError, ValueError):
+            self._finish_active_clear("bad_target", moment)
+            return
+        step_vars = state.setdefault("step_vars", {})
+        in_range = self._active_clear_target_reached(
+            world, tx, ty, tol, plat_id
+        )
+        if in_range:
+            # 到点后先停住并松掉导航键，再等待角色在容差范围内真正停稳，
+            # 避免高速掠过/仍在滑行时立刻进入下一步（例如开背包或点击模板）。
+            if not step_vars.get("stop_issued"):
+                try:
+                    self._arbiter.clear_priority(NAV)
+                except Exception:
+                    pass
+                release_fn = getattr(self._navigator, "release_keys", None)
+                if callable(release_fn):
+                    try:
+                        release_fn()
+                    except Exception:
+                        pass
+                set_plan_fn = getattr(self._navigator, "set_plan", None)
+                if callable(set_plan_fn):
+                    try:
+                        set_plan_fn(None)
+                    except Exception:
+                        pass
+                if not getattr(self._arbiter, "paused", False) and not getattr(
+                    self._arbiter, "lease_active", False
+                ):
+                    try:
+                        self._arbiter.tick()
+                    except Exception:
+                        pass
+                step_vars["stop_issued"] = True
+            try:
+                settle_sec = max(
+                    0.0, float(step.get("settle_sec", 0.25))
+                )
+                settle_vx = max(
+                    0.0, float(step.get("settle_vx_px", 15.0))
+                )
+                settle_vy = max(
+                    0.0, float(step.get("settle_vy_px", 25.0))
+                )
+            except (TypeError, ValueError):
+                settle_sec, settle_vx, settle_vy = 0.25, 15.0, 25.0
+            try:
+                vx = float(getattr(world, "vx", 0.0) or 0.0)
+                vy = float(getattr(world, "vy", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                vx = vy = 0.0
+            state["subphase"] = "settling"
+            if abs(vx) <= settle_vx + 1e-9 and abs(vy) <= settle_vy + 1e-9:
+                settle_since = step_vars.get("settle_since")
+                if settle_since is None:
+                    step_vars["settle_since"] = moment
+                settled_for = moment - float(step_vars["settle_since"])
+                if settled_for >= settle_sec - 1e-9:
+                    _LOG.log_event(
+                        INFO,
+                        "guard",
+                        "主动消除步骤已停稳",
+                        step_index=int(state.get("step_index", 0) or 0),
+                        step_type="move_to",
+                        x=round(float(getattr(world, "wx", tx)), 1),
+                        y=round(float(getattr(world, "wy", ty)), 1),
+                        vx=round(vx, 1),
+                        vy=round(vy, 1),
+                        settle_sec=round(settle_sec, 2),
+                    )
+                    self._steps_advance(state, moment)
+                    return
+            else:
+                step_vars["settle_since"] = None
+            if self._steps_timeout_reached(state, step, moment):
+                self._steps_fail_timeout(state, step, moment)
+            return
+        if step_vars.get("stop_issued") or step_vars.get("settle_since") is not None:
+            # 停稳确认期间被击退/滑出容差范围：重新规划并清掉停稳计时。
+            step_vars["settle_since"] = None
+            step_vars["stop_issued"] = False
+            step_vars["planned"] = False
+        if self._steps_timeout_reached(state, step, moment):
+            self._steps_fail_timeout(state, step, moment)
+            return
+        try:
+            self._arbiter.clear_priority(COMBAT)
+        except Exception:
+            pass
+        planner = getattr(self, "_planner", None)
+        if planner is None:
+            resolver = getattr(self, "_planner_for", None)
+            if callable(resolver):
+                try:
+                    planner = resolver(int(map_id or 0))
+                except Exception:
+                    planner = None
+        if not step_vars.get("planned"):
+            retry_at = float(step_vars.get("plan_retry_at", 0.0) or 0.0)
+            if moment < retry_at - 1e-9:
+                self._workflow_release_event_keys()
+                return
+            plan = None
+            plan_error = ""
+            if planner is not None:
+                try:
+                    if plat_id is not None and hasattr(planner, "plan_to_plat"):
+                        plan = planner.plan_to_plat(world, plat_id, tx)
+                    else:
+                        plan = planner.plan(world, (tx, ty))
+                except Exception as exc:
+                    plan_error = f"{type(exc).__name__}: {exc}"
+                    plan = None
+            plan_steps = (
+                list(getattr(plan, "steps", None) or ())
+                if plan is not None
+                else []
+            )
+            if plan is not None and plan_steps:
+                try:
+                    self._navigator.set_plan(plan)
+                except Exception:
+                    pass
+                step_vars["planned"] = True
+                step_vars["nav_last_update"] = moment
+                step_vars["plan_empty_logged"] = False
+                step_vars["plan_empty_reason"] = ""
+                state["subphase"] = "navigating"
+            else:
+                # 被击退/武器击飞瞬间可能暂时无平台归属或不可达，规划结果为空；
+                # 不能把 planned 置真原地死等，应按间隔持续重试直到重新可达。
+                step_vars["planned"] = False
+                if plan_error:
+                    plan_reason = plan_error
+                else:
+                    stats_fn = getattr(planner, "stats", None)
+                    stats = {}
+                    if callable(stats_fn):
+                        try:
+                            stats = stats_fn() or {}
+                        except Exception:
+                            stats = {}
+                    plan_reason = str(
+                        stats.get("reason") or "empty_plan"
+                    ) if isinstance(stats, dict) else "empty_plan"
+                if (
+                    not step_vars.get("plan_empty_logged")
+                    or step_vars.get("plan_empty_reason") != plan_reason
+                ):
+                    _LOG.log_event(
+                        WARN,
+                        "guard",
+                        "主动消除步骤暂无可执行路线，等待重试",
+                        step_index=int(state.get("step_index", 0) or 0),
+                        step_type="move_to",
+                        reason=plan_reason,
+                        map_id=str(map_id),
+                        plat_id=getattr(world, "plat_id", None),
+                    )
+                    step_vars["plan_empty_logged"] = True
+                    step_vars["plan_empty_reason"] = plan_reason
+                try:
+                    interval = max(
+                        0.0,
+                        float(step.get("replan_interval_sec", 0.25) or 0.0),
+                    )
+                except (TypeError, ValueError):
+                    interval = 0.25
+                step_vars["plan_retry_at"] = moment + interval
+                state["subphase"] = "waiting_plan"
+                if not getattr(self._arbiter, "paused", False) and not getattr(
+                    self._arbiter, "lease_active", False
+                ):
+                    try:
+                        self._arbiter.tick()
+                    except Exception:
+                        pass
+                return
+        dt = max(
+            0.0,
+            moment - float(step_vars.get("nav_last_update", moment)),
+        )
+        dt = min(dt, _MAX_DT)
+        step_vars["nav_last_update"] = moment
+        nav_step = None
+        step_getter = getattr(self._navigator, "current_step", None)
+        if callable(step_getter):
+            try:
+                nav_step = step_getter()
+            except Exception:
+                nav_step = None
+        try:
+            update_fn = self._navigator.update
+            try:
+                nav_result = update_fn(world, dt, now=moment)
+            except TypeError:
+                nav_result = update_fn(world, dt)
+        except Exception as exc:
+            _LOG.log_event(
+                WARN,
+                "guard",
+                "主动消除步骤导航更新失败",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            self._finish_active_clear("nav_failed", moment)
+            return
+        nav_reason = str(getattr(nav_result, "reason", "") or "")
+        actual_replan = bool(getattr(nav_result, "replan", False))
+        nav_replan = actual_replan
+        nav_finished = bool(getattr(nav_result, "finished", False))
+        nav_state = str(getattr(nav_result, "state", "") or "")
+        nav_idle_lost = bool(
+            nav_state == "IDLE"
+            and not nav_finished
+            and getattr(self._navigator, "plan", None) is None
+        )
+        if actual_replan or nav_finished or nav_idle_lost:
+            # 被怪击退/被抓绳失败/边超时后 Navigator 会返回 REPLAN 并清空内部路线；
+            # 步骤执行器必须在这里重新规划到目标，不能停在原地等超时。
+            if not nav_replan:
+                # finished 仅表示这条临时路线走完但尚未到目标（例如落点被击退偏移）。
+                nav_replan = True
+            if nav_replan:
+                state["retries"] = int(state.get("retries", 0) or 0) + 1
+                self._active_clear_last_retries = int(state["retries"])
+                _LOG.log_event(
+                    WARN,
+                    "guard",
+                    "主动消除步骤导航重规划",
+                    step_index=int(state.get("step_index", 0) or 0),
+                    step_type="move_to",
+                    reason=(
+                        nav_reason
+                        or ("route_finished" if nav_finished else "navigator_idle")
+                    ),
+                    retries=int(state["retries"]),
+                    map_id=str(map_id),
+                )
+                if (
+                    actual_replan
+                    and nav_step is not None
+                    and planner is not None
+                    and nav_reason not in ("", "off_src_platform", "guard_block")
+                ):
+                    note_fn = getattr(planner, "note_failure", None)
+                    if callable(note_fn):
+                        try:
+                            note_fn(nav_step)
+                        except Exception:
+                            pass
+                try:
+                    self._navigator.set_plan(None)
+                except Exception:
+                    pass
+                try:
+                    self._arbiter.clear_priority(NAV)
+                except Exception:
+                    pass
+                step_vars["planned"] = False
+                step_vars["nav_last_update"] = moment
+                step_vars["stop_issued"] = False
+                step_vars["settle_since"] = None
+                state["subphase"] = "replanning"
+        if not getattr(self._arbiter, "paused", False) and not getattr(
+            self._arbiter, "lease_active", False
+        ):
+            try:
+                self._arbiter.tick()
+            except Exception:
+                pass
+
+    def _pump_step_press_key(
+        self, state: dict, step: dict, moment: float
+    ) -> None:
+        if self._steps_timeout_reached(state, step, moment):
+            self._steps_fail_timeout(state, step, moment)
+            return
+        key = str(step.get("key") or "")
+        if not key:
+            self._finish_active_clear("invalid_step", moment)
+            return
+        press = max(0.001, float(step.get("press_sec", 0.08)))
+        gap = max(0.0, float(step.get("gap_sec", 0.25)))
+        step_vars = state.setdefault("step_vars", {})
+        sub = str(state.get("subphase") or "")
+        if sub == "":
+            self._workflow_submit_keys((key,), press + 0.05)
+            state["subphase"] = "press"
+            step_vars["release_at"] = moment + press
+            return
+        if sub == "press":
+            release_at = float(step_vars.get("release_at", moment))
+            if moment < release_at - 1e-9:
+                self._workflow_submit_keys(
+                    (key,), release_at - moment + 0.05
+                )
+                return
+            self._workflow_release_event_keys()
+            state["subphase"] = "gap"
+            step_vars["gap_until"] = moment + gap
+            if gap <= 0.0:
+                self._steps_advance(state, moment)
+            return
+        if sub == "gap":
+            if moment < float(step_vars.get("gap_until", moment)) - 1e-9:
+                self._workflow_release_event_keys()
+                return
+            self._steps_advance(state, moment)
+            return
+        self._steps_advance(state, moment)
+
+    def _pump_step_wait_template(
+        self, state: dict, step: dict, moment: float, frame
+    ) -> None:
+        path = str(step.get("template_path") or "")
+        threshold = float(step.get("threshold", 0.75))
+        if self._active_clear_match(frame, path, threshold) is not None:
+            self._steps_advance(state, moment)
+            return
+        state["retries"] = int(state.get("retries", 0) or 0) + 1
+        self._active_clear_last_retries = int(state["retries"])
+        if self._steps_timeout_reached(state, step, moment):
+            self._steps_fail_timeout(state, step, moment)
+            return
+        self._workflow_release_event_keys()
+
+    def _pump_step_click_template(
+        self, state: dict, step: dict, moment: float, frame
+    ) -> None:
+        if self._steps_timeout_reached(state, step, moment):
+            self._steps_fail_timeout(state, step, moment)
+            return
+        path = str(step.get("template_path") or "")
+        threshold = float(step.get("threshold", 0.75))
+        hit = self._active_clear_match(frame, path, threshold)
+        if hit is None:
+            state["retries"] = int(state.get("retries", 0) or 0) + 1
+            self._active_clear_last_retries = int(state["retries"])
+            if self._steps_timeout_reached(state, step, moment):
+                self._steps_fail_timeout(state, step, moment)
+                return
+            self._workflow_release_event_keys()
+            return
+        ax, ay = self._active_clear_hit_abs(
+            frame, hit, step.get("offset")
+        )
+        button = str(step.get("button", "left") or "left")
+        count = max(1, int(step.get("count", 1) or 1))
+        try:
+            clicked = self._arbiter.safety_click_at(
+                ax, ay, button, count, now=moment
+            )
+        except Exception:
+            clicked = False
+        if not clicked:
+            self._steps_mouse_failed(state, moment, "click_template_failed")
+            return
+        _LOG.log_event(
+            INFO,
+            "guard",
+            "主动消除步骤执行点击模板",
+            step_index=int(state.get("step_index", 0) or 0),
+            step_type="click_template",
+            abs_x=int(ax),
+            abs_y=int(ay),
+            button=button,
+            count=int(count),
+            score=round(float(hit.get("score", 0.0) or 0.0), 3),
+        )
+        try:
+            self._arbiter.tick()
+        except Exception:
+            pass
+        self._steps_advance(state, moment)
+
+    def _pump_step_drag_item_drop(
+        self, state: dict, step: dict, moment: float, frame
+    ) -> None:
+        if self._steps_timeout_reached(state, step, moment):
+            self._steps_fail_timeout(state, step, moment)
+            return
+        item_path = str(step.get("item_template") or "")
+        threshold = float(step.get("threshold", 0.75))
+        step_vars = state.setdefault("step_vars", {})
+        sub = str(state.get("subphase") or "")
+
+        if sub in ("", "want_item"):
+            hit = self._active_clear_match(frame, item_path, threshold)
+            if hit is None:
+                state["retries"] = int(state.get("retries", 0) or 0) + 1
+                self._active_clear_last_retries = int(state["retries"])
+                if self._steps_timeout_reached(state, step, moment):
+                    _LOG.log_event(
+                        WARN,
+                        "guard",
+                        "主动消除步骤丢弃物品未找到",
+                        step_index=int(state.get("step_index", 0) or 0),
+                        step_type="drag_item_drop",
+                        retries=int(state.get("retries", 0) or 0),
+                    )
+                    self._finish_active_clear("missing_item", moment)
+                    return
+                self._workflow_release_event_keys()
+                return
+            item_abs = self._active_clear_hit_abs(frame, hit)
+            drop_abs = self._active_clear_drag_target_abs(
+                frame, hit, step, item_abs
+            )
+            step_vars["item_abs"] = [int(item_abs[0]), int(item_abs[1])]
+            step_vars["drop_abs"] = [int(drop_abs[0]), int(drop_abs[1])]
+            step_vars["item_hit"] = {
+                "cx": float(hit.get("cx", 0.0)),
+                "cy": float(hit.get("cy", 0.0)),
+            }
+            state["subphase"] = "click_item"
+            return
+
+        if sub == "click_item":
+            # 第 1 次单击：点击物品模板所在位置。
+            item_abs = step_vars.get("item_abs") or [0, 0]
+            try:
+                clicked = self._arbiter.safety_click_at(
+                    int(item_abs[0]), int(item_abs[1]), "left", 1, now=moment
+                )
+            except Exception:
+                clicked = False
+            if not clicked:
+                self._steps_mouse_failed(state, moment, "drop_item_click_failed")
+                return
+            try:
+                self._arbiter.tick()
+            except Exception:
+                pass
+            state["subphase"] = "move_to_drop"
+            return
+
+        if sub == "move_to_drop":
+            # 从当前鼠标位置（物品）移动自定义距离到道具栏外。
+            target = step_vars.get("drop_abs") or [0, 0]
+            try:
+                ok = self._arbiter.safety_mouse_move_abs(
+                    int(target[0]), int(target[1]), now=moment
+                )
+            except Exception:
+                ok = False
+            if not ok:
+                self._steps_mouse_failed(state, moment, "drop_move_failed")
+                return
+            state["subphase"] = "click_drop"
+            return
+
+        if sub == "click_drop":
+            # 第 2 次单击：在目标位置点击，触发丢弃数量弹窗。
+            target = step_vars.get("drop_abs") or [0, 0]
+            try:
+                clicked = self._arbiter.safety_click_at(
+                    int(target[0]), int(target[1]), "left", 1, now=moment
+                )
+            except Exception:
+                clicked = False
+            if not clicked:
+                self._steps_mouse_failed(state, moment, "drop_click_failed")
+                return
+            try:
+                self._arbiter.tick()
+            except Exception:
+                pass
+            state["subphase"] = "wait_popup"
+            step_vars["after_drop_at"] = moment
+            _LOG.log_event(
+                INFO,
+                "guard",
+                "主动消除步骤拖拽丢弃点击完成",
+                step_index=int(state.get("step_index", 0) or 0),
+                step_type="drag_item_drop",
+                item_abs=step_vars.get("item_abs"),
+                drop_abs=step_vars.get("drop_abs"),
+            )
+            return
+
+        if sub == "wait_popup":
+            popup_path = str(
+                step.get("quantity_popup_template") or ""
+            ).strip()
+            ready = False
+            if popup_path:
+                hit = self._active_clear_match(
+                    frame, popup_path, threshold
+                )
+                if hit is not None:
+                    ready = True
+                else:
+                    state["retries"] = int(state.get("retries", 0) or 0) + 1
+                    self._active_clear_last_retries = int(state["retries"])
+                    if self._steps_timeout_reached(state, step, moment):
+                        self._steps_fail_timeout(state, step, moment)
+                        return
+                    self._workflow_release_event_keys()
+                    return
+            else:
+                # 默认不识别数量弹窗：短暂等待弹窗出现后直接逐键输入数量。
+                try:
+                    delay = max(
+                        0.0, float(step.get("popup_delay_sec", 0.10) or 0.0)
+                    )
+                except (TypeError, ValueError):
+                    delay = 0.10
+                after_at = float(step_vars.get("after_drop_at", moment))
+                if moment - after_at >= delay - 1e-9:
+                    ready = True
+                else:
+                    self._workflow_release_event_keys()
+                    return
+            if ready:
+                try:
+                    count = max(1, int(step.get("drop_count", 1)))
+                except (TypeError, ValueError):
+                    count = 1
+                confirm = self._canonical_single_key(
+                    step.get("confirm_key"), "enter"
+                )
+                seq = [str(ch) for ch in str(count)] + [confirm]
+                step_vars["popup_seq"] = seq
+                step_vars["popup_index"] = 0
+                step_vars["popup_hold_key"] = ""
+                state["subphase"] = "popup_keys"
+            return
+
+        if sub == "popup_keys":
+            seq = list(step_vars.get("popup_seq") or [])
+            idx = int(step_vars.get("popup_index", 0) or 0)
+            hold_key = str(step_vars.get("popup_hold_key") or "")
+            if hold_key:
+                release_at = float(
+                    step_vars.get("popup_release_at", moment) or 0.0
+                )
+                if moment < release_at - 1e-9:
+                    self._workflow_submit_keys(
+                        (hold_key,), release_at - moment + 0.05
+                    )
+                    return
+                self._workflow_release_event_keys()
+                step_vars["popup_hold_key"] = ""
+                step_vars["popup_index"] = idx + 1
+                return
+            if idx >= len(seq):
+                self._steps_advance(state, moment)
+                return
+            key = str(seq[idx] or "")
+            if not key:
+                step_vars["popup_index"] = idx + 1
+                return
+            press = self._active_clear_press_sec()
+            self._workflow_submit_keys((key,), press + 0.05)
+            step_vars["popup_hold_key"] = key
+            step_vars["popup_release_at"] = moment + press
+            return
+
+        self._steps_advance(state, moment)
+
+    def _pump_step_attack_until_gone(
+        self, state: dict, step: dict, moment: float, frame
+    ) -> None:
+        step_vars = state.setdefault("step_vars", {})
+        attack_key = str(step.get("attack_key") or "a")
+        target_template = str(step.get("target_template") or "")
+        threshold = float(step.get("threshold", 0.75))
+        try:
+            missing_frames = max(1, int(step.get("missing_frames", 4)))
+        except (TypeError, ValueError):
+            missing_frames = 4
+        press = max(0.001, float(step.get("press_sec", 0.08)))
+        gap = max(0.0, float(step.get("gap_sec", 0.25)))
+        elapsed = max(
+            0.0,
+            moment - float(state.get("phase_started_at", moment)),
+        )
+        if target_template and frame is not None:
+            hit = self._active_clear_match(
+                frame, target_template, threshold
+            )
+            if hit is None:
+                streak = int(step_vars.get("missing_streak", 0) or 0) + 1
+                step_vars["missing_streak"] = streak
+                missing_since = step_vars.get("missing_since")
+                if missing_since is None:
+                    missing_since = moment
+                    step_vars["missing_since"] = moment
+                try:
+                    missing_confirm_sec = max(
+                        0.0,
+                        float(step.get("missing_confirm_sec", 0.8) or 0.0),
+                    )
+                except (TypeError, ValueError):
+                    missing_confirm_sec = 0.8
+                # 必须曾经命中过目标模板，且连续缺失同时满足帧数和时长，
+                # 避免攻击特效/受击闪白短暂遮挡导致只按一次就提前停手。
+                if (
+                    bool(step_vars.get("target_seen", False))
+                    and streak >= missing_frames
+                    and moment - float(missing_since)
+                    >= missing_confirm_sec - 1e-9
+                ):
+                    self._workflow_release_event_keys()
+                    step_vars["attack_holding"] = False
+                    _LOG.log_event(
+                        INFO,
+                        "guard",
+                        "攻击步骤确认目标已消失，停止攻击",
+                        step_index=int(state.get("step_index", 0) or 0),
+                        step_type="attack_until_gone",
+                        missing_frames=int(streak),
+                        missing_sec=round(
+                            moment - float(missing_since), 2
+                        ),
+                    )
+                    self._steps_advance(state, moment)
+                    return
+            else:
+                step_vars["target_seen"] = True
+                step_vars["missing_streak"] = 0
+                step_vars["missing_since"] = None
+        try:
+            timeout = float(step.get("timeout_sec", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            timeout = 0.0
+        timeout_hit = timeout > 0.0 and elapsed >= timeout - 1e-9
+        if not target_template:
+            if timeout_hit:
+                self._workflow_release_event_keys()
+                step_vars["attack_holding"] = False
+                self._steps_advance(state, moment)
+                return
+        elif timeout_hit:
+            self._steps_fail_timeout(state, step, moment)
+            return
+        holding = bool(step_vars.get("attack_holding"))
+        release_at = float(
+            step_vars.get("attack_release_at", moment) or 0.0
+        )
+        if holding:
+            if moment < release_at - 1e-9:
+                self._workflow_submit_keys(
+                    (attack_key,), release_at - moment + 0.05
+                )
+                return
+            self._workflow_release_event_keys()
+            step_vars["attack_holding"] = False
+            step_vars["attack_next_at"] = moment + gap
+            return
+        next_at = float(step_vars.get("attack_next_at", 0.0) or 0.0)
+        if moment < next_at - 1e-9:
+            self._workflow_release_event_keys()
+            return
+        self._workflow_submit_keys((attack_key,), press + 0.05)
+        step_vars["attack_holding"] = True
+        step_vars["attack_release_at"] = moment + press
+
+    def _pump_step_wait(
+        self, state: dict, step: dict, moment: float
+    ) -> None:
+        try:
+            duration = max(0.0, float(step.get("duration_sec", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            duration = 0.0
+        elapsed = max(
+            0.0,
+            moment - float(state.get("phase_started_at", moment)),
+        )
+        if elapsed >= duration - 1e-9:
+            self._steps_advance(state, moment)
+            return
+        self._workflow_release_event_keys()
+
+    def _pump_active_clear_steps(
+        self, state: dict, moment: float, world, frame
+    ) -> None:
+        if moment >= float(state.get("deadline", moment)) - 1e-9:
+            self._workflow_release_event_keys()
+            self._finish_active_clear("timeout", moment)
+            return
+        steps = state.get("steps") or []
+        idx = int(state.get("step_index", 0) or 0)
+        if idx < 0 or idx >= len(steps):
+            self._steps_handover(state, moment)
+            return
+        if "phase_started_at" not in state:
+            state["phase_started_at"] = moment
+        step = steps[idx]
+        stype = str(step.get("type") or "")
+        state["step_type"] = stype
+        state["phase"] = stype
+        self._active_clear_phase = stype
+        if stype == "move_to":
+            self._pump_step_move_to(state, step, moment, world)
+        elif stype == "press_key":
+            self._pump_step_press_key(state, step, moment)
+        elif stype == "wait_template":
+            self._pump_step_wait_template(state, step, moment, frame)
+        elif stype == "click_template":
+            self._pump_step_click_template(state, step, moment, frame)
+        elif stype == "drag_item_drop":
+            self._pump_step_drag_item_drop(state, step, moment, frame)
+        elif stype == "attack_until_gone":
+            self._pump_step_attack_until_gone(state, step, moment, frame)
+        elif stype == "wait":
+            self._pump_step_wait(state, step, moment)
+        else:
+            _LOG.log_event(
+                WARN,
+                "guard",
+                "主动消除步骤类型非法",
+                step_index=idx,
+                step_type=stype,
+            )
+            self._workflow_release_event_keys()
+            self._finish_active_clear("invalid_step", moment)
+
     def _pump_active_clear(
         self,
         now: float | None = None,
@@ -2887,7 +3949,8 @@ class BotRuntime:
             self._active_clear_phase = "IDLE"
             return
         moment = self._clock() if now is None else float(now)
-        if state.get("mode") == "workflow":
+        mode = str(state.get("mode") or "")
+        if mode in ("workflow", "steps"):
             if self._active_clear_lease_active(moment):
                 self._finish_active_clear("override", moment)
                 return
@@ -2895,7 +3958,45 @@ class BotRuntime:
                 self._finish_active_clear("paused", moment, release=False)
                 return
             state["last_pump_at"] = moment
-            self._pump_active_clear_workflow(state, moment, world, frame)
+            if mode == "steps":
+                self._pump_active_clear_steps(state, moment, world, frame)
+            else:
+                self._pump_active_clear_workflow(state, moment, world, frame)
+            return
+        if mode == "closing":
+            if self._active_clear_lease_active(moment):
+                self._finish_active_clear("override", moment)
+                return
+            if getattr(self._arbiter, "paused", False):
+                self._finish_active_clear("paused", moment, release=False)
+                return
+            release_at = float(state.get("close_release_at", moment))
+            if moment < release_at - 1e-9:
+                key = str(state.get("inventory_key") or "i")
+                try:
+                    self._arbiter.submit(
+                        KeyRequest(
+                            (key,),
+                            EVENT,
+                            max(0.05, release_at - moment + 0.05),
+                        )
+                    )
+                    if not self._active_clear_lease_active(moment):
+                        self._arbiter.tick()
+                except Exception:
+                    pass
+                return
+            self._active_clear = None
+            self._active_clear_phase = "IDLE"
+            try:
+                self._arbiter.clear_priority(EVENT)
+                self._arbiter.submit(KeyRequest((), EVENT, 0.0))
+                if not getattr(self._arbiter, "paused", False) and not self._active_clear_lease_active(moment):
+                    self._arbiter.tick()
+                if state.get("released_pause") and not self._active_clear_lease_active(moment):
+                    self._arbiter.emergency_stop()
+            except Exception:
+                pass
             return
         if self._arbiter.lease_active:
             self._finish_active_clear("override", moment)
@@ -2924,19 +4025,40 @@ class BotRuntime:
             self._active_clear_phase = "IDLE"
             return
         moment = self._clock() if now is None else float(now)
+        if state.get("mode") == "closing":
+            self._active_clear = None
+            self._active_clear_phase = "IDLE"
+            self._active_clear_last_result = str(reason)
+            try:
+                self._arbiter.clear_priority(EVENT)
+                self._arbiter.submit(KeyRequest((), EVENT, 0.0))
+                if not getattr(self._arbiter, "paused", False) and not self._active_clear_lease_active(moment):
+                    self._arbiter.tick()
+            except Exception:
+                pass
+            return
         prev_phase = str(state.get("phase") or self._active_clear_phase or "IDLE")
         retries = int(state.get("retries", 0) or 0)
+        step_index = (
+            int(state.get("step_index", -1))
+            if state.get("mode") == "steps"
+            else -1
+        )
+        step_type = (
+            str(state.get("step_type") or "")
+            if state.get("mode") == "steps"
+            else ""
+        )
         mouse_held = bool(state.get("mouse_held"))
         mouse_forced_up = False
-        if mouse_held:
+        # 任何非正常完成的中断都强制抬一次左键，覆盖点击/拖拽步骤中途被打断的情况。
+        if mouse_held or str(reason) != "done":
             try:
                 self._arbiter.safety_mouse_up("left", force=True, now=moment)
                 mouse_forced_up = True
             except Exception:
                 pass
             state["mouse_held"] = False
-        self._active_clear = None
-        self._active_clear_phase = "IDLE"
         self._active_clear_last_result = str(reason)
         self._active_clear_last_retries = retries
         duration = max(0.0, moment - float(state.get("started_at", moment)))
@@ -2960,14 +4082,16 @@ class BotRuntime:
             )
             or str(reason).startswith("soft:")
         )
+        level = INFO if reason == "done" else WARN
         if bool(state.get("inventory_open")) and not skip_inventory:
+            # 非阻塞收尾：先按住背包键 press_sec，再在后续 _pump_active_clear
+            # 中释放按键并清空 EVENT，避免同帧 submit 后马上 clear_priority 把按键吞掉。
             try:
                 inv_key = self._canonical_single_key(
                     state.get("inventory_key")
                     or self._active_clear_config().get("inventory_key"),
                     "i",
                 )
-                self._arbiter.clear_priority(EVENT)
                 hold = max(
                     0.05,
                     float(
@@ -2976,22 +4100,59 @@ class BotRuntime:
                         or 0.08
                     ),
                 )
-                self._arbiter.submit(KeyRequest((inv_key,), EVENT, hold))
-                self._arbiter.tick()
+                self._active_clear = {
+                    "source": state.get("source", "-"),
+                    "manual": bool(state.get("manual", False)),
+                    "started_at": state.get("started_at", moment),
+                    "mode": "closing",
+                    "reason": str(reason),
+                    "phase": "CLOSE_INVENTORY",
+                    "origin_phase": prev_phase,
+                    "retries": retries,
+                    "inventory_key": inv_key,
+                    "close_started_at": moment,
+                    "close_release_at": moment + hold,
+                    "released_pause": bool(state.get("released_pause", False)),
+                    "mouse_held": False,
+                    "inventory_open": False,
+                }
+                self._active_clear_phase = "CLOSE_INVENTORY"
+                self._arbiter.clear_priority(EVENT)
+                self._arbiter.submit(
+                    KeyRequest((inv_key,), EVENT, hold + 0.05)
+                )
+                if not paused and not lease:
+                    self._arbiter.tick()
             except Exception:
-                pass
-            state["inventory_open"] = False
+                self._active_clear = None
+                self._active_clear_phase = "IDLE"
+            _LOG.log_event(
+                level,
+                "guard",
+                "主动消除流程结束",
+                origin=state.get("source", "-"),
+                reason=str(reason),
+                phase=prev_phase,
+                retries=retries,
+                duration_sec=round(duration, 2),
+                mouse_forced_up=bool(mouse_forced_up),
+                step_index=step_index,
+                step_type=step_type or "-",
+                closing_inventory=True,
+            )
+            self.command_log.append(f"active_clear {reason}")
+            return
+        self._active_clear = None
+        self._active_clear_phase = "IDLE"
         try:
             self._arbiter.clear_priority(EVENT)
             self._arbiter.submit(KeyRequest((), EVENT, 0.0))
-            if release:
-                if not paused and not lease:
-                    self._arbiter.tick()
-                if state.get("released_pause") and not lease:
-                    self._arbiter.emergency_stop()
+            if not paused and not lease:
+                self._arbiter.tick()
+            if release and state.get("released_pause") and not lease:
+                self._arbiter.emergency_stop()
         except Exception:
             pass
-        level = INFO if reason == "done" else WARN
         _LOG.log_event(
             level,
             "guard",
@@ -3002,6 +4163,8 @@ class BotRuntime:
             retries=retries,
             duration_sec=round(duration, 2),
             mouse_forced_up=bool(mouse_forced_up),
+            step_index=step_index,
+            step_type=step_type or "-",
         )
         self.command_log.append(f"active_clear {reason}")
 
@@ -4486,7 +5649,8 @@ class BotRuntime:
         active_clear_state = self._active_clear
         if (
             active_clear_state is not None
-            and active_clear_state.get("mode") == "workflow"
+            and active_clear_state.get("mode")
+            in ("workflow", "steps", "closing")
         ):
             safety_or_event = False
             workflow_decision = None
@@ -5569,14 +6733,51 @@ class BotRuntime:
                 track_id = int(guard_target.get("track_id", 0) or 0)
             except (TypeError, ValueError):
                 track_id = 0
-        if workflow_on:
-            if self._active_clear is not None and self._active_clear.get(
-                "mode"
-            ) == "workflow":
+        rule_steps = (
+            self._guard_clear_steps_for(guard_key) if guard_key else []
+        )
+        flow_active = bool(
+            self._active_clear is not None
+            and self._active_clear.get("mode")
+            in ("workflow", "steps", "closing")
+        )
+        if flow_active:
+            self._pump_active_clear(
+                now, world=world, frame=getattr(self, "_current_frame", None)
+            )
+            if self._active_clear is not None:
+                try:
+                    self._arbiter.clear_priority(COMBAT)
+                    if decision.safety_request is not None:
+                        self._arbiter.submit(decision.safety_request)
+                    self._arbiter.tick()
+                except Exception:
+                    pass
+                return
+        if guard_key and (rule_steps or workflow_on):
+            done_fn = getattr(
+                self._guard_handler, "is_active_clear_done", None
+            )
+            already_done = False
+            if callable(done_fn):
+                try:
+                    already_done = bool(done_fn(guard_key, track_id))
+                except Exception:
+                    already_done = False
+            if not already_done and self._maybe_auto_start_active_clear(
+                now, guard_key=guard_key, track_id=track_id
+            ):
                 self._pump_active_clear(
-                    now, world=world, frame=getattr(self, "_current_frame", None)
+                    now,
+                    world=world,
+                    frame=getattr(self, "_current_frame", None),
                 )
-                if self._active_clear is not None:
+                active_now = self._active_clear
+                if active_now is not None and active_now.get("mode") in (
+                    "workflow",
+                    "steps",
+                    "closing",
+                ):
                     try:
                         self._arbiter.clear_priority(COMBAT)
                         if decision.safety_request is not None:
@@ -5585,38 +6786,27 @@ class BotRuntime:
                     except Exception:
                         pass
                     return
-            elif guard_key:
-                done_fn = getattr(
-                    self._guard_handler, "is_active_clear_done", None
-                )
-                already_done = False
-                if callable(done_fn):
-                    try:
-                        already_done = bool(done_fn(guard_key, track_id))
-                    except Exception:
-                        already_done = False
-                if not already_done and self._maybe_auto_start_active_clear(
-                    now, guard_key=guard_key, track_id=track_id
-                ):
-                    self._pump_active_clear(
-                        now,
-                        world=world,
-                        frame=getattr(self, "_current_frame", None),
-                    )
-                    if self._active_clear is not None:
-                        try:
-                            self._arbiter.clear_priority(COMBAT)
-                            if decision.safety_request is not None:
-                                self._arbiter.submit(decision.safety_request)
-                            self._arbiter.tick()
-                        except Exception:
-                            pass
-                        return
         elif str(getattr(guard, "reason", "") or "").startswith("engage:"):
-            if self._maybe_auto_start_active_clear(now):
+            if self._maybe_auto_start_active_clear(
+                now, guard_key=guard_key, track_id=track_id
+            ):
                 self._pump_active_clear(
                     now, world=world, frame=getattr(self, "_current_frame", None)
                 )
+                active_now = self._active_clear
+                if active_now is not None and active_now.get("mode") in (
+                    "workflow",
+                    "steps",
+                    "closing",
+                ):
+                    try:
+                        self._arbiter.clear_priority(COMBAT)
+                        if decision.safety_request is not None:
+                            self._arbiter.submit(decision.safety_request)
+                        self._arbiter.tick()
+                    except Exception:
+                        pass
+                    return
         state_name = getattr(guard.state, "value", str(guard.state))
         combat_decision = decision.combat
         rope_cfg = self._guard_rope_config()

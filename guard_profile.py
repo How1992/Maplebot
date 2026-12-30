@@ -24,6 +24,18 @@ VALID_SKILL_MODES = frozenset({"single_only", "aoe_only", "coexist"})
 VALID_TIMEOUT_ACTIONS = frozenset({"evade", "alert_pause", "resume_patrol"})
 VALID_POST_CLEAR_STRATEGIES = frozenset({"", "kill_priority", "evade", "alert_pause"})
 VALID_DROP_MODES = frozenset({"drag", "click"})
+VALID_CLEAR_STEP_TYPES = frozenset(
+    {
+        "move_to",
+        "press_key",
+        "wait_template",
+        "click_template",
+        "drag_item_drop",
+        "attack_until_gone",
+        "wait",
+    }
+)
+VALID_CLICK_BUTTONS = frozenset({"left", "right"})
 
 _GLOBAL_DEFAULTS = {
     "enabled": False,
@@ -104,11 +116,40 @@ def _non_negative_float(value, field: str, *, allow_zero: bool = True) -> float:
         number = float(value)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"guard_profile.{field} 必须是数字") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"guard_profile.{field} 必须是有限数字")
     if allow_zero and number < 0.0:
         raise ValueError(f"guard_profile.{field} 不得为负")
     if not allow_zero and number <= 0.0:
         raise ValueError(f"guard_profile.{field} 必须为正")
     return number
+
+
+def _ratio_0_1(value, field: str) -> float:
+    number = _non_negative_float(value, field)
+    if number > 1.0:
+        raise ValueError(f"guard_profile.{field} 必须在 0.0~1.0 之间")
+    return number
+
+
+def _normalize_offset(raw_offset, field: str) -> list[float]:
+    if raw_offset is None:
+        return []
+    if not isinstance(raw_offset, (list, tuple)):
+        raise ValueError(f"guard_profile.{field} 必须是 [dx, dy]")
+    if len(raw_offset) == 0:
+        return []
+    if len(raw_offset) != 2:
+        raise ValueError(f"guard_profile.{field} 必须是 [dx, dy]")
+    try:
+        offset = [float(raw_offset[0]), float(raw_offset[1])]
+        if not all(math.isfinite(v) for v in offset):
+            raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"guard_profile.{field} 必须是有限数字 [dx, dy]"
+        ) from exc
+    return offset
 
 
 def _finite_float(value, field: str) -> float:
@@ -178,19 +219,19 @@ def _validated_post_clear_strategy(value, field: str) -> str:
     return text
 
 
-def _normalize_workflow_targets(raw_value) -> dict[str, dict]:
+def _normalize_targets_by_map(raw_value, field: str) -> dict[str, dict]:
     if raw_value is None:
         return {}
     if not isinstance(raw_value, dict):
-        raise ValueError("guard_profile.active_clear.workflow.targets_by_map 必须是对象")
+        raise ValueError(f"guard_profile.{field} 必须是对象")
     result: dict[str, dict] = {}
     for raw_key, raw_target in raw_value.items():
         map_key = str(raw_key or "").strip()
         if not map_key:
-            raise ValueError("targets_by_map 地图键不能为空")
+            raise ValueError(f"guard_profile.{field} 地图键不能为空")
         if not isinstance(raw_target, dict):
             raise ValueError(
-                f"targets_by_map[{map_key}] 必须是对象"
+                f"guard_profile.{field}[{map_key}] 必须是对象"
             )
         plat_raw = raw_target.get("target_plat_id")
         if plat_raw is None:
@@ -198,24 +239,24 @@ def _normalize_workflow_targets(raw_value) -> dict[str, dict]:
         else:
             target_plat_id = _positive_int(
                 plat_raw,
-                f"active_clear.workflow.targets_by_map[{map_key}].target_plat_id",
+                f"{field}[{map_key}].target_plat_id",
                 minimum=0,
             )
         if "target_x" not in raw_target or "target_y" not in raw_target:
             raise ValueError(
-                f"targets_by_map[{map_key}] 必须包含 target_x / target_y"
+                f"guard_profile.{field}[{map_key}] 必须包含 target_x / target_y"
             )
         target_x = _finite_float(
             raw_target.get("target_x"),
-            f"active_clear.workflow.targets_by_map[{map_key}].target_x",
+            f"{field}[{map_key}].target_x",
         )
         target_y = _finite_float(
             raw_target.get("target_y"),
-            f"active_clear.workflow.targets_by_map[{map_key}].target_y",
+            f"{field}[{map_key}].target_y",
         )
         arrive_tol_px = _non_negative_float(
             raw_target.get("arrive_tol_px", 25.0),
-            f"active_clear.workflow.targets_by_map[{map_key}].arrive_tol_px",
+            f"{field}[{map_key}].arrive_tol_px",
         )
         result[map_key] = {
             "target_plat_id": target_plat_id,
@@ -224,6 +265,281 @@ def _normalize_workflow_targets(raw_value) -> dict[str, dict]:
             "arrive_tol_px": arrive_tol_px,
         }
     return result
+
+
+def _normalize_workflow_targets(raw_value) -> dict[str, dict]:
+    return _normalize_targets_by_map(
+        raw_value, "active_clear.workflow.targets_by_map"
+    )
+
+
+def _normalize_clear_steps(raw_steps, rule_key: str) -> list[dict]:
+    if raw_steps is None:
+        return []
+    if not isinstance(raw_steps, (list, tuple)):
+        raise ValueError(
+            f"guard_profile.guards[{rule_key}].clear_steps 必须是数组"
+        )
+    steps: list[dict] = []
+    for index, raw in enumerate(raw_steps):
+        base = f"guards[{rule_key}].clear_steps[{index}]"
+        if not isinstance(raw, dict):
+            raise ValueError(f"guard_profile.{base} 必须是对象")
+        step_type = str(raw.get("type") or "").strip().lower()
+        if step_type not in VALID_CLEAR_STEP_TYPES:
+            raise ValueError(
+                f"guard_profile.{base}.type 非法: {step_type!r}"
+                f"（可选 {sorted(VALID_CLEAR_STEP_TYPES)}）"
+            )
+        if step_type == "wait":
+            if "duration_sec" not in raw:
+                raise ValueError(
+                    f"guard_profile.{base}.duration_sec 不能为空"
+                )
+            duration_sec = _non_negative_float(
+                raw.get("duration_sec"),
+                f"{base}.duration_sec",
+            )
+            steps.append({"type": "wait", "duration_sec": duration_sec})
+            continue
+        if "timeout_sec" not in raw:
+            raise ValueError(f"guard_profile.{base}.timeout_sec 不能为空")
+        timeout_sec = _non_negative_float(
+            raw.get("timeout_sec"),
+            f"{base}.timeout_sec",
+            allow_zero=False,
+        )
+
+        if step_type == "move_to":
+            if "targets_by_map" not in raw:
+                raise ValueError(
+                    f"guard_profile.{base}.targets_by_map 不能为空"
+                )
+            settle_sec = _non_negative_float(
+                raw.get("settle_sec", 0.25),
+                f"{base}.settle_sec",
+            )
+            settle_vx_px = _non_negative_float(
+                raw.get("settle_vx_px", 15.0),
+                f"{base}.settle_vx_px",
+            )
+            settle_vy_px = _non_negative_float(
+                raw.get("settle_vy_px", 25.0),
+                f"{base}.settle_vy_px",
+            )
+            replan_interval_sec = _non_negative_float(
+                raw.get("replan_interval_sec", 0.25),
+                f"{base}.replan_interval_sec",
+            )
+            steps.append(
+                {
+                    "type": "move_to",
+                    "timeout_sec": timeout_sec,
+                    "targets_by_map": _normalize_targets_by_map(
+                        raw.get("targets_by_map"),
+                        f"{base}.targets_by_map",
+                    ),
+                    "settle_sec": settle_sec,
+                    "settle_vx_px": settle_vx_px,
+                    "settle_vy_px": settle_vy_px,
+                    "replan_interval_sec": replan_interval_sec,
+                }
+            )
+            continue
+
+        if step_type == "press_key":
+            key = _single_key(
+                raw.get("key"),
+                f"{base}.key",
+                required=True,
+                prefix="guard_profile",
+            )
+            press_sec = _non_negative_float(
+                raw.get("press_sec", 0.08),
+                f"{base}.press_sec",
+                allow_zero=False,
+            )
+            gap_sec = _non_negative_float(
+                raw.get("gap_sec", 0.25),
+                f"{base}.gap_sec",
+            )
+            steps.append(
+                {
+                    "type": "press_key",
+                    "timeout_sec": timeout_sec,
+                    "key": key,
+                    "press_sec": press_sec,
+                    "gap_sec": gap_sec,
+                }
+            )
+            continue
+
+        if step_type == "wait_template":
+            template_path = str(raw.get("template_path") or "").strip()
+            if not template_path:
+                raise ValueError(
+                    f"guard_profile.{base}.template_path 不能为空"
+                )
+            threshold = _ratio_0_1(
+                raw.get("threshold", 0.75), f"{base}.threshold"
+            )
+            steps.append(
+                {
+                    "type": "wait_template",
+                    "timeout_sec": timeout_sec,
+                    "template_path": template_path,
+                    "threshold": threshold,
+                }
+            )
+            continue
+
+        if step_type == "click_template":
+            template_path = str(raw.get("template_path") or "").strip()
+            if not template_path:
+                raise ValueError(
+                    f"guard_profile.{base}.template_path 不能为空"
+                )
+            threshold = _ratio_0_1(
+                raw.get("threshold", 0.75), f"{base}.threshold"
+            )
+            button = str(raw.get("button", "left") or "").strip().lower()
+            if button not in VALID_CLICK_BUTTONS:
+                raise ValueError(
+                    f"guard_profile.{base}.button 非法: {button!r}"
+                    f"（可选 {sorted(VALID_CLICK_BUTTONS)}）"
+                )
+            count = _positive_int(
+                raw.get("count", 1), f"{base}.count", minimum=1
+            )
+            offset = _normalize_offset(raw.get("offset"), f"{base}.offset")
+            steps.append(
+                {
+                    "type": "click_template",
+                    "timeout_sec": timeout_sec,
+                    "template_path": template_path,
+                    "threshold": threshold,
+                    "button": button,
+                    "count": count,
+                    "offset": offset,
+                }
+            )
+            continue
+
+        if step_type == "drag_item_drop":
+            item_template = str(raw.get("item_template") or "").strip()
+            if not item_template:
+                raise ValueError(
+                    f"guard_profile.{base}.item_template 不能为空"
+                )
+            threshold = _ratio_0_1(
+                raw.get("threshold", 0.75), f"{base}.threshold"
+            )
+            drop_mode = str(
+                raw.get("drop_mode", "drag") or ""
+            ).strip().lower()
+            if drop_mode not in VALID_DROP_MODES:
+                raise ValueError(
+                    f"guard_profile.{base}.drop_mode 非法: {drop_mode!r}"
+                    f"（可选 {sorted(VALID_DROP_MODES)}）"
+                )
+            drop_norm_x = _ratio_0_1(
+                raw.get("drop_norm_x", 0.5), f"{base}.drop_norm_x"
+            )
+            drop_norm_y = _ratio_0_1(
+                raw.get("drop_norm_y", 0.5), f"{base}.drop_norm_y"
+            )
+            drop_offset = _normalize_offset(
+                raw.get("drop_offset"), f"{base}.drop_offset"
+            )
+            drag_dx = _finite_float(
+                raw.get("drag_dx", raw.get("move_dx", 0.0)),
+                f"{base}.drag_dx",
+            )
+            drag_dy = _finite_float(
+                raw.get("drag_dy", raw.get("move_dy", 0.0)),
+                f"{base}.drag_dy",
+            )
+            popup_delay_sec = _non_negative_float(
+                raw.get("popup_delay_sec", 0.10),
+                f"{base}.popup_delay_sec",
+            )
+            quantity_popup_template = str(
+                raw.get("quantity_popup_template") or ""
+            ).strip()
+            drop_count = _positive_int(
+                raw.get("drop_count", 1), f"{base}.drop_count", minimum=1
+            )
+            confirm_key = _single_key(
+                raw.get("confirm_key", "enter"),
+                f"{base}.confirm_key",
+                required=True,
+                prefix="guard_profile",
+            )
+            steps.append(
+                {
+                    "type": "drag_item_drop",
+                    "timeout_sec": timeout_sec,
+                    "item_template": item_template,
+                    "threshold": threshold,
+                    "drop_mode": drop_mode,
+                    "drop_norm_x": drop_norm_x,
+                    "drop_norm_y": drop_norm_y,
+                    "drop_offset": drop_offset,
+                    "drag_dx": drag_dx,
+                    "drag_dy": drag_dy,
+                    "popup_delay_sec": popup_delay_sec,
+                    "quantity_popup_template": quantity_popup_template,
+                    "drop_count": drop_count,
+                    "confirm_key": confirm_key,
+                }
+            )
+            continue
+
+        if step_type == "attack_until_gone":
+            attack_key = _single_key(
+                raw.get("attack_key"),
+                f"{base}.attack_key",
+                required=True,
+                prefix="guard_profile",
+            )
+            target_template = str(raw.get("target_template") or "").strip()
+            threshold = _ratio_0_1(
+                raw.get("threshold", 0.75), f"{base}.threshold"
+            )
+            missing_frames = _positive_int(
+                raw.get("missing_frames", 4),
+                f"{base}.missing_frames",
+                minimum=1,
+            )
+            missing_confirm_sec = _non_negative_float(
+                raw.get("missing_confirm_sec", 0.8),
+                f"{base}.missing_confirm_sec",
+            )
+            press_sec = _non_negative_float(
+                raw.get("press_sec", 0.08),
+                f"{base}.press_sec",
+                allow_zero=False,
+            )
+            gap_sec = _non_negative_float(
+                raw.get("gap_sec", 0.25),
+                f"{base}.gap_sec",
+            )
+            steps.append(
+                {
+                    "type": "attack_until_gone",
+                    "timeout_sec": timeout_sec,
+                    "attack_key": attack_key,
+                    "target_template": target_template,
+                    "threshold": threshold,
+                    "missing_frames": missing_frames,
+                    "missing_confirm_sec": missing_confirm_sec,
+                    "press_sec": press_sec,
+                    "gap_sec": gap_sec,
+                }
+            )
+            continue
+
+    return steps
 
 
 def _normalize_active_clear_workflow(raw: dict) -> dict:
@@ -253,44 +569,18 @@ def _normalize_active_clear_workflow(raw: dict) -> dict:
         raise ValueError(
             f"guard_profile.active_clear.workflow.drop_mode 非法: {drop_mode}（可选 {sorted(VALID_DROP_MODES)}）"
         )
-    drop_norm_x = _non_negative_float(
+    drop_norm_x = _ratio_0_1(
         raw_wf.get("drop_norm_x", _WORKFLOW_DEFAULTS["drop_norm_x"]),
         "active_clear.workflow.drop_norm_x",
     )
-    drop_norm_y = _non_negative_float(
+    drop_norm_y = _ratio_0_1(
         raw_wf.get("drop_norm_y", _WORKFLOW_DEFAULTS["drop_norm_y"]),
         "active_clear.workflow.drop_norm_y",
     )
-    if drop_norm_x > 4095.0 or drop_norm_y > 4095.0:
-        raise ValueError(
-            "guard_profile.active_clear.workflow.drop_norm_x/drop_norm_y 必须在 0.0~4095.0 之间"
-        )
-    raw_offset = raw_wf.get("drop_offset", _WORKFLOW_DEFAULTS["drop_offset"])
-    if raw_offset is None:
-        drop_offset: list[float] = []
-    elif isinstance(raw_offset, (list, tuple)):
-        if len(raw_offset) == 0:
-            drop_offset = []
-        elif len(raw_offset) == 2:
-            try:
-                drop_offset = [
-                    float(raw_offset[0]),
-                    float(raw_offset[1]),
-                ]
-                if not all(math.isfinite(v) for v in drop_offset):
-                    raise ValueError
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    "guard_profile.active_clear.workflow.drop_offset 必须是有限数字 [dx, dy]"
-                ) from exc
-        else:
-            raise ValueError(
-                "guard_profile.active_clear.workflow.drop_offset 必须是 [dx, dy]"
-            )
-    else:
-        raise ValueError(
-            "guard_profile.active_clear.workflow.drop_offset 必须是 [dx, dy]"
-        )
+    drop_offset = _normalize_offset(
+        raw_wf.get("drop_offset", _WORKFLOW_DEFAULTS["drop_offset"]),
+        "active_clear.workflow.drop_offset",
+    )
     drop_count = _positive_int(
         raw_wf.get("drop_count", _WORKFLOW_DEFAULTS["drop_count"]),
         "active_clear.workflow.drop_count",
@@ -313,7 +603,7 @@ def _normalize_active_clear_workflow(raw: dict) -> dict:
         "active_clear.workflow.max_retries",
         minimum=0,
     )
-    return {
+    result = {
         "enabled": enabled,
         "targets_by_map": _normalize_workflow_targets(
             raw_wf.get("targets_by_map", _WORKFLOW_DEFAULTS["targets_by_map"])
@@ -370,6 +660,16 @@ def _normalize_active_clear_workflow(raw: dict) -> dict:
         "max_retries": max_retries,
         "post_clear_strategy": post_clear_strategy,
     }
+    missing_raw = raw_wf.get(
+        "box_missing_frames", raw_wf.get("missing_frames")
+    )
+    if missing_raw is not None:
+        result["box_missing_frames"] = _positive_int(
+            missing_raw,
+            "active_clear.workflow.box_missing_frames",
+            minimum=1,
+        )
+    return result
 
 
 def _normalize_rope_evade(payload: dict) -> dict:
@@ -563,6 +863,9 @@ def normalize_guard_profile(raw: dict | None = None) -> dict:
             item.get("post_clear_strategy", _RULE_DEFAULTS["post_clear_strategy"]),
             f"guards[{key}].post_clear_strategy",
         )
+        clear_steps = _normalize_clear_steps(
+            item.get("clear_steps"), key
+        )
         guards.append(
             {
                 "key": key,
@@ -584,6 +887,7 @@ def normalize_guard_profile(raw: dict | None = None) -> dict:
                 "template_paths": template_paths,
                 "clear_before_kill": clear_before_kill,
                 "post_clear_strategy": post_clear_strategy,
+                "clear_steps": clear_steps,
             }
         )
     result["guards"] = guards

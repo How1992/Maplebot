@@ -1,0 +1,285 @@
+12-30 22:17:30.355 [INFO ] [runtime] 进程启动 argv=['--hud']
+12-30 22:17:30.356 [INFO ] [runtime] OpenCV 线程数 = 1（MAPLEBOT_CV_THREADS 可覆盖）
+12-30 22:17:30.743 [INFO ] [stdout] [ScreenCapture] GPU 独立进程捕获已启用：1366x768，上限60FPS
+12-30 22:17:31.430 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 54x75, 特征: 31x25
+12-30 22:17:31.433 [INFO ] [stdout] [run] YOLO 推理执行器: DmlExecutionProvider+CPUExecutionProvider
+12-30 22:17:31.433 [INFO ] [stdout] [run] 状态栏读取: HSV 10Hz 快通道已启用（OCR 未接时自动降级）
+12-30 22:17:31.433 [INFO ] [stdout] [info] 测谎/掉线弹窗模板缺失（降级）: []
+12-30 22:17:31.433 [INFO ] [stdout] [info] 小地图符文模板缺失（降级）: template_missing:rune_minimap.png
+12-30 22:17:31.442 [INFO ] [stdout] [run] 异常看门狗已启用: {'enabled': True, 'reason': 'init', 'escapes': 0, 'stopped': False, 'replans_in_window': 0, 'samples': 0, 'zero_kill': True, 'heartbeat': {'enabled': True, 'fired': False, 'seen_tick': False, 'tick_stall_sec': 6.0}}
+12-30 22:17:31.442 [INFO ] [stdout] [run] 断线重连: 8 步 auto=False
+12-30 22:17:31.442 [INFO ] [runtime] 主循环启动
+12-30 22:17:31.443 [INFO ] [stdout] [run] LKVM 共享内存输出: name='LocalKVM_Frame_v1' pid=20760 slot=6221824B @ 30fps
+12-30 22:17:31.482 [INFO ] [mcp] MCP 诊断服务已启动 http://127.0.0.1:8765/mcp
+12-30 22:17:31.482 [INFO ] [stdout] [run] MCP 诊断服务: http://127.0.0.1:8765/mcp （只读快照/日志/画面 + 白名单指令）
+12-30 22:17:31.482 [INFO ] [stdout] [run] 已进入待命状态：采集/共享内存/外部接管已启动；点控制面板“恢复运行”开始巡逻/打怪（或下次加 --autostart）
+12-30 22:17:31.633 [INFO ] [stdout] [run] 急停热键 = Ctrl+F12
+12-30 22:17:31.633 [INFO ] [stdout] [run] OverrideGuard 监听 127.0.0.1:47653 (NDJSON, OVERRIDE=90 租约)
+12-30 22:17:31.633 [INFO ] [stdout] [run] 采集源协商: wgc:wgc-process 1366x768@60（实测取帧见 MCP capture_status.pump_fps）
+12-30 22:17:31.633 [INFO ] [stdout] [run] mode=single source=wgc transport=sendinput obs_lag=0.12 dry=False hud=True 航点=0 个
+12-30 22:17:31.633 [INFO ] [stdout] [run] 单机标定文件: P:\trae\Maplebot\config\mode_profiles\single.json（生效 profile: active_single.json）
+12-30 22:17:31.633 [WARN ] [stdout] [warn] 当前地图没有配置航点（config/waypoints.json）；识别到地图后将优先按 spawn_profile 从 data/spawns 自动生成，仍无数据则按 no_waypoint 停手
+12-30 22:17:32.990 [INFO ] [stdout] [状态OCR] 独立进程已启动 pid=18416，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-30 22:17:33.102 [INFO ] [stdout] [地图OCR] 独立进程已启动 pid=10656，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-30 22:17:34.014 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'死亡之林Ⅲ' -> 211041300
+12-30 22:17:34.022 [INFO ] [map_ocr] 地图识别: 死亡之林Ⅲ -> 211041300（3x精识别兜底）
+12-30 22:18:07.244 [INFO ] [config] 配置热重载成功 command=reload_guard | payload=-
+12-30 22:18:24.992 [INFO ] [config] 配置热重载成功 command=reload_guard | payload=-
+12-30 22:18:33.548 [INFO ] [guard] 主动消除流程开始 origin=manual | manual=True | mode=steps | guard_key=guard_heishan | track_id=0 | step_count=7 | step_type=move_to
+12-30 22:18:33.549 [INFO ] [command] test_guard_clear
+12-30 22:18:34.901 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=776.4 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.25
+12-30 22:18:35.346 [INFO ] [guard] 主动消除步骤执行点击模板 step_index=2 | step_type=click_template | abs_x=2794 | abs_y=1514 | button=left | count=1 | score=0.523
+12-30 22:18:35.457 [INFO ] [guard] 主动消除步骤拖拽丢弃点击完成 step_index=3 | step_type=drag_item_drop | item_abs=[2498, 1687] | drop_abs=[3098, 1687]
+12-30 22:18:54.114 [WARN ] [guard] 主动消除步骤超时 origin=manual | step_index=6 | step_type=attack_until_gone | timeout_sec=15.0 | retries=0 | template=assets/heishan/箱子.png
+12-30 22:18:54.120 [WARN ] [guard] 主动消除流程结束 origin=manual | reason=timeout | phase=attack_until_gone | retries=0 | duration_sec=20.55 | mouse_forced_up=True | step_index=6 | step_type=attack_until_gone
+12-30 22:19:29.244 [INFO ] [guard] 主动消除流程开始 origin=manual | manual=True | mode=steps | guard_key=guard_heishan | track_id=0 | step_count=7 | step_type=move_to
+12-30 22:19:29.244 [INFO ] [command] test_guard_clear
+12-30 22:19:29.496 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=776.4 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.25
+12-30 22:19:29.940 [INFO ] [guard] 主动消除步骤执行点击模板 step_index=2 | step_type=click_template | abs_x=2788 | abs_y=1508 | button=left | count=1 | score=0.674
+12-30 22:19:30.052 [INFO ] [guard] 主动消除步骤拖拽丢弃点击完成 step_index=3 | step_type=drag_item_drop | item_abs=[2498, 1687] | drop_abs=[3098, 1687]
+12-30 22:19:48.708 [WARN ] [guard] 主动消除步骤超时 origin=manual | step_index=6 | step_type=attack_until_gone | timeout_sec=15.0 | retries=0 | template=assets/heishan/箱子.png
+12-30 22:19:48.714 [WARN ] [guard] 主动消除流程结束 origin=manual | reason=timeout | phase=attack_until_gone | retries=0 | duration_sec=19.45 | mouse_forced_up=True | step_index=6 | step_type=attack_until_gone
+12-30 22:20:44.593 [INFO ] [guard] 主动消除流程开始 origin=manual | manual=True | mode=steps | guard_key=guard_heishan | track_id=0 | step_count=7 | step_type=move_to
+12-30 22:20:44.593 [INFO ] [command] test_guard_clear
+12-30 22:20:47.110 [WARN ] [guard] 主动消除步骤导航重规划 step_index=0 | step_type=move_to | reason=down_jump_stalled | retries=1 | map_id=211041300
+12-30 22:20:56.135 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=783.3 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.25
+12-30 22:20:56.563 [INFO ] [guard] 主动消除步骤执行点击模板 step_index=2 | step_type=click_template | abs_x=2794 | abs_y=1514 | button=left | count=1 | score=0.523
+12-30 22:20:56.674 [INFO ] [guard] 主动消除步骤拖拽丢弃点击完成 step_index=3 | step_type=drag_item_drop | item_abs=[2498, 1687] | drop_abs=[3098, 1687]
+12-30 22:21:15.344 [WARN ] [guard] 主动消除步骤超时 origin=manual | step_index=6 | step_type=attack_until_gone | timeout_sec=15.0 | retries=0 | template=assets/heishan/箱子.png
+12-30 22:21:15.350 [WARN ] [guard] 主动消除流程结束 origin=manual | reason=timeout | phase=attack_until_gone | retries=0 | duration_sec=30.74 | mouse_forced_up=True | step_index=6 | step_type=attack_until_gone
+12-30 22:22:09.430 [INFO ] [config] 配置热重载成功 command=reload_guard | payload=-
+12-30 22:23:05.507 [INFO ] [runtime] 恢复运行
+12-30 22:23:05.520 [INFO ] [command] resume
+12-30 22:23:05.520 [INFO ] [map] 地图切换 new_map=211041300
+12-30 22:23:05.542 [INFO ] [stdout] [run] 状态栏识别: HP 32.17% MP 100.0% rects={'hp': (219, 749, 107, 16), 'mp': (327, 749, 107, 16), 'exp': (440, 749, 117, 16)}
+12-30 22:23:05.544 [INFO ] [combat] 启动诊断：当前启用技能配置 detail=群体治愈(mode=aoe_only, aoe_min_targets=1, target_names=空)
+12-30 22:23:05.544 [WARN ] [combat] 当前技能无 target_names 限制（适配所有目标；若技能只对特定怪物生效请配置白名单，否则无效目标会计入 aoe_min_targets） skills=群体治愈
+12-30 22:23:05.545 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-30 22:23:05.545 [INFO ] [cluster] 聚怪状态切换 state=off | reason=no_target | detail=- | cooldown_sec=0.0 | target_names=0
+12-30 22:23:05.545 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-30 22:23:05.545 [INFO ] [patrol] 航点#6 plat=4 x=701 距上次=0.0s 到达坐标=(783,-356)
+12-30 22:23:05.545 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=6 | steps=2 | first_action=ROPE_GRAB
+12-30 22:23:05.545 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/2
+12-30 22:23:05.585 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'glyph_rejected': 3}
+12-30 22:23:05.733 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=- | potion_kind=HP | hp_pct=32.2 | mp_pct=100.0 | potion_value_pct=32.2 | potion_threshold_pct=40.0
+12-30 22:23:05.776 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:23:05.776 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-30 22:23:07.200 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=1/2
+12-30 22:23:07.214 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=1/2
+12-30 22:23:07.331 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_confirm_wait | action=ROPE_GRAB | step=1/2
+12-30 22:23:07.370 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=1/2
+12-30 22:23:07.812 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=rope_grab_failed | action=ROPE_GRAB | step=1/2
+12-30 22:23:07.812 [WARN ] [nav] 导航重规划 reason=rope_grab_failed | action=ROPE_GRAB | attempt=1
+12-30 22:23:07.832 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_GRAB | step=1/2
+12-30 22:23:08.562 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=off_src_platform | action=ROPE_GRAB | step=1/2
+12-30 22:23:08.562 [WARN ] [nav] 导航重规划 reason=off_src_platform | action=ROPE_GRAB | attempt=2
+12-30 22:23:08.584 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=6 | steps=1 | first_action=WALK
+12-30 22:23:08.584 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-30 22:23:08.661 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:08.683 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:09.265 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:09.281 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:09.872 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:10.056 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:10.482 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:10.502 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:11.099 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:11.120 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:11.825 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=754.0 | handover_from=-
+12-30 22:23:12.224 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:12.239 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:12.833 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:12.858 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:13.449 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:13.470 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:14.186 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:14.209 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:14.800 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-30 22:23:15.188 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:23:15.188 [INFO ] [cluster] 聚怪状态切换 state=off | reason=out_of_range | detail=disabled | cooldown_sec=0.0 | target_names=0
+12-30 22:23:15.188 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-30 22:23:16.112 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-30 22:23:16.320 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=1/1
+12-30 22:23:16.539 [INFO ] [patrol] 航点#7 plat=5 x=174 距上次=11.0s 到达坐标=(699,34)
+12-30 22:23:16.539 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=7 | steps=2 | first_action=DROP
+12-30 22:23:16.539 [INFO ] [nav] 导航状态切换 state=EXEC | reason=drop_walk | action=DROP | step=1/2
+12-30 22:23:17.153 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:17.177 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:17.755 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:17.771 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:18.376 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:18.394 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:18.987 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-30 22:23:19.391 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-30 22:23:19.391 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-30 22:23:19.413 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-30 22:23:19.420 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-30 22:23:19.440 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-30 22:23:19.469 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 3}
+12-30 22:23:19.489 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-30 22:23:19.489 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=drop_walk | key=m | available=True | cooldown_sec=0.34
+12-30 22:23:19.523 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:23:19.731 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:19.750 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:19.846 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=drop_walk | key=m | available=True | cooldown_sec=0.0
+12-30 22:23:20.339 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-30 22:23:20.739 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:23:20.739 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-30 22:23:22.225 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DROP | step=1/2
+12-30 22:23:22.373 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DROP | step=1/2
+12-30 22:23:22.608 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=344.0 | handover_from=-
+12-30 22:23:22.608 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-30 22:23:22.627 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-30 22:23:22.650 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-30 22:23:22.669 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-30 22:23:22.726 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-30 22:23:22.726 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=settle | key=m | available=True | cooldown_sec=0.33
+12-30 22:23:22.766 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:23:22.910 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:22.933 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:23.069 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=settle | key=m | available=True | cooldown_sec=0.0
+12-30 22:23:23.532 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=318.0 | handover_from=-
+12-30 22:23:23.610 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:23.632 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:24.214 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:24.229 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:24.828 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:23:24.828 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=7 | steps=1 | first_action=WALK
+12-30 22:23:24.828 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-30 22:23:24.967 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:24.983 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:25.582 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-30 22:23:25.986 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:26.008 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:26.588 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-30 22:23:26.968 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:26.988 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:23:27.414 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=EVADING | strategy=evade | priority=80 | track_id=22 | dx=921.6 | dy=167.0 | distance=936.6
+12-30 22:23:27.414 [INFO ] [guard] 主动消除流程开始 origin=auto | manual=False | mode=steps | guard_key=guard_heishan | track_id=22 | step_count=7 | step_type=move_to
+12-30 22:23:29.703 [WARN ] [guard] 主动消除步骤导航重规划 step_index=0 | step_type=move_to | reason=grab_failed | retries=1 | map_id=211041300
+12-30 22:23:30.922 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 3, 'glyph_identity_rejected': 2}
+12-30 22:23:32.465 [INFO ] [guard] 守卫目标消失 guard_key=guard_heishan | display_name=黑山老妖 | strategy=evade | elapsed_sec=5.05
+12-30 22:23:35.671 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=763.5 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.25
+12-30 22:23:36.095 [INFO ] [guard] 主动消除步骤执行点击模板 step_index=2 | step_type=click_template | abs_x=2794 | abs_y=1514 | button=left | count=1 | score=0.523
+12-30 22:23:36.215 [INFO ] [guard] 主动消除步骤拖拽丢弃点击完成 step_index=3 | step_type=drag_item_drop | item_abs=[2498, 1687] | drop_abs=[3098, 1687]
+12-30 22:23:54.945 [WARN ] [guard] 主动消除步骤超时 origin=auto | step_index=6 | step_type=attack_until_gone | timeout_sec=15.0 | retries=0 | template=assets/heishan/箱子.png
+12-30 22:23:54.951 [WARN ] [guard] 主动消除流程结束 origin=auto | reason=timeout | phase=attack_until_gone | retries=0 | duration_sec=27.52 | mouse_forced_up=True | step_index=6 | step_type=attack_until_gone
+12-30 22:23:54.951 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-30 22:23:54.951 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=7 | steps=3 | first_action=ROPE_GRAB
+12-30 22:23:54.951 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/3
+12-30 22:23:56.881 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=1/3
+12-30 22:23:56.895 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=1/3
+12-30 22:23:57.005 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_confirm_wait | action=ROPE_GRAB | step=1/3
+12-30 22:23:57.022 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=1/3
+12-30 22:23:57.918 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_left 原因={'ui_excluded_peak': 3, 'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 3, 'glyph_identity_rejected': 2}
+12-30 22:23:58.039 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=ROPE_GRAB | step=1/3
+12-30 22:23:58.063 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=EVADING | strategy=evade | priority=80 | track_id=27 | dx=501.7 | dy=63.7 | distance=505.7
+12-30 22:23:58.064 [INFO ] [guard] 主动消除流程开始 origin=auto | manual=False | mode=steps | guard_key=guard_heishan | track_id=27 | step_count=7 | step_type=move_to
+12-30 22:24:04.199 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=775.3 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.25
+12-30 22:24:04.344 [INFO ] [guard] 守卫目标消失 guard_key=guard_heishan | display_name=黑山老妖 | strategy=evade | elapsed_sec=6.28
+12-30 22:24:04.619 [INFO ] [guard] 主动消除步骤执行点击模板 step_index=2 | step_type=click_template | abs_x=2788 | abs_y=1508 | button=left | count=1 | score=0.674
+12-30 22:24:04.734 [INFO ] [guard] 主动消除步骤拖拽丢弃点击完成 step_index=3 | step_type=drag_item_drop | item_abs=[2498, 1687] | drop_abs=[3098, 1687]
+12-30 22:24:13.477 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 2, 'glyph_rejected': 3}
+12-30 22:24:23.466 [WARN ] [guard] 主动消除步骤超时 origin=auto | step_index=6 | step_type=attack_until_gone | timeout_sec=15.0 | retries=0 | template=assets/heishan/箱子.png
+12-30 22:24:23.473 [WARN ] [guard] 主动消除流程结束 origin=auto | reason=timeout | phase=attack_until_gone | retries=0 | duration_sec=25.39 | mouse_forced_up=True | step_index=6 | step_type=attack_until_gone
+12-30 22:24:23.473 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/3
+12-30 22:24:24.844 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=1/3
+12-30 22:24:24.866 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=1/3
+12-30 22:24:24.985 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=1/3
+12-30 22:24:25.462 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=rope_grab_failed | action=ROPE_GRAB | step=1/3
+12-30 22:24:25.462 [WARN ] [nav] 导航重规划 reason=rope_grab_failed | action=ROPE_GRAB | attempt=1
+12-30 22:24:25.485 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_GRAB | step=1/3
+12-30 22:24:25.882 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'ui_excluded_peak': 2, 'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 3, 'glyph_identity_rejected': 2}
+12-30 22:24:26.213 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=off_src_platform | action=ROPE_GRAB | step=1/3
+12-30 22:24:26.213 [WARN ] [nav] 导航重规划 reason=off_src_platform | action=ROPE_GRAB | attempt=2
+12-30 22:24:26.238 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=7 | steps=2 | first_action=DROP
+12-30 22:24:26.238 [INFO ] [nav] 导航状态切换 state=EXEC | reason=drop_walk | action=DROP | step=1/2
+12-30 22:24:26.310 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-30 22:24:26.535 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:26.550 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:27.144 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-30 22:24:27.245 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:24:27.245 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-30 22:24:27.496 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:27.515 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:28.098 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:28.115 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:28.719 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-30 22:24:29.117 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:24:29.117 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-30 22:24:29.433 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DROP | step=1/2
+12-30 22:24:29.520 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DROP | step=1/2
+12-30 22:24:29.870 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=DROP | step=2/2
+12-30 22:24:29.881 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-30 22:24:29.920 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-30 22:24:29.937 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-30 22:24:29.937 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-30 22:24:29.986 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-30 22:24:29.997 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-30 22:24:30.068 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-30 22:24:30.231 [INFO ] [combat] 战斗动作切换 reason=chase | owner=Combat | skill=- | handover_from=-
+12-30 22:24:30.329 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-30 22:24:30.329 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-30 22:24:30.346 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-30 22:24:30.363 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-30 22:24:30.386 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-30 22:24:30.438 [INFO ] [combat] 战斗动作切换 reason=chase | owner=Combat | skill=- | handover_from=-
+12-30 22:24:30.438 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-30 22:24:30.557 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:30.576 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:30.798 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-30 22:24:31.173 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:31.187 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:31.784 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-30 22:24:31.807 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:31.825 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:32.417 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:24:32.417 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-30 22:24:32.417 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=2/2
+12-30 22:24:32.440 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/2
+12-30 22:24:32.635 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-30 22:24:32.816 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:24:32.817 [INFO ] [patrol] 航点#0 plat=2 x=1805 距上次=76.3s 到达坐标=(163,94)
+12-30 22:24:32.817 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=0 | steps=3 | first_action=ROPE_GRAB
+12-30 22:24:32.817 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/3
+12-30 22:24:32.969 [INFO ] [cluster] 聚怪状态切换 state=off | reason=out_of_range | detail=nav_rooted | cooldown_sec=0.0 | target_names=0
+12-30 22:24:34.473 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=1/3
+12-30 22:24:34.486 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=1/3
+12-30 22:24:34.602 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_confirm_wait | action=ROPE_GRAB | step=1/3
+12-30 22:24:34.620 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=1/3
+12-30 22:24:34.686 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=grab_failed | action=ROPE_GRAB | step=1/3
+12-30 22:24:34.687 [WARN ] [nav] 导航重规划 reason=grab_failed | action=ROPE_GRAB | attempt=1
+12-30 22:24:34.708 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=0 | steps=2 | first_action=ROPE_GRAB
+12-30 22:24:34.708 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/2
+12-30 22:24:36.654 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:36.669 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:37.260 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:37.279 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:37.870 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:37.890 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:38.311 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 1, 'glyph_rejected': 3}
+12-30 22:24:38.470 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-30 22:24:38.587 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-30 22:24:38.587 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-30 22:24:38.863 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:38.881 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:39.465 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:39.478 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-30 22:24:39.554 [WARN ] [nav] 关键寻路步骤被战斗抢占超时，临时禁止 Combat 抢占 action=ROPE_GRAB | elapsed=2.5 | limit=2.5 | nav_state=EXEC | nav_reason=grab_runup
+12-30 22:24:43.292 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=EVADING | strategy=evade | priority=80 | track_id=49 | dx=512.2 | dy=70.4 | distance=517.0
+12-30 22:24:43.293 [INFO ] [guard] 主动消除流程开始 origin=auto | manual=False | mode=steps | guard_key=guard_heishan | track_id=49 | step_count=7 | step_type=move_to
+12-30 22:24:47.780 [WARN ] [guard] 主动消除步骤导航重规划 step_index=0 | step_type=move_to | reason=grab_lost | retries=1 | map_id=211041300
+12-30 22:24:48.427 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 3, 'glyph_identity_rejected': 2}
+12-30 22:24:49.475 [INFO ] [guard] 守卫目标消失 guard_key=guard_heishan | display_name=黑山老妖 | strategy=evade | elapsed_sec=6.18
+12-30 22:24:54.042 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=779.0 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.25
+12-30 22:24:54.460 [INFO ] [guard] 主动消除步骤执行点击模板 step_index=2 | step_type=click_template | abs_x=2788 | abs_y=1508 | button=left | count=1 | score=0.674
+12-30 22:24:54.578 [INFO ] [guard] 主动消除步骤拖拽丢弃点击完成 step_index=3 | step_type=drag_item_drop | item_abs=[2498, 1687] | drop_abs=[3098, 1687]
+12-30 22:24:56.290 [WARN ] [guard] 主动消除流程结束 origin=auto | reason=soft:window_focus_lost | phase=wait | retries=0 | duration_sec=12.99 | mouse_forced_up=True | step_index=5 | step_type=wait
+12-30 22:24:56.297 [WARN ] [runtime] 单机游戏窗口失去焦点：已全松键并暂停；聚焦游戏窗口后手动点“恢复运行”
+12-30 22:24:56.323 [INFO ] [runtime] 进入待命（允许外部/人工接管）
+12-30 22:24:56.324 [INFO ] [command] standby
+12-30 22:33:23.596 [ERROR] [runtime] 急停 reason=hud_closed
+12-30 22:33:24.009 [INFO ] [mcp] MCP 诊断服务已停止
+12-30 22:33:24.009 [INFO ] [runtime] 主循环停止
+12-30 22:33:24.167 [INFO ] [stdout] [replay] 已保存 1185 帧 -> logs\replays\211041300_20261230_223324_hud_closed.jsonl
+12-30 22:33:24.167 [INFO ] [stdout] [exit] tag=hud_closed plans=11 ticks=6428

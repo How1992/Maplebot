@@ -1,5 +1,5 @@
 {
-  "model_path": "D:\\Xmapauto\\moxing\\detect_20261221_121208\\weights\\best.onnx",
+  "model_path": "D:\\Xmapauto\\moxing\\detect_20261230_154403\\weights\\best.onnx",
   "meta_path": "",
   "providers": [
     "DmlExecutionProvider",

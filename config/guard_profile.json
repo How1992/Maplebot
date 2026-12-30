@@ -1,6 +1,6 @@
 {
   "_comment": "防挂机怪物守卫（Guard Mob）配置。enabled 默认关闭，确认模板/YOLO 类别就绪后再开启；guards[] 中的怪物名称、类别、关键词全部按当前模型/地图配置，生产代码不硬编码。",
-  "enabled": false,
+  "enabled": true,
   "confirm_frames": 5,
   "clear_grace_sec": 0.8,
   "max_engage_sec": 18.0,
@@ -60,7 +60,10 @@
       "prefer_skill_mode": "single_only",
       "safe_dist_px": 180.0,
       "on_timeout": "evade",
-      "template_paths": []
+      "template_paths": [],
+      "clear_before_kill": false,
+      "post_clear_strategy": "kill_priority",
+      "clear_steps": []
     },
     {
       "key": "guard_heishan",
@@ -73,11 +76,85 @@
         "heishan"
       ],
       "priority": 80,
-      "strategy": "evade",
+      "strategy": "kill_priority",
       "prefer_skill_mode": "coexist",
       "safe_dist_px": 220.0,
       "on_timeout": "alert_pause",
-      "template_paths": []
+      "template_paths": [],
+      "clear_before_kill": true,
+      "post_clear_strategy": "kill_priority",
+      "clear_steps": [
+        {
+          "type": "move_to",
+          "timeout_sec": 60.0,
+          "targets_by_map": {
+            "211041300": {
+              "target_plat_id": 1,
+              "target_x": 780.74,
+              "target_y": -356.0,
+              "arrive_tol_px": 18.0
+            }
+          },
+          "settle_sec": 0.25,
+          "settle_vx_px": 15.0,
+          "settle_vy_px": 25.0,
+          "replan_interval_sec": 0.25
+        },
+        {
+          "type": "press_key",
+          "timeout_sec": 2.0,
+          "key": "c",
+          "press_sec": 0.08,
+          "gap_sec": 0.25
+        },
+        {
+          "type": "click_template",
+          "timeout_sec": 3.0,
+          "template_path": "assets/heishan/其他.png",
+          "threshold": 0.5,
+          "button": "left",
+          "count": 1,
+          "offset": []
+        },
+        {
+          "type": "drag_item_drop",
+          "timeout_sec": 5.0,
+          "item_template": "assets/heishan/牙齿.png",
+          "threshold": 0.75,
+          "drop_mode": "drag",
+          "drop_norm_x": 0.8,
+          "drop_norm_y": 0.5,
+          "drop_offset": [],
+          "drag_dx": 200.0,
+          "drag_dy": 0.0,
+          "popup_delay_sec": 0.1,
+          "quantity_popup_template": "",
+          "drop_count": 1,
+          "confirm_key": "enter"
+        },
+        {
+          "type": "press_key",
+          "timeout_sec": 2.0,
+          "key": "c",
+          "press_sec": 0.08,
+          "gap_sec": 0.25
+        },
+        {
+          "type": "wait",
+          "duration_sec": 5.0
+        },
+        {
+          "type": "attack_until_gone",
+          "timeout_sec": 10.0,
+          "attack_key": "n",
+          "target_template": "assets/heishan/箱子.png",
+          "threshold": 0.75,
+          "missing_frames": 10,
+          "missing_confirm_sec": 2.0,
+          "press_sec": 0.5,
+          "gap_sec": 0.25
+        }
+      ]
     }
   ]
 }

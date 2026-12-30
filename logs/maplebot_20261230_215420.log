@@ -1,0 +1,65 @@
+12-30 21:54:20.935 [INFO ] [runtime] 进程启动 argv=['--hud']
+12-30 21:54:20.937 [INFO ] [runtime] OpenCV 线程数 = 1（MAPLEBOT_CV_THREADS 可覆盖）
+12-30 21:54:21.307 [INFO ] [stdout] [ScreenCapture] GPU 独立进程捕获已启用：1366x768，上限60FPS
+12-30 21:54:21.952 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 54x75, 特征: 31x25
+12-30 21:54:21.955 [INFO ] [stdout] [run] YOLO 推理执行器: DmlExecutionProvider+CPUExecutionProvider
+12-30 21:54:21.955 [INFO ] [stdout] [run] 状态栏读取: HSV 10Hz 快通道已启用（OCR 未接时自动降级）
+12-30 21:54:21.955 [INFO ] [stdout] [info] 测谎/掉线弹窗模板缺失（降级）: []
+12-30 21:54:21.955 [INFO ] [stdout] [info] 小地图符文模板缺失（降级）: template_missing:rune_minimap.png
+12-30 21:54:21.964 [INFO ] [stdout] [run] 异常看门狗已启用: {'enabled': True, 'reason': 'init', 'escapes': 0, 'stopped': False, 'replans_in_window': 0, 'samples': 0, 'zero_kill': True, 'heartbeat': {'enabled': True, 'fired': False, 'seen_tick': False, 'tick_stall_sec': 6.0}}
+12-30 21:54:21.964 [INFO ] [stdout] [run] 断线重连: 8 步 auto=False
+12-30 21:54:21.964 [INFO ] [runtime] 主循环启动
+12-30 21:54:21.966 [INFO ] [stdout] [run] LKVM 共享内存输出: name='LocalKVM_Frame_v1' pid=13012 slot=6221824B @ 30fps
+12-30 21:54:22.005 [INFO ] [mcp] MCP 诊断服务已启动 http://127.0.0.1:8765/mcp
+12-30 21:54:22.005 [INFO ] [stdout] [run] MCP 诊断服务: http://127.0.0.1:8765/mcp （只读快照/日志/画面 + 白名单指令）
+12-30 21:54:22.005 [INFO ] [stdout] [run] 已进入待命状态：采集/共享内存/外部接管已启动；点控制面板“恢复运行”开始巡逻/打怪（或下次加 --autostart）
+12-30 21:54:22.157 [INFO ] [stdout] [run] 急停热键 = Ctrl+F12
+12-30 21:54:22.157 [INFO ] [stdout] [run] OverrideGuard 监听 127.0.0.1:47653 (NDJSON, OVERRIDE=90 租约)
+12-30 21:54:22.157 [INFO ] [stdout] [run] 采集源协商: wgc:wgc-process 1366x768@60（实测取帧见 MCP capture_status.pump_fps）
+12-30 21:54:22.157 [INFO ] [stdout] [run] mode=single source=wgc transport=sendinput obs_lag=0.12 dry=False hud=True 航点=0 个
+12-30 21:54:22.157 [INFO ] [stdout] [run] 单机标定文件: P:\trae\Maplebot\config\mode_profiles\single.json（生效 profile: active_single.json）
+12-30 21:54:22.157 [WARN ] [stdout] [warn] 当前地图没有配置航点（config/waypoints.json）；识别到地图后将优先按 spawn_profile 从 data/spawns 自动生成，仍无数据则按 no_waypoint 停手
+12-30 21:54:23.492 [INFO ] [stdout] [地图OCR] 独立进程已启动 pid=15412，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-30 21:54:23.601 [INFO ] [stdout] [状态OCR] 独立进程已启动 pid=2352，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-30 21:54:24.470 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'死亡之林Ⅲ' -> 211041300
+12-30 21:54:24.478 [INFO ] [map_ocr] 地图识别: 死亡之林Ⅲ -> 211041300（3x精识别兜底）
+12-30 21:54:38.024 [INFO ] [guard] 主动消除流程开始 origin=manual | manual=True | mode=steps | guard_key=guard_heishan | track_id=0 | step_count=6 | step_type=move_to
+12-30 21:54:38.024 [INFO ] [command] test_guard_clear
+12-30 21:54:45.413 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=763.0 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.25
+12-30 21:54:48.784 [WARN ] [guard] 主动消除步骤超时 origin=manual | step_index=2 | step_type=click_template | timeout_sec=3.0 | retries=179 | template=assets/heishan/其他.png
+12-30 21:54:48.786 [WARN ] [guard] 主动消除流程结束 origin=manual | reason=timeout | phase=click_template | retries=179 | duration_sec=10.76 | mouse_forced_up=True | step_index=2 | step_type=click_template
+12-30 21:55:04.532 [INFO ] [guard] 主动消除流程开始 origin=manual | manual=True | mode=steps | guard_key=guard_heishan | track_id=0 | step_count=6 | step_type=move_to
+12-30 21:55:04.532 [INFO ] [command] test_guard_clear
+12-30 21:56:02.144 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=763.0 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.25
+12-30 21:56:05.494 [WARN ] [guard] 主动消除步骤超时 origin=manual | step_index=2 | step_type=click_template | timeout_sec=3.0 | retries=179 | template=assets/heishan/其他.png
+12-30 21:56:05.497 [WARN ] [guard] 主动消除流程结束 origin=manual | reason=timeout | phase=click_template | retries=179 | duration_sec=60.96 | mouse_forced_up=True | step_index=2 | step_type=click_template
+12-30 21:57:17.310 [INFO ] [stdout] [MapResolver] 本地地图表模糊唯一命中：'冰峰香域' ~ '冰峰雪域' (score=0.75) -> 211000000
+12-30 21:57:18.492 [INFO ] [map_ocr] 地图识别: 冰峰雪域 -> 211000000（常规识别）
+12-30 21:57:34.457 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'雪域集市' -> 211000100
+12-30 21:57:34.466 [INFO ] [map_ocr] 地图识别: 雪域集市 -> 211000100（3x精识别兜底）
+12-30 21:58:37.623 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'死亡之林Ⅲ' -> 211041300
+12-30 21:58:38.318 [INFO ] [map_ocr] 地图识别: 死亡之林Ⅲ -> 211041300（3x精识别兜底）
+12-30 21:58:40.075 [INFO ] [guard] 主动消除流程开始 origin=manual | manual=True | mode=steps | guard_key=guard_heishan | track_id=0 | step_count=6 | step_type=move_to
+12-30 21:58:40.075 [INFO ] [command] test_guard_clear
+12-30 21:58:44.562 [WARN ] [guard] 主动消除步骤导航重规划 step_index=0 | step_type=move_to | reason=grab_failed | retries=1 | map_id=211041300
+12-30 21:58:50.864 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=777.1 | y=-356.0 | vx=0.0 | vy=-0.0 | settle_sec=0.25
+12-30 21:58:51.312 [INFO ] [guard] 主动消除步骤执行点击模板 step_index=2 | step_type=click_template | abs_x=2792 | abs_y=1514 | button=left | count=1 | score=1.0
+12-30 21:58:55.995 [INFO ] [guard] 主动消除步骤拖拽丢弃点击完成 step_index=3 | step_type=drag_item_drop | item_abs=[2498, 1687] | drop_abs=[3098, 1687]
+12-30 21:58:56.253 [WARN ] [guard] 主动消除步骤超时 origin=manual | step_index=3 | step_type=drag_item_drop | timeout_sec=5.0 | retries=275 | template=assets/heishan/牙齿.png
+12-30 21:58:56.259 [WARN ] [guard] 主动消除流程结束 origin=manual | reason=timeout | phase=drag_item_drop | retries=275 | duration_sec=16.18 | mouse_forced_up=True | step_index=3 | step_type=drag_item_drop
+12-30 21:59:14.870 [INFO ] [guard] 主动消除流程开始 origin=manual | manual=True | mode=steps | guard_key=guard_heishan | track_id=0 | step_count=6 | step_type=move_to
+12-30 21:59:14.870 [INFO ] [command] test_guard_clear
+12-30 21:59:16.289 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=774.4 | y=-356.0 | vx=0.0 | vy=-0.0 | settle_sec=0.25
+12-30 21:59:19.660 [WARN ] [guard] 主动消除步骤超时 origin=manual | step_index=2 | step_type=click_template | timeout_sec=3.0 | retries=179 | template=assets/heishan/其他.png
+12-30 21:59:19.663 [WARN ] [guard] 主动消除流程结束 origin=manual | reason=timeout | phase=click_template | retries=179 | duration_sec=4.79 | mouse_forced_up=True | step_index=2 | step_type=click_template
+12-30 21:59:23.964 [INFO ] [guard] 主动消除流程开始 origin=manual | manual=True | mode=steps | guard_key=guard_heishan | track_id=0 | step_count=6 | step_type=move_to
+12-30 21:59:23.964 [INFO ] [command] test_guard_clear
+12-30 21:59:25.410 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=782.5 | y=-356.0 | vx=0.0 | vy=-0.0 | settle_sec=0.25
+12-30 21:59:25.857 [INFO ] [guard] 主动消除步骤执行点击模板 step_index=2 | step_type=click_template | abs_x=2792 | abs_y=1514 | button=left | count=1 | score=1.0
+12-30 21:59:25.969 [INFO ] [guard] 主动消除步骤拖拽丢弃点击完成 step_index=3 | step_type=drag_item_drop | item_abs=[2498, 1687] | drop_abs=[3098, 1687]
+12-30 21:59:26.962 [INFO ] [guard] 主动消除流程结束 origin=manual | reason=done | phase=HANDOVER_KILL | retries=0 | duration_sec=2.98 | mouse_forced_up=False | step_index=5 | step_type=-
+12-30 21:59:46.156 [ERROR] [runtime] 急停 reason=hud_closed
+12-30 21:59:46.398 [INFO ] [mcp] MCP 诊断服务已停止
+12-30 21:59:46.398 [INFO ] [runtime] 主循环停止
+12-30 21:59:47.268 [INFO ] [stdout] [replay] 已保存 0 帧 -> logs\replays\unknown_20261230_215947_hud_closed.jsonl
+12-30 21:59:47.268 [INFO ] [stdout] [exit] tag=hud_closed plans=0 ticks=0

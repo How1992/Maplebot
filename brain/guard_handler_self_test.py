@@ -374,8 +374,8 @@ def disabled_and_active_guards_snapshot() -> str:
 
 def config_validation_and_reload() -> str:
     real = load_guard_profile()
-    if real["enabled"] is not False or not real["guards"]:
-        raise AssertionError("真实 guard_profile.json 应默认关闭并提供占位规则")
+    if not isinstance(real["enabled"], bool) or not real["guards"]:
+        raise AssertionError("真实 guard_profile.json 应可加载并包含规则")
     if real["confirm_frames"] < 1 or real["max_engage_sec"] <= 0:
         raise AssertionError(f"真实 guard_profile.json 全局参数非法: {real}")
     try:
@@ -2313,6 +2313,1063 @@ def active_clear_workflow_state_machine() -> str:
     return "7 步 NAV/背包/页签/拖拽+数量弹窗/破盒/移交、OVERRIDE 强制抬鼠标、item 缺失关背包与旧宏兼容通过"
 
 
+def guard_clear_done_sticky_across_track_loss() -> str:
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        clear_grace_sec=0.2,
+        active_clear={"enabled": False},
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="evade",
+                clear_before_kill=True,
+                post_clear_strategy="",
+                clear_steps=[
+                    {
+                        "type": "press_key",
+                        "timeout_sec": 1.0,
+                        "key": "a",
+                        "press_sec": 0.08,
+                        "gap_sec": 0.25,
+                    }
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+    handler = GuardHandler(profile=profile)
+    guard1 = _guard("guard_shield", track_id=1, dx=80.0)
+    first = handler.update(_world([guard1]), 0.0)
+    if not first.active or handler.state != GuardState.ALERT_PAUSED:
+        raise AssertionError(
+            f"clear_before_kill+clear_steps 应先等待消除: {handler.state}"
+        )
+    # 策略列是 evade / 消除后策略继承：有效语义仍应默认消除后优先击杀
+    if handler.mark_active_clear_done("guard_shield", 1, 0.1) is not True:
+        raise AssertionError("clear_before_kill+clear_steps 完成应默认移交击杀")
+    if handler.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"消除完成应切入 ENGAGING_KILL: {handler.state}")
+    # 目标暂时消失但仍在宽限期内回来：不能退回 ALERT_PAUSED
+    handler.update(_world([]), 0.2)
+    if handler.state != GuardState.CLEARING:
+        raise AssertionError(f"目标离开视野应进入 CLEARING: {handler.state}")
+    handler.update(_world([guard1]), 0.3)
+    if handler.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(
+            f"宽限期内重现应恢复 ENGAGING_KILL 而非重新消除: {handler.state}"
+        )
+    # 长时间离开视野，锁被清空，但已消除标记应保留
+    handler.update(_world([]), 0.4)
+    handler.update(_world([]), 0.8)
+    if handler.state != GuardState.IDLE or handler._locked_identity is not None:
+        raise AssertionError("离开视野超过宽限期后应清空当前锁")
+    guard2 = _guard("guard_shield", track_id=2, dx=70.0)
+    if not handler.is_active_clear_done("guard_shield", 2):
+        raise AssertionError("MOT 新 track_id 应视为同一 guard_key 已完成消除")
+    reappear = handler.update(_world([guard2]), 0.9)
+    if not reappear.active or handler.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(
+            f"黑山老妖重现后应直接进入击杀而不是重复消除: {handler.state} {reappear}"
+        )
+    after = handler.update(_world([guard2]), 1.0)
+    if after.state != GuardState.ENGAGING_KILL or after.reason != "engage_kill":
+        raise AssertionError(f"重现后后续帧应持续输出击杀决策: {after}")
+    # 看到 dying/dead 实体后才清掉标记，下一次刷新允许重新执行消除
+    dead = dict(guard2)
+    dead["state"] = "dying"
+    handler.update(_world([dead]), 1.1)
+    if handler.is_active_clear_done("guard_shield", 2):
+        raise AssertionError("守卫确认 dying/dead 后应清除已消除标记")
+    handler.update(_world([]), 1.4)
+    guard3 = _guard("guard_shield", track_id=3, dx=60.0)
+    fresh = handler.update(_world([guard3]), 1.5)
+    if fresh.state != GuardState.ALERT_PAUSED:
+        raise AssertionError(
+            f"新刷新守卫应重新等待消除步骤: {fresh.state}"
+        )
+    return "消除完成标记跨 track_id/暂失视野保持，重现直接击杀；仅在 dying/dead 或复位后重置"
+
+
+def clear_steps_config_validation() -> str:
+    from guard_profile import normalize_guard_profile
+
+    valid_steps = [
+        {
+            "type": "move_to",
+            "timeout_sec": 5.0,
+            "targets_by_map": {
+                "1": {
+                    "target_plat_id": None,
+                    "target_x": 500.0,
+                    "target_y": 300.0,
+                    "arrive_tol_px": 20.0,
+                }
+            },
+        },
+        {
+            "type": "press_key",
+            "timeout_sec": 2.0,
+            "key": "A",
+            "press_sec": 0.1,
+            "gap_sec": 0.2,
+        },
+        {
+            "type": "wait_template",
+            "timeout_sec": 2.0,
+            "template_path": "assets/templates/guard/waited.png",
+            "threshold": 0.8,
+        },
+        {
+            "type": "click_template",
+            "timeout_sec": 2.0,
+            "template_path": "assets/templates/guard/click.png",
+            "threshold": 0.78,
+            "button": "right",
+            "count": 2,
+            "offset": [4.0, -6.0],
+        },
+        {
+            "type": "drag_item_drop",
+            "timeout_sec": 4.0,
+            "item_template": "assets/templates/guard/item.png",
+            "threshold": 0.72,
+            "drop_mode": "click",
+            "drop_norm_x": 0.8,
+            "drop_norm_y": 0.2,
+            "drop_offset": [10.0, 20.0],
+            "drag_dx": 180.0,
+            "drag_dy": -20.0,
+            "popup_delay_sec": 0.05,
+            "quantity_popup_template": "assets/templates/guard/popup.png",
+            "drop_count": 2,
+            "confirm_key": "enter",
+        },
+        {
+            "type": "attack_until_gone",
+            "timeout_sec": 3.0,
+            "attack_key": "a",
+            "target_template": "assets/templates/guard/box.png",
+            "threshold": 0.7,
+            "missing_frames": 4,
+            "missing_confirm_sec": 0.6,
+            "press_sec": 0.08,
+            "gap_sec": 0.25,
+        },
+        {"type": "wait", "duration_sec": 0.5},
+    ]
+    profile = normalize_guard_profile(
+        {
+            "enabled": True,
+            "guards": [{"key": "rule_steps", "clear_steps": valid_steps}],
+        }
+    )
+    steps = profile["guards"][0]["clear_steps"]
+    if [step["type"] for step in steps] != [
+        "move_to",
+        "press_key",
+        "wait_template",
+        "click_template",
+        "drag_item_drop",
+        "attack_until_gone",
+        "wait",
+    ]:
+        raise AssertionError(f"clear_steps 类型顺序错误: {steps}")
+    if steps[0]["targets_by_map"]["1"]["target_plat_id"] is not None or abs(
+        steps[0]["targets_by_map"]["1"]["arrive_tol_px"] - 20.0
+    ) > 1e-6:
+        raise AssertionError(f"move_to targets_by_map 归一化错误: {steps[0]}")
+    if (
+        abs(steps[0]["settle_sec"] - 0.25) > 1e-6
+        or abs(steps[0]["settle_vx_px"] - 15.0) > 1e-6
+        or abs(steps[0]["settle_vy_px"] - 25.0) > 1e-6
+    ):
+        raise AssertionError(f"move_to 停稳默认参数错误: {steps[0]}")
+    if steps[1]["key"] != "a" or abs(steps[1]["press_sec"] - 0.1) > 1e-6:
+        raise AssertionError(f"press_key 归一化错误: {steps[1]}")
+    if steps[3]["button"] != "right" or steps[3]["offset"] != [4.0, -6.0]:
+        raise AssertionError(f"click_template 归一化错误: {steps[3]}")
+    drag_step = steps[4]
+    if (
+        drag_step["drop_mode"] != "click"
+        or abs(drag_step["drop_norm_x"] - 0.8) > 1e-6
+        or abs(drag_step["drop_norm_y"] - 0.2) > 1e-6
+        or drag_step["drop_offset"] != [10.0, 20.0]
+        or drag_step["drop_count"] != 2
+        or drag_step["confirm_key"] != "enter"
+        or abs(drag_step["drag_dx"] - 180.0) > 1e-6
+        or abs(drag_step["drag_dy"] + 20.0) > 1e-6
+        or abs(drag_step["popup_delay_sec"] - 0.05) > 1e-6
+    ):
+        raise AssertionError(f"drag_item_drop 归一化错误: {drag_step}")
+    if (
+        steps[5]["missing_frames"] != 4
+        or steps[5]["attack_key"] != "a"
+        or abs(steps[5]["missing_confirm_sec"] - 0.6) > 1e-6
+    ):
+        raise AssertionError(f"attack_until_gone 归一化错误: {steps[5]}")
+    if abs(steps[6]["duration_sec"] - 0.5) > 1e-6:
+        raise AssertionError(f"wait 归一化错误: {steps[6]}")
+
+    # workflow drop_norm_x/y 统一限制 0~1（1.0 合法，>1 / 负数非法）
+    boundary = normalize_guard_profile(
+        {"active_clear": {"workflow": {"drop_norm_x": 1.0, "drop_norm_y": 0.0}}}
+    )
+    if (
+        abs(boundary["active_clear"]["workflow"]["drop_norm_x"] - 1.0) > 1e-6
+        or abs(boundary["active_clear"]["workflow"]["drop_norm_y"]) > 1e-6
+    ):
+        raise AssertionError("workflow drop_norm 边界 0/1 应合法")
+
+    invalid_steps = (
+        {"type": "bad"},
+        {"type": "move_to", "timeout_sec": 5.0},
+        {"type": "move_to", "timeout_sec": 5.0, "targets_by_map": []},
+        {
+            "type": "move_to",
+            "timeout_sec": 0.0,
+            "targets_by_map": {},
+        },
+        {
+            "type": "move_to",
+            "timeout_sec": 5.0,
+            "targets_by_map": {},
+            "settle_sec": -0.1,
+        },
+        {
+            "type": "move_to",
+            "timeout_sec": 5.0,
+            "targets_by_map": {},
+            "settle_vx_px": -1.0,
+        },
+        {
+            "type": "move_to",
+            "timeout_sec": 5.0,
+            "targets_by_map": {},
+            "settle_vy_px": -1.0,
+        },
+        {"type": "press_key", "timeout_sec": 1.0},
+        {"type": "press_key", "timeout_sec": 1.0, "key": "not_a_key"},
+        {
+            "type": "press_key",
+            "timeout_sec": 1.0,
+            "key": "a",
+            "press_sec": 0.0,
+        },
+        {"type": "press_key", "timeout_sec": 1.0, "key": "a", "gap_sec": -1.0},
+        {"type": "wait_template", "timeout_sec": 1.0},
+        {
+            "type": "wait_template",
+            "timeout_sec": 1.0,
+            "template_path": "x.png",
+            "threshold": 1.1,
+        },
+        {"type": "click_template", "timeout_sec": 1.0, "template_path": "x.png", "button": "middle"},
+        {"type": "click_template", "timeout_sec": 1.0, "template_path": "x.png", "count": 0},
+        {"type": "click_template", "timeout_sec": 1.0, "template_path": "x.png", "offset": [1.0]},
+        {"type": "click_template", "timeout_sec": 1.0, "template_path": "x.png", "threshold": 1.2},
+        {"type": "drag_item_drop", "timeout_sec": 2.0},
+        {
+            "type": "drag_item_drop",
+            "timeout_sec": 2.0,
+            "item_template": "i.png",
+            "drop_mode": "bad",
+        },
+        {
+            "type": "drag_item_drop",
+            "timeout_sec": 2.0,
+            "item_template": "i.png",
+            "drop_norm_x": 1.1,
+        },
+        {
+            "type": "drag_item_drop",
+            "timeout_sec": 2.0,
+            "item_template": "i.png",
+            "drop_norm_y": -0.1,
+        },
+        {
+            "type": "drag_item_drop",
+            "timeout_sec": 2.0,
+            "item_template": "i.png",
+            "drop_count": 0,
+        },
+        {
+            "type": "drag_item_drop",
+            "timeout_sec": 2.0,
+            "item_template": "i.png",
+            "confirm_key": "bad_key",
+        },
+        {
+            "type": "drag_item_drop",
+            "timeout_sec": 2.0,
+            "item_template": "i.png",
+            "drag_dx": "not-number",
+        },
+        {
+            "type": "drag_item_drop",
+            "timeout_sec": 2.0,
+            "item_template": "i.png",
+            "popup_delay_sec": -0.1,
+        },
+        {"type": "attack_until_gone", "timeout_sec": 2.0},
+        {
+            "type": "attack_until_gone",
+            "timeout_sec": 2.0,
+            "attack_key": "a",
+            "missing_frames": 0,
+        },
+        {
+            "type": "attack_until_gone",
+            "timeout_sec": 2.0,
+            "attack_key": "a",
+            "press_sec": 0.0,
+        },
+        {
+            "type": "attack_until_gone",
+            "timeout_sec": 2.0,
+            "attack_key": "a",
+            "missing_confirm_sec": -0.1,
+        },
+        {"type": "wait"},
+        {"type": "wait", "duration_sec": -0.1},
+        {"type": "press_key"},
+    )
+    for step in invalid_steps:
+        try:
+            normalize_guard_profile(
+                {"guards": [{"key": "g", "clear_steps": [step]}]}
+            )
+        except ValueError:
+            continue
+        raise AssertionError(f"非法 clear_steps 步骤应被拒绝: {step}")
+    for raw in (
+        {"guards": [{"key": "g", "clear_steps": "not-list"}]},
+        {"guards": [{"key": "g", "clear_steps": [123]}]},
+        {"active_clear": {"workflow": {"drop_norm_x": 1.01}}},
+        {"active_clear": {"workflow": {"drop_norm_y": 4095.0}}},
+        {"active_clear": {"workflow": {"drop_norm_x": -0.01}}},
+    ):
+        try:
+            normalize_guard_profile(raw)
+        except ValueError:
+            continue
+        raise AssertionError(f"非法配置应被拒绝: {raw}")
+    return "7 种 clear_steps 步骤类型合法/非法校验与 drop_norm 0~1 限制通过"
+
+
+def clear_steps_simple_click_press_handover() -> str:
+    from types import SimpleNamespace
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        max_engage_sec=2.0,
+        active_clear={"enabled": False},
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="kill_priority",
+                clear_before_kill=True,
+                post_clear_strategy="kill_priority",
+                clear_steps=[
+                    {
+                        "type": "click_template",
+                        "timeout_sec": 2.0,
+                        "template_path": "click.png",
+                        "threshold": 0.75,
+                        "button": "left",
+                        "count": 1,
+                        "offset": [],
+                    },
+                    {
+                        "type": "press_key",
+                        "timeout_sec": 2.0,
+                        "key": "enter",
+                        "press_sec": 0.08,
+                        "gap_sec": 0.25,
+                    },
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+
+    class _Matcher:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def match(self, frame, template_path, *, threshold=0.75):
+            self.calls.append(str(template_path))
+            if str(template_path) != "click.png" or frame is None:
+                return None
+            return {
+                "score": 0.95,
+                "bbox": (10.0, 20.0, 30.0, 40.0),
+                "cx": 20.0,
+                "cy": 30.0,
+                "w": 20.0,
+                "h": 20.0,
+            }
+
+    rt, handler, transport, arbiter = _light_guard_runtime(profile)
+    matcher = _Matcher()
+    rt._active_clear_matcher = matcher
+    rt._active_clear_last_retries = 0
+    clock = [0.0]
+    rt._clock = lambda: clock[0]
+    guard = _guard("guard_shield", track_id=1, dx=80.0)
+    handler.update(_world([guard]), 0.0)
+    if handler.state != GuardState.ALERT_PAUSED:
+        raise AssertionError(f"简单流程启动前应等待主动消除: {handler.state}")
+    if not rt._maybe_auto_start_active_clear(
+        0.0, guard_key="guard_shield", track_id=1
+    ):
+        raise AssertionError("per-guard clear_steps 应可不依赖全局 active_clear.enabled 自动启动")
+    if rt._active_clear.get("mode") != "steps":
+        raise AssertionError(f"应按规则步骤流模式执行: {rt._active_clear}")
+    diag = rt.guard_state()
+    if diag.get("active_clear_step_index") != 0 or diag.get("active_clear_step_type") != "click_template":
+        raise AssertionError(f"步骤诊断初始值错误: {diag}")
+    world = SimpleNamespace(wx=100.0, wy=300.0, plat_id=1, rope_id=None)
+    frame = SimpleNamespace(shape=(200, 320, 3))
+    rt._pump_active_clear(0.0, world=world, frame=frame)
+    if rt._active_clear is None or rt._active_clear.get("step_index") != 1:
+        raise AssertionError(f"click_template 命中后应推进到 press_key: {rt._active_clear}")
+    diag = rt.guard_state()
+    if diag.get("active_clear_step_index") != 1 or diag.get("active_clear_step_type") != "press_key":
+        raise AssertionError(f"步骤诊断未实时更新: {diag}")
+    if ("click", "left", 1) not in transport.mouse_events:
+        raise AssertionError(f"click_template 未走 safety_click_at 点击: {transport.mouse_events}")
+    t = 0.0
+    for _ in range(120):
+        if rt._active_clear is None:
+            break
+        t = round(t + 0.02, 4)
+        clock[0] = t
+        rt._pump_active_clear(t, world=world, frame=frame)
+    else:
+        raise AssertionError("简单两步流程未在限定步数内完成")
+    if rt._active_clear_last_result != "done" or rt._active_clear_phase != "IDLE":
+        raise AssertionError(
+            f"两步流程完成原因/相位错误: {rt._active_clear_last_result} {rt._active_clear_phase}"
+        )
+    if "click.png" not in matcher.calls:
+        raise AssertionError(f"未调用模板匹配: {matcher.calls}")
+    if frozenset({"enter"}) not in transport.key_history:
+        raise AssertionError(f"press_key 未发送确认键: {transport.key_history}")
+    if handler.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"两步流程结束后应交还击杀: {handler.state}")
+    if not handler.is_active_clear_done("guard_shield", 1):
+        raise AssertionError("步骤流完成应调用 mark_active_clear_done 登记")
+    return "click_template → press_key → mark_active_clear_done 切入 ENGAGING_KILL，步骤诊断实时更新"
+
+
+def clear_steps_complex_move_drag_attack() -> str:
+    from types import SimpleNamespace
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        max_engage_sec=3.0,
+        active_clear={"enabled": False},
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="kill_priority",
+                clear_before_kill=True,
+                post_clear_strategy="kill_priority",
+                clear_steps=[
+                    {
+                        "type": "move_to",
+                        "timeout_sec": 5.0,
+                        "targets_by_map": {
+                            "1": {
+                                "target_plat_id": None,
+                                "target_x": 500.0,
+                                "target_y": 300.0,
+                                "arrive_tol_px": 20.0,
+                            }
+                        },
+                    },
+                    {
+                        "type": "drag_item_drop",
+                        "timeout_sec": 5.0,
+                        "item_template": "item.png",
+                        "threshold": 0.75,
+                        "drop_mode": "drag",
+                        "drop_norm_x": 0.8,
+                        "drop_norm_y": 0.5,
+                        "drop_offset": [],
+                        "drag_dx": 180.0,
+                        "drag_dy": 0.0,
+                        "popup_delay_sec": 0.05,
+                        "quantity_popup_template": "",
+                        "drop_count": 2,
+                        "confirm_key": "enter",
+                    },
+                    {
+                        "type": "attack_until_gone",
+                        "timeout_sec": 5.0,
+                        "attack_key": "a",
+                        "target_template": "box.png",
+                        "threshold": 0.75,
+                        "missing_frames": 4,
+                        "press_sec": 0.08,
+                        "gap_sec": 0.25,
+                    },
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+
+    class _Matcher:
+        def __init__(self) -> None:
+            self.present = {"item.png": True, "popup.png": True, "box.png": True}
+            self.calls: list[str] = []
+
+        def match(self, frame, template_path, *, threshold=0.75):
+            path = str(template_path)
+            self.calls.append(path)
+            if frame is None or not self.present.get(path, False):
+                return None
+            return {
+                "score": 0.95,
+                "bbox": (10.0, 20.0, 30.0, 40.0),
+                "cx": 20.0,
+                "cy": 30.0,
+                "w": 20.0,
+                "h": 20.0,
+            }
+
+    class _Planner:
+        def __init__(self) -> None:
+            self.plan_calls: list[tuple] = []
+            self.plan_to_plat_calls: list[tuple] = []
+
+        def plan(self, world, target):
+            self.plan_calls.append((float(target[0]), float(target[1])))
+            return SimpleNamespace(steps=[SimpleNamespace(action="WALK")])
+
+        def plan_to_plat(self, world, plat_id, target_x):
+            self.plan_to_plat_calls.append((int(plat_id), float(target_x)))
+            return SimpleNamespace(steps=[SimpleNamespace(action="WALK")])
+
+    planner = _Planner()
+    rt, handler, transport, arbiter = _light_guard_runtime(
+        profile, planner=planner
+    )
+    matcher = _Matcher()
+    rt._active_clear_matcher = matcher
+    rt._active_clear_last_retries = 0
+    clock = [0.0]
+    rt._clock = lambda: clock[0]
+    guard = _guard("guard_shield", track_id=1, dx=80.0)
+    handler.update(_world([guard]), 0.0)
+    if not rt._maybe_auto_start_active_clear(
+        0.0, guard_key="guard_shield", track_id=1
+    ):
+        raise AssertionError("复杂步骤流启动失败")
+    world = SimpleNamespace(
+        wx=500.0, wy=100.0, vx=0.0, vy=0.0, plat_id=2, rope_id=None
+    )
+    frame = SimpleNamespace(shape=(200, 320, 3))
+    rt._pump_active_clear(0.0, world=world, frame=frame)
+    if rt._active_clear.get("step_index") != 0:
+        raise AssertionError(
+            "target_plat_id=None 且 Y 不满足容差时 move_to 不得误判到达"
+        )
+    if planner.plan_calls != [(500.0, 300.0)]:
+        raise AssertionError(
+            f"move_to 应调用 planner.plan(500,300): {planner.plan_calls}"
+        )
+    world.wy = 300.0
+    clock[0] = 0.02
+    world.vx = 80.0
+    rt._pump_active_clear(0.02, world=world, frame=frame)
+    if rt._active_clear is None or rt._active_clear.get("step_index") != 0:
+        raise AssertionError("move_to 到点但速度未停稳时不得直接推进下一步")
+    world.vx = 0.0
+    clock[0] = 0.04
+    rt._pump_active_clear(0.04, world=world, frame=frame)
+    if rt._active_clear is None or rt._active_clear.get("step_index") != 0:
+        raise AssertionError("move_to 停稳确认窗未满时不得提前推进")
+    clock[0] = 0.10
+    rt._pump_active_clear(0.10, world=world, frame=frame)
+    if rt._active_clear is None or rt._active_clear.get("step_index") != 0:
+        raise AssertionError("move_to 停稳时间不足 0.25s 时不得提前推进")
+    clock[0] = 0.30
+    rt._pump_active_clear(0.30, world=world, frame=frame)
+    if rt._active_clear is None or rt._active_clear.get("step_index") != 1:
+        raise AssertionError(
+            f"move_to 满足 X/Y/平台/非挂绳并停稳 0.25s 后应推进到 drag_item_drop: {rt._active_clear}"
+        )
+    diag = rt.guard_state()
+    if diag.get("active_clear_step_index") != 1 or diag.get("active_clear_step_type") != "drag_item_drop":
+        raise AssertionError(f"drag 步骤诊断错误: {diag}")
+    t = 0.30
+    for _ in range(120):
+        if rt._active_clear is None or rt._active_clear.get("step_index") != 1:
+            break
+        t = round(t + 0.02, 4)
+        clock[0] = t
+        rt._pump_active_clear(t, world=world, frame=frame)
+    else:
+        raise AssertionError("drag_item_drop 未在限定步数内完成")
+    if rt._active_clear is None or rt._active_clear.get("step_index") != 2:
+        raise AssertionError(f"drag_item_drop 应推进到 attack_until_gone: {rt._active_clear}")
+    click_count = sum(
+        1
+        for event in transport.mouse_events
+        if event and event[0] == "click"
+    )
+    abs_count = sum(
+        1
+        for event in transport.mouse_events
+        if event and event[0] == "abs"
+    )
+    if click_count < 2 or abs_count < 2:
+        raise AssertionError(
+            f"drag_item_drop 应先点击物品、移动距离、再点击目标: {transport.mouse_events}"
+        )
+    if (
+        frozenset({"2"}) not in transport.key_history
+        or frozenset({"enter"}) not in transport.key_history
+    ):
+        raise AssertionError(
+            f"数量弹窗应逐键输入 2 + enter: {transport.key_history}"
+        )
+    if "item.png" not in matcher.calls:
+        raise AssertionError(f"drag 物品模板匹配调用缺失: {matcher.calls}")
+    diag = rt.guard_state()
+    if diag.get("active_clear_step_index") != 2 or diag.get("active_clear_step_type") != "attack_until_gone":
+        raise AssertionError(f"attack 步骤诊断错误: {diag}")
+    t = round(t + 0.02, 4)
+    clock[0] = t
+    rt._pump_active_clear(t, world=world, frame=frame)
+    if rt._active_clear is None or rt._active_clear.get("step_index") != 2:
+        raise AssertionError("攻击步骤首帧不应提前完成")
+    matcher.present["box.png"] = False
+    t = round(t + 0.02, 4)
+    clock[0] = t
+    rt._pump_active_clear(t, world=world, frame=frame)
+    t = round(t + 0.02, 4)
+    clock[0] = t
+    rt._pump_active_clear(t, world=world, frame=frame)
+    if rt._active_clear is None or rt._active_clear.get("step_index") != 2:
+        raise AssertionError("目标仅消失 2 帧时不得提前结束（默认确认 4 帧）")
+    for _ in range(200):
+        if rt._active_clear is None:
+            break
+        t = round(t + 0.02, 4)
+        clock[0] = t
+        rt._pump_active_clear(t, world=world, frame=frame)
+    else:
+        raise AssertionError("目标持续消失超过确认时长后应完成步骤流")
+    if rt._active_clear_last_result != "done":
+        raise AssertionError(
+            f"连续消失确认后应完成步骤流: {rt._active_clear_last_result}"
+        )
+    attack_presses = sum(
+        1 for keys in transport.key_history if keys == frozenset({"a"})
+    )
+    if attack_presses < 2:
+        raise AssertionError(
+            f"目标消失确认期间应连续多次攻击而不是只按一次: {transport.key_history}"
+        )
+    if handler.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"复杂步骤流完成后应交还击杀: {handler.state}")
+    if "box.png" not in matcher.calls or "a" not in [
+        key for keys in transport.key_history for key in keys
+    ]:
+        raise AssertionError("attack_until_gone 未实际攻击/匹配目标模板")
+    return "move_to Y 容差门禁 → drag_item_drop 含弹窗确认 → attack_until_gone 连续 4 帧消失确认通过"
+
+
+def clear_steps_drag_override_forces_mouse_up() -> str:
+    from types import SimpleNamespace
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        active_clear={"enabled": False},
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="kill_priority",
+                clear_before_kill=True,
+                post_clear_strategy="kill_priority",
+                clear_steps=[
+                    {
+                        "type": "drag_item_drop",
+                        "timeout_sec": 5.0,
+                        "item_template": "item.png",
+                        "threshold": 0.75,
+                        "drop_mode": "drag",
+                        "drop_norm_x": 0.8,
+                        "drop_norm_y": 0.5,
+                        "drop_offset": [],
+                        "drag_dx": 180.0,
+                        "drag_dy": 0.0,
+                        "popup_delay_sec": 0.05,
+                        "quantity_popup_template": "",
+                        "drop_count": 1,
+                        "confirm_key": "enter",
+                    }
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+
+    class _Matcher:
+        def match(self, frame, template_path, *, threshold=0.75):
+            if frame is None:
+                return None
+            return {
+                "score": 0.95,
+                "bbox": (10.0, 20.0, 30.0, 40.0),
+                "cx": 20.0,
+                "cy": 30.0,
+                "w": 20.0,
+                "h": 20.0,
+            }
+
+    rt, handler, transport, arbiter = _light_guard_runtime(profile)
+    rt._active_clear_matcher = _Matcher()
+    rt._active_clear_last_retries = 0
+    clock = [0.0]
+    rt._clock = lambda: clock[0]
+    guard = _guard("guard_shield", track_id=1, dx=80.0)
+    handler.update(_world([guard]), 0.0)
+    if not rt._maybe_auto_start_active_clear(
+        0.0, guard_key="guard_shield", track_id=1
+    ):
+        raise AssertionError("拖拽中断用例启动失败")
+    world = SimpleNamespace(wx=0.0, wy=300.0, plat_id=1, rope_id=None)
+    frame = SimpleNamespace(shape=(200, 320, 3))
+    t = 0.0
+    for _ in range(20):
+        rt._pump_active_clear(t, world=world, frame=frame)
+        state = rt._active_clear
+        if state is not None and state.get("subphase") == "move_to_drop":
+            break
+        t = round(t + 0.02, 4)
+        clock[0] = t
+    else:
+        raise AssertionError(f"未能进入拖拽移动阶段: {rt._active_clear}")
+    calls: list[tuple[str, bool]] = []
+    original_up = arbiter.safety_mouse_up
+
+    def _spy_up(button="left", *, force=False, now=None):
+        calls.append((str(button), bool(force)))
+        return original_up(button, force=force, now=now)
+
+    arbiter.safety_mouse_up = _spy_up  # type: ignore[method-assign]
+    arbiter.acquire_override(30.0)
+    before = len(transport.mouse_events)
+    t = round(t + 0.02, 4)
+    clock[0] = t
+    rt._pump_active_clear(t, world=world, frame=frame)
+    if rt._active_clear is not None or rt._active_clear_last_result != "override":
+        raise AssertionError(
+            f"OVERRIDE 应中断步骤流: {rt._active_clear_last_result} {rt._active_clear}"
+        )
+    if ("left", True) not in calls:
+        raise AssertionError(
+            f"拖拽中断必须调用 safety_mouse_up('left', force=True): {calls}"
+        )
+    if ("up", "left") not in transport.mouse_events[before:]:
+        raise AssertionError(
+            f"强制抬键未下发到后端: {transport.mouse_events[before:]}"
+        )
+    if rt._active_clear_phase != "IDLE":
+        raise AssertionError(f"中断后相位未归零: {rt._active_clear_phase}")
+    return "drag_item_drop 拖拽中途 OVERRIDE 立即中断并强制 safety_mouse_up(force=True)"
+
+
+def active_clear_inventory_close_nonblocking() -> str:
+    from types import SimpleNamespace
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        active_clear={
+            "enabled": True,
+            "attack_key": "a",
+            "inventory_key": "i",
+            "press_sec": 0.08,
+            "gap_sec": 0.25,
+            "cooldown_sec": 15.0,
+        },
+    )
+    rt, _handler, transport, arbiter = _light_guard_runtime(profile)
+    rt._active_clear_matcher = None
+    rt._clock = lambda: 1.0
+    if not rt._start_active_clear("auto", 1.0):
+        raise AssertionError("旧版流程启动失败")
+    rt._active_clear["inventory_open"] = True
+    rt._active_clear["inventory_key"] = "i"
+    rt._finish_active_clear("missing_item", 1.0)
+    if rt._active_clear is None or rt._active_clear.get("mode") != "closing":
+        raise AssertionError(f"关背包应进入非阻塞收尾子相位: {rt._active_clear}")
+    if transport.pressed != frozenset({"i"}):
+        raise AssertionError(
+            f"收尾首帧应保持背包键按下而不被同帧 clear_priority 清掉: {transport.pressed}"
+        )
+    rt._pump_active_clear(1.04, world=SimpleNamespace(wx=0.0, wy=0.0, plat_id=1, rope_id=None), frame=SimpleNamespace(shape=(100, 100, 3)))
+    if rt._active_clear is None or transport.pressed != frozenset({"i"}):
+        raise AssertionError("未到 press_sec 前收尾应继续按住背包键")
+    rt._pump_active_clear(1.09, world=SimpleNamespace(wx=0.0, wy=0.0, plat_id=1, rope_id=None), frame=SimpleNamespace(shape=(100, 100, 3)))
+    if rt._active_clear is not None or rt._active_clear_phase != "IDLE":
+        raise AssertionError("收尾子相位完成后应清空主动消除状态")
+    if transport.pressed:
+        raise AssertionError(f"收尾完成后不得残留按键: {transport.pressed}")
+    if arbiter.desired_keys:
+        raise AssertionError(f"收尾完成后不得残留仲裁期望键: {arbiter.desired_keys}")
+    return "自动关背包改为非阻塞收起子相位：按住 press_sec 后再抬起并清 EVENT"
+
+
+def move_to_replans_after_nav_failure() -> str:
+    from types import SimpleNamespace
+
+    from motion.navigator import EXEC, REPLAN, NavResult
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        max_engage_sec=3.0,
+        active_clear={"enabled": False},
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="kill_priority",
+                clear_before_kill=True,
+                post_clear_strategy="kill_priority",
+                clear_steps=[
+                    {
+                        "type": "move_to",
+                        "timeout_sec": 5.0,
+                        "targets_by_map": {
+                            "1": {
+                                "target_plat_id": 1,
+                                "target_x": 500.0,
+                                "target_y": 300.0,
+                                "arrive_tol_px": 20.0,
+                            }
+                        },
+                        "settle_sec": 0.10,
+                        "settle_vx_px": 15.0,
+                        "settle_vy_px": 25.0,
+                    }
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+
+    class _Planner:
+        def __init__(self) -> None:
+            self.plan_to_plat_calls = 0
+            self.note_failure_calls = 0
+
+        def plan_to_plat(self, world, plat_id, target_x):
+            self.plan_to_plat_calls += 1
+            return SimpleNamespace(steps=[SimpleNamespace(action="ROPE_GRAB")])
+
+        def note_failure(self, step):
+            self.note_failure_calls += 1
+
+    class _FlakyNav:
+        """模拟抓绳失败/被击退：首次 update 返回 REPLAN 并清空内部路线。"""
+
+        def __init__(self) -> None:
+            self.plan = None
+            self._fail_once = True
+            self.update_calls = 0
+
+        def set_plan(self, plan):
+            self.plan = plan
+
+        def release_keys(self):
+            pass
+
+        def current_step(self):
+            return SimpleNamespace(action="ROPE_GRAB")
+
+        def update(self, world, dt, now=None):
+            self.update_calls += 1
+            if self._fail_once:
+                self._fail_once = False
+                self.plan = None
+                return NavResult(
+                    REPLAN, (), 0, 1, replan=True, reason="rope_grab_failed"
+                )
+            return NavResult(EXEC, ("right",), 0, 1, reason="exec")
+
+    planner = _Planner()
+    nav = _FlakyNav()
+    rt, handler, _transport, _arbiter = _light_guard_runtime(
+        profile, planner=planner
+    )
+    rt._navigator = nav
+    rt._active_clear_last_retries = 0
+    clock = [0.0]
+    rt._clock = lambda: clock[0]
+    guard = _guard("guard_shield", track_id=1, dx=80.0)
+    handler.update(_world([guard]), 0.0)
+    if not rt._maybe_auto_start_active_clear(
+        0.0, guard_key="guard_shield", track_id=1
+    ):
+        raise AssertionError("导航重规划用例启动失败")
+    world = SimpleNamespace(
+        wx=0.0, wy=300.0, vx=0.0, vy=0.0, plat_id=1, rope_id=None
+    )
+    frame = SimpleNamespace(shape=(200, 320, 3))
+    rt._pump_active_clear(0.0, world=world, frame=frame)
+    if rt._active_clear is None or rt._active_clear.get("step_index") != 0:
+        raise AssertionError("抓绳失败返回 REPLAN 后步骤流不应结束")
+    if planner.note_failure_calls != 1:
+        raise AssertionError(
+            f"导航失败边应回写 planner.note_failure: {planner.note_failure_calls}"
+        )
+    if rt._active_clear.get("step_vars", {}).get("planned") is not False:
+        raise AssertionError("REPLAN 后应清空 planned 以触发重新规划")
+    rt._pump_active_clear(0.02, world=world, frame=frame)
+    if planner.plan_to_plat_calls < 2:
+        raise AssertionError(
+            f"REPLAN 后应重新调用 planner.plan_to_plat: {planner.plan_to_plat_calls}"
+        )
+    # 模拟后续到达目标并停稳完成步骤
+    world.wx = 500.0
+    t = 0.02
+    for _ in range(200):
+        if rt._active_clear is None:
+            break
+        t = round(t + 0.02, 4)
+        clock[0] = t
+        rt._pump_active_clear(t, world=world, frame=frame)
+    else:
+        raise AssertionError("导航重规划后未能继续到达目标并完成步骤流")
+    if rt._active_clear_last_result != "done":
+        raise AssertionError(
+            f"重规划后步骤流结果错误: {rt._active_clear_last_result}"
+        )
+    if planner.plan_to_plat_calls < 2 or nav.update_calls < 2:
+        raise AssertionError("重规划后未继续调用导航更新")
+    return "move_to 遇抓绳失败/击退 REPLAN 自动重规划并继续到目标，不原地停住"
+
+
+def unicode_template_path_matching() -> str:
+    import tempfile
+
+    import cv2
+    import numpy as np
+
+    from perception.guard_recognition import ActiveClearTemplateMatcher
+
+    rng = np.random.default_rng(7)
+    template = rng.integers(0, 255, (18, 26), dtype=np.uint8)
+    frame = np.zeros((80, 120), dtype=np.uint8)
+    frame[30:48, 50:76] = template
+    with tempfile.TemporaryDirectory() as name:
+        path = Path(name) / "其他_中文模板.png"
+        encoded = cv2.imencode(".png", template)[1]
+        path.write_bytes(encoded.tobytes())
+        matcher = ActiveClearTemplateMatcher()
+        hit = matcher.match(frame, str(path), threshold=0.9)
+    if hit is None:
+        raise AssertionError("中文/Unicode 路径模板应能正常加载并匹配")
+    if abs(hit["cx"] - 63.0) > 1.0 or abs(hit["cy"] - 39.0) > 1.0:
+        raise AssertionError(f"Unicode 模板匹配中心错误: {hit}")
+    if matcher.match(frame, str(path) + ".missing", threshold=0.9) is not None:
+        raise AssertionError("缺失模板应静默返回 None")
+    return "中文/Unicode 路径模板通过 imdecode 正常加载匹配（修复点击模板不命中问题）"
+
+
+def test_guard_clear_steps_payload() -> str:
+    from types import SimpleNamespace
+
+    from ui_tools.commands import UICommand
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        active_clear={"enabled": False},
+    )
+
+    class _Matcher:
+        def match(self, frame, template_path, *, threshold=0.75):
+            if frame is None or str(template_path) != "click.png":
+                return None
+            return {
+                "score": 0.95,
+                "bbox": (10.0, 20.0, 30.0, 40.0),
+                "cx": 20.0,
+                "cy": 30.0,
+                "w": 20.0,
+                "h": 20.0,
+            }
+
+    rt, _handler, transport, _arbiter = _light_guard_runtime(profile)
+    rt._active_clear_matcher = _Matcher()
+    rt._active_clear_last_retries = 0
+    clock = [0.0]
+    rt._clock = lambda: clock[0]
+    payload_steps = [
+        {
+            "type": "click_template",
+            "timeout_sec": 2.0,
+            "template_path": "click.png",
+            "threshold": 0.75,
+            "button": "left",
+            "count": 1,
+            "offset": [],
+        },
+        {
+            "type": "press_key",
+            "timeout_sec": 2.0,
+            "key": "enter",
+            "press_sec": 0.08,
+            "gap_sec": 0.25,
+        },
+    ]
+    rt._handle_command(
+        UICommand(
+            "test_guard_clear",
+            {"guard_key": "manual_rule", "clear_steps": payload_steps},
+        )
+    )
+    if (
+        rt._active_clear is None
+        or rt._active_clear.get("mode") != "steps"
+        or rt._active_clear.get("source") != "manual"
+        or rt._active_clear.get("guard_key") != "manual_rule"
+    ):
+        raise AssertionError(f"测试指令应按载荷步骤流启动: {rt._active_clear}")
+    world = SimpleNamespace(wx=0.0, wy=0.0, plat_id=1, rope_id=None)
+    frame = SimpleNamespace(shape=(200, 320, 3))
+    t = 0.0
+    for _ in range(120):
+        if rt._active_clear is None:
+            break
+        t = round(t + 0.02, 4)
+        clock[0] = t
+        rt._pump_active_clear(t, world=world, frame=frame)
+    else:
+        raise AssertionError("测试步骤流未在限定步数内完成")
+    if (
+        rt._active_clear_last_result != "done"
+        or ("click", "left", 1) not in transport.mouse_events
+        or frozenset({"enter"}) not in transport.key_history
+    ):
+        raise AssertionError(
+            f"测试步骤流未完整执行: result={rt._active_clear_last_result} "
+            f"mouse={transport.mouse_events} keys={transport.key_history}"
+        )
+    return "test_guard_clear 载荷步骤流手动测试可独立于已保存规则完整执行"
+
+
 TESTS = (
     ("confirm_clear", confirm_and_clear_grace),
     ("multi_priority", multi_guard_priority_lock),
@@ -2334,8 +3391,17 @@ TESTS = (
     ("runtime_override", runtime_override_resets_guard),
     ("workflow_config", active_clear_workflow_config_validation),
     ("workflow_handover", guard_mark_active_clear_done_handover),
+    ("guard_clear_done_sticky", guard_clear_done_sticky_across_track_loss),
     ("arbiter_mouse", arbiter_safety_mouse_channels),
     ("workflow_state_machine", active_clear_workflow_state_machine),
+    ("clear_steps_config", clear_steps_config_validation),
+    ("clear_steps_simple", clear_steps_simple_click_press_handover),
+    ("clear_steps_complex", clear_steps_complex_move_drag_attack),
+    ("clear_steps_override", clear_steps_drag_override_forces_mouse_up),
+    ("active_clear_close_inventory", active_clear_inventory_close_nonblocking),
+    ("test_guard_clear_payload", test_guard_clear_steps_payload),
+    ("unicode_template_path", unicode_template_path_matching),
+    ("move_to_replan", move_to_replans_after_nav_failure),
 )
 
 

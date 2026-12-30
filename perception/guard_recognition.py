@@ -15,10 +15,25 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from guard_profile import default_guard_profile, load_guard_profile
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _imread_gray(path: str):
+    """兼容中文/Unicode 路径的灰度模板读取；失败返回 None 不抛异常。"""
+    try:
+        data = np.fromfile(str(path), dtype=np.uint8)
+    except (OSError, ValueError):
+        return None
+    if data.size == 0:
+        return None
+    try:
+        return cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+    except cv2.error:
+        return None
 
 
 class GuardTemplateMatcher:
@@ -80,7 +95,7 @@ class GuardTemplateMatcher:
 
     @staticmethod
     def _load_image(path: str):
-        return cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+        return _imread_gray(path)
 
     def match(self, frame, *, now: float, ts: float, frame_id: int, profile: dict) -> list[dict]:
         if not self.available or frame is None or getattr(frame, "size", 0) == 0:
@@ -152,7 +167,7 @@ class ActiveClearTemplateMatcher:
 
     @staticmethod
     def _load_image(path: str):
-        return cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+        return _imread_gray(path)
 
     def clear_cache(self) -> None:
         self._templates.clear()

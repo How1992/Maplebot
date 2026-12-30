@@ -62,6 +62,7 @@ class GuardRule:
     template_paths: tuple[str, ...] = ()
     clear_before_kill: bool = False
     post_clear_strategy: str = ""
+    clear_steps: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,9 @@ def _rule_from_dict(item: dict) -> GuardRule:
         template_paths=tuple(str(v) for v in (item.get("template_paths") or ())),
         clear_before_kill=bool(item.get("clear_before_kill", False)),
         post_clear_strategy=str(item.get("post_clear_strategy") or ""),
+        clear_steps=tuple(
+            dict(step) for step in (item.get("clear_steps") or ())
+        ),
     )
 
 
@@ -284,6 +288,7 @@ class GuardHandler:
             world = SimpleNamespace(**world)
         elif isinstance(world, (list, tuple)):
             world = SimpleNamespace(monsters=list(world))
+        self._observe_guard_deaths(world)
         candidates = self._extract_candidates(world)
         self._prune_cooldowns(moment)
 
@@ -394,6 +399,40 @@ class GuardHandler:
             int(item["track_id"]),
         )
 
+    def _observe_guard_deaths(self, world: WorldState) -> None:
+        """看到守卫 dying/dead 实体后才清掉该 guard_key 的已消除标记。
+
+        目标只是走出识别范围/暂时丢失时不能清标记，否则重新出现会无限重复
+        主动消除流程；真正死亡后才允许下一次刷新重新执行消除步骤。
+        """
+        if not self._cleared_identities:
+            return
+        dead_keys: set[str] = set()
+        for collection in ("monsters", "active_guards"):
+            for item in getattr(world, collection, None) or ():
+                if not isinstance(item, dict):
+                    continue
+                state = str(item.get("state", "live") or "live").strip().lower()
+                if state in ("dying", "dead"):
+                    key = str(item.get("guard_key") or "")
+                    if key:
+                        dead_keys.add(key)
+        for key in dead_keys:
+            removed = [
+                identity
+                for identity in self._cleared_identities
+                if identity[0] == key
+            ]
+            for identity in removed:
+                self._cleared_identities.discard(identity)
+            if removed:
+                _LOG.log_event(
+                    INFO,
+                    SOURCE,
+                    "守卫已死亡，清除主动消除完成标记",
+                    guard_key=key,
+                )
+
     def _prune_cooldowns(self, now: float) -> None:
         expired = [key for key, until in self._cooldown_until.items() if now >= until]
         for key in expired:
@@ -483,11 +522,21 @@ class GuardHandler:
         self._timed_out = False
         self._evade_reposition_active = False
         self._rope_evade_active = False
-        if rule.strategy == "kill_priority":
+        clear_done = self.is_active_clear_done(
+            rule.key, candidate["track_id"]
+        )
+        if rule.clear_before_kill and rule.clear_steps:
+            # clear_before_kill + 步骤流语义就是“先消除再处理”；即使策略列仍是
+            # evade，也不能在消除后继续规避/重复消除。
+            if not clear_done:
+                self._state = GuardState.ALERT_PAUSED
+            else:
+                self._state = self._state_for_strategy(
+                    self._effective_post_strategy(rule)
+                )
+        elif rule.strategy == "kill_priority":
             self._state = GuardState.ENGAGING_KILL
-            if rule.clear_before_kill and not self.is_active_clear_done(
-                rule.key, candidate["track_id"]
-            ):
+            if rule.clear_before_kill and not clear_done:
                 # 先完成主动消除工作流，避免提前攻击导致该守卫进入不可消除状态。
                 self._state = GuardState.ALERT_PAUSED
         elif rule.strategy == "evade":
@@ -557,14 +606,33 @@ class GuardHandler:
             return decision
         self._target = found
         rule: GuardRule = found["rule"]
-        # 目标消失后在宽限期内重新出现：恢复原处置态。
+        # 目标消失后在宽限期内重新出现：恢复原处置态（若消除已在丢失期间完成则直接进击杀）。
         if self._state == GuardState.CLEARING:
-            restored = self._clearing_from or self._strategy_state_for_rule(rule)
+            restored = self._restored_state_after_clearing(
+                rule, found["track_id"]
+            )
             if self._timed_out:
                 restored = self._timeout_state(rule)
             self._state = restored
             self._clearing_from = None
             self._clear_started_at = 0.0
+        if (
+            rule.clear_before_kill
+            and rule.clear_steps
+            and self.is_active_clear_done(rule.key, found["track_id"])
+            and self._state != GuardState.ENGAGING_KILL
+        ):
+            # 消除期间 MOT 重新分配了 track_id 时 mark 可能未直接命中旧锁，
+            # 后续更新发现该 guard_key 已完成消除则立即切回有效后置策略（默认击杀）。
+            effective = self._effective_post_strategy(rule)
+            if effective == "kill_priority":
+                self._state = GuardState.ENGAGING_KILL
+                # 步骤流可能耗时超过旧预算；移交击杀时重新给足独立击杀预算。
+                self._engaged_at = now
+                self._budget_until = now + self._max_engage_sec
+                self._timed_out = False
+                self._rope_evade_active = False
+                self._evade_reposition_active = False
         # 独立预算计时器：超时只降级一次，绝不反复重置。
         if (
             not self._timed_out
@@ -597,10 +665,12 @@ class GuardHandler:
         identity = self._locked_identity
         found = self._find_identity(candidates, identity) if identity is not None else None
         if found is not None:
-            # 宽限期内目标回来：恢复原处置状态。
+            # 宽限期内目标回来：恢复原处置状态（若消除已完成则直接进击杀）。
             rule: GuardRule = found["rule"]
             self._target = found
-            restored = self._clearing_from or self._strategy_state_for_rule(rule)
+            restored = self._restored_state_after_clearing(
+                rule, found["track_id"]
+            )
             if self._timed_out:
                 restored = self._timeout_state(rule)
             self._state = restored
@@ -748,13 +818,8 @@ class GuardHandler:
         return decision
 
     def _clear_lock(self) -> None:
-        if self._locked_identity is not None:
-            locked_key = self._locked_identity[0]
-            self._cleared_identities.discard(self._locked_identity)
-            for identity in [
-                item for item in self._cleared_identities if item[0] == locked_key
-            ]:
-                self._cleared_identities.discard(identity)
+        # 目标暂时离开识别范围也会走 CLEARING -> _clear_lock；已消除标记必须保留到
+        # 看到 dying/dead 或 reset_transient_state_on_resume，避免重新出现时重复消除。
         self._state = GuardState.IDLE
         self._locked_identity = None
         self._target = None
@@ -785,6 +850,8 @@ class GuardHandler:
         tid = int(track_id or 0)
         moment = self._last_update_at if now is None else float(now)
         self._cleared_identities.add((key, tid))
+        # 同 guard_key 的 key 级标记，MOT 重新分配 track_id 后也不重复消除。
+        self._cleared_identities.add((key, 0))
         locked = self._locked_identity
         if locked is None:
             return False
@@ -796,11 +863,7 @@ class GuardHandler:
         rule = self._rules.get(locked_key)
         if rule is None and self._target is not None:
             rule = self._target.get("rule")
-        workflow = ((self._profile.get("active_clear") or {}).get("workflow") or {})
-        effective = (
-            (rule.post_clear_strategy if rule is not None else "")
-            or str(workflow.get("post_clear_strategy") or "")
-        ).strip().lower()
+        effective = self._effective_post_strategy(rule)
         if effective != "kill_priority":
             return False
         self._state = GuardState.ENGAGING_KILL
@@ -842,15 +905,52 @@ class GuardHandler:
 
     # ---- 输出构造 -------------------------------------------------------
 
+    def _restored_state_after_clearing(
+        self, rule: GuardRule, track_id: int
+    ) -> GuardState:
+        if (
+            rule.clear_before_kill
+            and rule.clear_steps
+            and self.is_active_clear_done(rule.key, track_id)
+        ):
+            return self._state_for_strategy(
+                self._effective_post_strategy(rule)
+            )
+        return self._clearing_from or self._strategy_state_for_rule(rule)
+
+    def _effective_post_strategy(self, rule: GuardRule | None) -> str:
+        """消除完成后的有效策略。
+
+        - 显式配置 rule.post_clear_strategy / workflow.post_clear_strategy 优先；
+        - 未配置但规则启用了 clear_before_kill 且存在 clear_steps 时，语义默认
+          为 kill_priority（先消除再击杀），避免沿用旧 evade 策略导致不还手/循环消除。
+        """
+        workflow = ((self._profile.get("active_clear") or {}).get("workflow") or {})
+        explicit = (
+            (rule.post_clear_strategy if rule is not None else "")
+            or str(workflow.get("post_clear_strategy") or "")
+        ).strip().lower()
+        if explicit:
+            return explicit
+        if rule is not None and rule.clear_before_kill and rule.clear_steps:
+            return "kill_priority"
+        if rule is not None:
+            return str(rule.strategy or "").strip().lower()
+        return ""
+
     @staticmethod
-    def _strategy_state_for_rule(rule: GuardRule | None) -> GuardState:
-        if rule is None:
-            return GuardState.IDLE
-        if rule.strategy == "kill_priority":
+    def _state_for_strategy(strategy: str) -> GuardState:
+        value = str(strategy or "").strip().lower()
+        if value == "kill_priority":
             return GuardState.ENGAGING_KILL
-        if rule.strategy == "evade":
+        if value == "evade":
             return GuardState.EVADING
         return GuardState.ALERT_PAUSED
+
+    def _strategy_state_for_rule(self, rule: GuardRule | None) -> GuardState:
+        if rule is None:
+            return GuardState.IDLE
+        return self._state_for_strategy(self._effective_post_strategy(rule))
 
     @staticmethod
     def _timeout_state(rule: GuardRule) -> GuardState:

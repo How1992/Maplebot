@@ -2677,37 +2677,51 @@ def guard_panel_and_preview() -> str:
                 raise AssertionError(
                     f"选中首行应载入 detail: {panel._guard_detail_fields['yolo_classes'].text()}"
                 )
-            rope_combo = panel._guard_rope_select
-            rope_texts = [rope_combo.itemText(i) for i in range(rope_combo.count())]
-            if rope_texts != ["自动", "绳 #11", "绳 #22"]:
-                raise AssertionError(f"安全绳下拉未按拓扑填充: {rope_texts}")
-            if panel._guard_rope_enabled_check.isChecked():
-                raise AssertionError("默认挂绳避险应为关闭")
-            if (
-                panel._guard_active_clear_enabled_check.isChecked()
-                or panel._guard_active_clear_badge.text() != "未启用"
-                or panel._guard_attack_key_edit.text() != "a"
-                or panel._guard_inventory_key_edit.text() != "i"
+            # 旧版「挂绳避险与主动消除」UI 已移除，配置字段仍应保留兼容
+            for legacy_attr in (
+                "_guard_rope_enabled_check",
+                "_guard_active_clear_enabled_check",
+                "_guard_test_clear_button",
             ):
-                raise AssertionError("主动消除默认控件/状态徽章错误")
-            # 下拉切换 / Y% / 主动消除开关与实时徽章
-            panel._guard_rope_enabled_check.setChecked(True)
-            rope_combo.setCurrentIndex(rope_combo.findData(22))
-            panel._guard_rope_y_spin.setValue(60.0)
-            panel._guard_active_clear_enabled_check.setChecked(True)
-            panel._guard_attack_key_edit.setText("a")
-            panel._guard_inventory_key_edit.setText("i")
+                if hasattr(panel, legacy_attr):
+                    raise AssertionError(f"旧版守卫 UI 控件应已删除: {legacy_attr}")
+            if (
+                panel._guard_clear_steps_table.rowCount() != 0
+                or panel._guard_clear_add_type_combo.currentData() != "move_to"
+                or panel._guard_clear_preset_combo.count() < 3
+            ):
+                raise AssertionError("消除流程面板默认控件初始化错误")
+            # 预设后可直接测试当前界面步骤（无需先保存，直接发 test_guard_clear 载荷）
+            panel._guard_clear_preset_combo.setCurrentIndex(
+                panel._guard_clear_preset_combo.findData("click_confirm")
+            )
+            panel._guard_clear_preset_button.click()
             app.processEvents()
-            if panel._guard_active_clear_badge.text() != "已启用 (a/i)":
-                raise AssertionError(
-                    f"主动消除状态徽章未实时刷新: {panel._guard_active_clear_badge.text()}"
-                )
-            panel._guard_test_clear_button.click()
+            if panel._guard_clear_steps_table.rowCount() != 2:
+                raise AssertionError("预设应生成 2 步点击确认流程")
+            before_test = len(commands)
+            panel._guard_clear_test_button.click()
             app.processEvents()
-            if ("test_guard_clear", {}) not in commands:
-                raise AssertionError(f"实测按钮未投递 test_guard_clear: {commands}")
-            if "实测主动消除" not in panel.status.text():
-                raise AssertionError(f"实测按钮状态提示缺失: {panel.status.text()}")
+            test_cmds = [
+                (kind, payload)
+                for kind, payload in commands[before_test:]
+                if kind == "test_guard_clear"
+            ]
+            if (
+                not test_cmds
+                or test_cmds[-1][1].get("guard_key") not in {"guard_shield", "guard_heishan"}
+                or len(test_cmds[-1][1].get("clear_steps") or []) != 2
+            ):
+                raise AssertionError(f"测试按钮未发送当前步骤流载荷: {commands[before_test:]}")
+            if "步骤流测试指令" not in panel.status.text():
+                raise AssertionError(f"测试按钮状态提示缺失: {panel.status.text()}")
+            panel._guard_clear_preset_combo.setCurrentIndex(
+                panel._guard_clear_preset_combo.findData("none")
+            )
+            panel._guard_clear_preset_button.click()
+            app.processEvents()
+            if panel._guard_clear_steps_table.rowCount() != 0:
+                raise AssertionError("无流程预设应清空步骤")
 
             panel._add_guard_rule()
             app.processEvents()
@@ -2759,23 +2773,14 @@ def guard_panel_and_preview() -> str:
                 or test_rule["template_paths"] != ["assets/templates/guard/test.png"]
             ):
                 raise AssertionError(f"规则字段保存错误: {test_rule}")
-            if (
-                saved["rope_evade"].get("enabled") is not True
-                or saved["rope_evade"].get("rope_mode") != "manual"
-                or saved["rope_evade"].get("rope_id") != 22
-                or abs(float(saved["rope_evade"].get("y_pct", 0.0)) - 60.0) > 1e-6
-                or abs(float(saved["rope_evade"].get("hold_sec", 0.0)) - 0.5) > 1e-6
-            ):
-                raise AssertionError(f"挂绳避险配置未正确落盘: {saved['rope_evade']}")
-            if (
-                saved["active_clear"].get("enabled") is not True
-                or saved["active_clear"].get("attack_key") != "a"
-                or saved["active_clear"].get("inventory_key") != "i"
-                or abs(float(saved["active_clear"].get("press_sec", 0.0)) - 0.08) > 1e-6
-                or abs(float(saved["active_clear"].get("gap_sec", 0.0)) - 0.25) > 1e-6
-                or abs(float(saved["active_clear"].get("cooldown_sec", 0.0)) - 15.0) > 1e-6
-            ):
-                raise AssertionError(f"主动消除配置未正确落盘: {saved['active_clear']}")
+            if saved["rope_evade"] != default_profile["rope_evade"]:
+                raise AssertionError(
+                    f"删除旧 UI 后挂绳避险配置应原样保留: {saved['rope_evade']}"
+                )
+            if saved["active_clear"] != default_profile["active_clear"]:
+                raise AssertionError(
+                    f"删除旧 UI 后旧版主动消除配置应原样保留: {saved['active_clear']}"
+                )
 
             # 非法 strategy：拦截并保留磁盘旧配置
             table.item(row, 3).setText("bad_strategy")

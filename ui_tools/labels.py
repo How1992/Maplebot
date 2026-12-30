@@ -65,6 +65,23 @@ ACTIVE_CLEAR_PHASE_TEXT = {
     "press_inventory_open": "打开背包",
     "wait_gap_2": "间隔等待",
     "press_inventory_close": "关闭背包",
+    "CLOSE_INVENTORY": "关闭背包收尾",
+    # 旧版全局工作流阶段
+    "NAV_TO_TARGET": "导航到目标",
+    "OPEN_INVENTORY": "打开背包",
+    "SELECT_TAB_ETC": "切换背包页签",
+    "DROP_ITEM": "丢弃物品",
+    "WAIT_BOX": "等待目标出现",
+    "BREAK_BOX": "攻击至目标消失",
+    "HANDOVER_KILL": "移交击杀",
+    # 7 种 clear_steps 步骤类型
+    "move_to": "移动到目标",
+    "press_key": "按键",
+    "wait_template": "等待模板出现",
+    "click_template": "点击模板",
+    "drag_item_drop": "拖拽丢弃物品",
+    "attack_until_gone": "攻击至消失",
+    "wait": "等待",
 }
 
 CALIB_PHASE_TEXT = {
