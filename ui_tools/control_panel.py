@@ -48,11 +48,13 @@ from ui_tools.config_io import (
     edge_key_to_list,
     load_character_profile,
     load_edge_blacklist,
+    load_guard_profile_ui,
     load_hardware_profile,
     load_map_waypoints,
     read_json,
     save_character_profile,
     save_edge_blacklist,
+    save_guard_profile,
     save_hardware_profile,
     save_map_waypoints,
     save_physics_profile,
@@ -64,6 +66,11 @@ from ui_tools.labels import (
     action_label,
     buff_phase_label,
     calib_phase_label,
+    guard_state_label,
+    guard_strategy_label,
+    guard_strategy_value,
+    guard_timeout_action_label,
+    guard_timeout_action_value,
     link_status_parts,
     owner_label,
     skill_mode_label,
@@ -150,7 +157,7 @@ def _rect_value(text: str) -> list[float] | None:
 
 
 class ControlPanel(QtWidgets.QWidget):
-    """右侧配置栏：业务五 Tab + 物理标定 + 保存/热重载 + 单步测键。"""
+    """右侧配置栏：业务五 Tab（打怪/地图/安全/守卫/系统）+ 子页签 + 保存/热重载。"""
 
     def __init__(
         self,
@@ -188,6 +195,7 @@ class ControlPanel(QtWidgets.QWidget):
         self._physics_path = self._config_dir / "physics_profile.json"
         self._buff_path = self._config_dir / "buff_profile.json"
         self._character_path = self._config_dir / "character_profile.json"
+        self._guard_path = self._config_dir / "guard_profile.json"
         self._skill_catalog_path = (
             Path(skill_catalog_path) if skill_catalog_path is not None else DEFAULT_CATALOG_PATH
         )
@@ -215,6 +223,12 @@ class ControlPanel(QtWidgets.QWidget):
         self._safety_fields: dict[str, QtWidgets.QWidget] = {}
         self._alert_fields: dict[str, QtWidgets.QWidget] = {}
         self._hardware_fields: dict[str, QtWidgets.QWidget] = {}
+        self._guard_fields: dict[str, QtWidgets.QWidget] = {}
+        self._guard_detail_fields: dict[str, QtWidgets.QWidget] = {}
+        self._guard_diag_labels: dict[str, QtWidgets.QLabel] = {}
+        self._guard_rule_meta: list[dict[str, Any]] = []
+        self._guard_detail_row = -1
+        self._guard_profile_comment = ""
         self._waypoint_table: QtWidgets.QTableWidget
         self._penalty_table: QtWidgets.QTableWidget
         self._blacklist_list: QtWidgets.QListWidget
@@ -333,6 +347,8 @@ class ControlPanel(QtWidgets.QWidget):
         self.tabs.addTab(self._build_combat_tab(), "打怪")
         self.tabs.addTab(self._build_map_tab(), "地图")
         self.tabs.addTab(self._build_safety_tab(), "安全")
+        self._guard_tab = self._build_guard_tab()
+        self.tabs.addTab(self._guard_tab, "守卫")
         self.tabs.addTab(self._build_system_tab(), "系统")
 
         self._root_layout.addWidget(self._header_bar)
@@ -1985,6 +2001,575 @@ class ControlPanel(QtWidgets.QWidget):
         self._command("reload_buff")
         self._status("Buff/击退配置已保存并请求热重载", _OK)
 
+    # ---- 守卫配置（Guard Mob） -------------------------------------------
+
+    _GUARD_RULE_COLUMNS = (
+        "key",
+        "display_name",
+        "priority",
+        "strategy",
+        "prefer_skill_mode",
+        "safe_dist_px",
+        "on_timeout",
+    )
+    _GUARD_RULE_HEADERS = (
+        "key",
+        "显示名",
+        "priority",
+        "策略",
+        "技能偏好",
+        "safe_dist_px",
+        "超时动作",
+    )
+
+    def _build_guard_tab(self) -> QtWidgets.QWidget:
+        page = self._tab_page()
+
+        diag_card, diag_body = self._card(
+            "运行态诊断",
+            "只读消费 snapshot.runtime['guard'] 与 snapshot.world.active_guards，不直接访问引擎。",
+        )
+        diag_form = self._form()
+        self._guard_diag_labels = {}
+        for key, caption in (
+            ("state", "当前状态"),
+            ("target", "锁定目标"),
+            ("budget", "处置预算"),
+            ("counts", "累计统计"),
+            ("reason", "最近原因"),
+            ("health", "识别状态"),
+        ):
+            label = QtWidgets.QLabel("等待快照…")
+            label.setWordWrap(True)
+            label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+            self._guard_diag_labels[key] = label
+            diag_form.addRow(caption, label, full=True)
+        self._guard_diag_state_label = self._guard_diag_labels["state"]
+        self._guard_diag_target_label = self._guard_diag_labels["target"]
+        self._guard_diag_budget_label = self._guard_diag_labels["budget"]
+        self._guard_diag_counts_label = self._guard_diag_labels["counts"]
+        self._guard_diag_reason_label = self._guard_diag_labels["reason"]
+        self._guard_diag_health_label = self._guard_diag_labels["health"]
+        diag_body.addLayout(diag_form)
+
+        global_card, global_body = self._card(
+            "全局参数",
+            "保存后经 reload_guard 指令热重载；enabled 默认关闭，确认模型/模板就绪后再开启。",
+            effect="instant",
+        )
+        self._guard_fields = {
+            "enabled": self._check("启用防挂机怪物守卫（Guard Mob）", False),
+            "confirm_frames": self._int_spin(3, 1, 120),
+            "clear_grace_sec": self._spin(0.8, 0.0, 30.0, 0.1, 2),
+            "max_engage_sec": self._spin(18.0, 0.1, 600.0, 0.5, 2),
+            "cooldown_after_timeout_sec": self._spin(4.0, 0.0, 300.0, 0.5, 2),
+            "template_scan_hz": self._spin(2.0, 0.1, 30.0, 0.1, 2),
+            "template_threshold": self._spin(0.75, 0.0, 1.0, 0.01, 2),
+        }
+        guard_labels = {
+            "confirm_frames": "连续确认帧数",
+            "clear_grace_sec": "目标消失宽限（秒）",
+            "max_engage_sec": "单目标最大处置预算（秒）",
+            "cooldown_after_timeout_sec": "超时降级后同目标冷却（秒）",
+            "template_scan_hz": "模板扫描频率（Hz）",
+            "template_threshold": "模板匹配阈值（0~1）",
+        }
+        guard_suffix = {
+            "confirm_frames": " 帧",
+            "clear_grace_sec": " 秒",
+            "max_engage_sec": " 秒",
+            "cooldown_after_timeout_sec": " 秒",
+            "template_scan_hz": " Hz",
+        }
+        guard_form = self._form()
+        guard_form.addRow(self._guard_fields["enabled"], full=True)
+        for key in (
+            "confirm_frames",
+            "clear_grace_sec",
+            "max_engage_sec",
+            "cooldown_after_timeout_sec",
+            "template_scan_hz",
+            "template_threshold",
+        ):
+            widget = self._guard_fields[key]
+            if key in guard_suffix:
+                widget.setSuffix(guard_suffix[key])
+            widget.setToolTip(
+                f"配置键：guard_profile.{key} · 范围 {widget.minimum():g}~{widget.maximum():g}"
+            )
+            guard_form.addRow(guard_labels[key], widget)
+        global_body.addLayout(guard_form)
+
+        rules_card, rules_body = self._card(
+            "守卫规则",
+            "按 priority 从高到低锁定主目标；双击单元格编辑基础字段，选中行后在下方编辑扩展字段。",
+            effect="instant",
+        )
+        self._guard_rules_table = QtWidgets.QTableWidget(0, len(self._GUARD_RULE_HEADERS))
+        self._guard_table = self._guard_rules_table
+        self._guard_rules_table.setHorizontalHeaderLabels(list(self._GUARD_RULE_HEADERS))
+        header = self._guard_rules_table.horizontalHeader()
+        header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(26)
+        self._guard_rules_table.setHorizontalScrollBarPolicy(
+            QtCore.Qt.ScrollBarAsNeeded
+        )
+        self._guard_rules_table.setHorizontalScrollMode(
+            QtWidgets.QAbstractItemView.ScrollPerPixel
+        )
+        self._guard_rules_table.setMinimumHeight(150)
+        self._polish_table(self._guard_rules_table)
+        self._guard_rules_table.currentCellChanged.connect(
+            self._on_guard_selection_changed
+        )
+        rules_body.addWidget(self._guard_rules_table)
+
+        detail = QtWidgets.QFrame()
+        detail.setObjectName("subPanel")
+        detail_layout = QtWidgets.QVBoxLayout(detail)
+        detail_layout.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
+        detail_layout.setSpacing(6)
+        detail_layout.addWidget(self._hint("选中规则详情（扩展字段）"))
+        detail_form = self._form()
+        self._guard_detail_fields = {
+            "yolo_classes": self._line(),
+            "match_keywords": self._line(),
+            "template_paths": self._line(),
+        }
+        self._guard_yolo_classes_edit = self._guard_detail_fields["yolo_classes"]
+        self._guard_keywords_edit = self._guard_detail_fields["match_keywords"]
+        self._guard_template_paths_edit = self._guard_detail_fields["template_paths"]
+        self._guard_detail_fields["yolo_classes"].setPlaceholderText(
+            "逗号分隔，如：守卫类别A, guard_class"
+        )
+        self._guard_detail_fields["match_keywords"].setPlaceholderText(
+            "逗号分隔，如：关键词A, keyword"
+        )
+        self._guard_detail_fields["template_paths"].setPlaceholderText(
+            "逗号分隔；优先保存相对项目根目录路径，可留空"
+        )
+        detail_form.addRow(
+            "YOLO 类别（逗号分隔）", self._guard_detail_fields["yolo_classes"], full=True
+        )
+        detail_form.addRow(
+            "匹配关键词（逗号分隔）", self._guard_detail_fields["match_keywords"], full=True
+        )
+        detail_form.addRow(
+            "模板图片路径（逗号分隔）",
+            self._guard_detail_fields["template_paths"],
+            full=True,
+        )
+        detail_layout.addLayout(detail_form)
+        template_buttons = QtWidgets.QHBoxLayout()
+        template_buttons.setSpacing(SPACE_SM)
+        self._guard_template_pick_button = self._save_button(
+            self._pick_guard_template_images, "选择图片...", "secondary"
+        )
+        self._guard_template_clear_button = self._save_button(
+            self._clear_guard_templates, "清空模板", "ghost"
+        )
+        template_buttons.addWidget(self._guard_template_pick_button)
+        template_buttons.addWidget(self._guard_template_clear_button)
+        template_buttons.addStretch(1)
+        detail_layout.addLayout(template_buttons)
+        rules_body.addWidget(detail)
+        rules_body.addLayout(
+            self._footer(
+                self._save_button(self._add_guard_rule, "添加规则", "secondary"),
+                self._save_button(self._delete_guard_rule, "删除选中规则", "ghostDanger"),
+            )
+        )
+        rules_body.addWidget(
+            self._hint(
+                "策略：kill_priority / evade / alert_pause；"
+                "技能偏好：single_only / aoe_only / coexist；"
+                "超时动作：evade / alert_pause / resume_patrol。"
+            )
+        )
+
+        page.layout().addWidget(diag_card)
+        page.layout().addWidget(global_card)
+        page.layout().addWidget(rules_card)
+        page.layout().addStretch(1)
+        self._guard_reload_button = self._save_button(
+            self._reload_guard_form, "重新加载", "secondary"
+        )
+        self._guard_save_button = self._save_button(
+            self._save_guard, "保存并热重载", "primary"
+        )
+        save_bar = self._save_bar(
+            self._guard_reload_button, primary=self._guard_save_button
+        )
+        return self._scroll_with_save(page, save_bar)
+
+    @staticmethod
+    def _guard_split_list(value: Any) -> list[str]:
+        raw = str(value or "").replace("，", ",")
+        return [part.strip() for part in raw.split(",") if part.strip()]
+
+    def _load_guard_form(self, *, show_status: bool = True) -> bool:
+        try:
+            data = load_guard_profile_ui(self._guard_path)
+        except Exception as exc:
+            self._status(f"守卫配置加载失败: {exc}", _ERROR)
+            return False
+        self._guard_profile_comment = str(data.get("_comment") or "")
+        self._guard_fields["enabled"].setChecked(bool(data.get("enabled", False)))
+        self._guard_fields["confirm_frames"].setValue(
+            _as_int(data.get("confirm_frames", 3), 3)
+        )
+        self._guard_fields["clear_grace_sec"].setValue(
+            _as_float(data.get("clear_grace_sec", 0.8), 0.8)
+        )
+        self._guard_fields["max_engage_sec"].setValue(
+            _as_float(data.get("max_engage_sec", 18.0), 18.0)
+        )
+        self._guard_fields["cooldown_after_timeout_sec"].setValue(
+            _as_float(data.get("cooldown_after_timeout_sec", 4.0), 4.0)
+        )
+        self._guard_fields["template_scan_hz"].setValue(
+            _as_float(data.get("template_scan_hz", 2.0), 2.0)
+        )
+        self._guard_fields["template_threshold"].setValue(
+            _as_float(data.get("template_threshold", 0.75), 0.75)
+        )
+        self._fill_guard_rules(data.get("guards") or [])
+        if show_status:
+            self._status("已从磁盘重新加载守卫配置（未保存修改已丢弃）", _OK)
+        return True
+
+    def _reload_guard_form(self) -> None:
+        self._load_guard_form(show_status=True)
+
+    def _fill_guard_rules(self, rules: list[dict[str, Any]]) -> None:
+        table = self._guard_rules_table
+        self._guard_rule_meta = []
+        self._filling_tables = True
+        try:
+            table.blockSignals(True)
+            table.setRowCount(len(rules))
+            for row, rule in enumerate(rules):
+                for column, key in enumerate(self._GUARD_RULE_COLUMNS):
+                    raw_value = rule.get(key, "")
+                    value = raw_value
+                    if key == "safe_dist_px":
+                        try:
+                            value = f"{float(value):g}"
+                        except (TypeError, ValueError):
+                            value = str(value)
+                    elif key == "strategy":
+                        value = guard_strategy_label(str(raw_value))
+                    elif key == "prefer_skill_mode":
+                        value = skill_mode_label(str(raw_value))
+                    elif key == "on_timeout":
+                        value = guard_timeout_action_label(str(raw_value))
+                    cell = QtWidgets.QTableWidgetItem(
+                        "" if value is None else str(value)
+                    )
+                    if key in ("strategy", "prefer_skill_mode", "on_timeout"):
+                        cell.setData(QtCore.Qt.UserRole, str(raw_value or ""))
+                        cell.setToolTip(f"配置值：{raw_value}")
+                    table.setItem(row, column, cell)
+                meta = {
+                    k: v
+                    for k, v in dict(rule).items()
+                    if k not in self._GUARD_RULE_COLUMNS
+                }
+                meta["yolo_classes"] = list(meta.get("yolo_classes") or [])
+                meta["match_keywords"] = list(meta.get("match_keywords") or [])
+                meta["template_paths"] = list(meta.get("template_paths") or [])
+                self._guard_rule_meta.append(meta)
+            table.blockSignals(False)
+        finally:
+            self._filling_tables = False
+        self._fit_table_columns(table)
+        self._guard_detail_row = -1
+        if rules:
+            table.setCurrentCell(0, 0)
+            self._on_guard_selection_changed(0)
+        else:
+            self._load_guard_detail_for_row(-1)
+
+    def _sync_guard_detail_to_meta(self) -> None:
+        row = self._guard_detail_row
+        if not (0 <= row < len(self._guard_rule_meta)):
+            return
+        meta = self._guard_rule_meta[row]
+        for key in ("yolo_classes", "match_keywords", "template_paths"):
+            widget = self._guard_detail_fields.get(key)
+            if widget is not None:
+                meta[key] = self._guard_split_list(widget.text())
+
+    def _load_guard_detail_for_row(self, row: int) -> None:
+        if not (0 <= row < len(self._guard_rule_meta)):
+            self._guard_detail_row = -1
+            for widget in self._guard_detail_fields.values():
+                widget.setText("")
+            return
+        meta = self._guard_rule_meta[row]
+        for key in ("yolo_classes", "match_keywords", "template_paths"):
+            widget = self._guard_detail_fields.get(key)
+            if widget is not None:
+                values = meta.get(key) or []
+                widget.setText(", ".join(str(item) for item in values))
+        self._guard_detail_row = row
+
+    def _on_guard_selection_changed(self, current_row: int, *_args) -> None:
+        if self._filling_tables:
+            return
+        self._sync_guard_detail_to_meta()
+        self._load_guard_detail_for_row(int(current_row))
+
+    def _add_guard_rule(self) -> None:
+        self._sync_guard_detail_to_meta()
+        table = self._guard_rules_table
+        row = table.rowCount()
+        table.insertRow(row)
+        defaults = (
+            "new_guard",
+            "新守卫",
+            "50",
+            guard_strategy_label("alert_pause"),
+            skill_mode_label("coexist"),
+            "160",
+            guard_timeout_action_label("evade"),
+        )
+        for column, value in enumerate(defaults):
+            table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
+        self._guard_rule_meta.append(
+            {"yolo_classes": [], "match_keywords": [], "template_paths": []}
+        )
+        self._fit_table_columns(table)
+        table.setCurrentCell(row, 0)
+        self._guard_detail_row = -1
+        self._load_guard_detail_for_row(row)
+
+    def _delete_guard_rule(self) -> None:
+        self._sync_guard_detail_to_meta()
+        table = self._guard_rules_table
+        row = table.currentRow()
+        if not (0 <= row < table.rowCount()):
+            return
+        self._filling_tables = True
+        try:
+            table.removeRow(row)
+            if row < len(self._guard_rule_meta):
+                self._guard_rule_meta.pop(row)
+        finally:
+            self._filling_tables = False
+        self._guard_detail_row = -1
+        if table.rowCount() > 0:
+            next_row = min(row, table.rowCount() - 1)
+            table.setCurrentCell(next_row, 0)
+            self._load_guard_detail_for_row(next_row)
+        else:
+            self._load_guard_detail_for_row(-1)
+
+    def _pick_guard_template_images(self) -> None:
+        project_root = Path(__file__).resolve().parent.parent
+        start_dir = project_root / "assets" / "templates" / "guard"
+        paths, _selected = QtWidgets.QFileDialog.getOpenFileNames(
+            self,
+            "选择守卫模板图片",
+            str(start_dir if start_dir.exists() else project_root),
+            "图片 (*.png *.jpg *.jpeg *.bmp *.webp)",
+        )
+        if not paths:
+            return
+        existing = self._guard_split_list(
+            self._guard_detail_fields["template_paths"].text()
+        )
+        for raw in paths:
+            path = Path(raw)
+            try:
+                display = path.resolve().relative_to(project_root.resolve()).as_posix()
+            except ValueError:
+                display = str(path)
+            if display not in existing:
+                existing.append(display)
+        self._guard_detail_fields["template_paths"].setText(", ".join(existing))
+        self._status(f"已选择 {len(paths)} 张守卫模板图片（保存后生效）", _OK)
+
+    def _clear_guard_templates(self) -> None:
+        self._guard_detail_fields["template_paths"].setText("")
+        self._status("已清空当前规则的模板图片路径（保存后生效）", _WARN)
+
+    def _collect_guard_profile(self) -> dict[str, Any]:
+        self._sync_guard_detail_to_meta()
+        table = self._guard_rules_table
+        rules: list[dict[str, Any]] = []
+        for row in range(table.rowCount()):
+            def cell(column: int) -> str:
+                item = table.item(row, column)
+                return "" if item is None else item.text().strip()
+
+            key = cell(0)
+            if not any(cell(column) for column in range(len(self._GUARD_RULE_COLUMNS))):
+                continue
+            priority_text = cell(2)
+            try:
+                priority = int(float(priority_text or "0"))
+            except (TypeError, ValueError):
+                raise ValueError(f"第 {row + 1} 行 priority 必须是整数: {priority_text!r}")
+            safe_text = cell(5)
+            try:
+                safe_dist = float(safe_text or "160")
+            except (TypeError, ValueError):
+                raise ValueError(f"第 {row + 1} 行 safe_dist_px 必须是数字: {safe_text!r}")
+            meta = (
+                dict(self._guard_rule_meta[row])
+                if row < len(self._guard_rule_meta)
+                else {}
+            )
+            rules.append(
+                {
+                    "key": key,
+                    "display_name": cell(1) or key,
+                    "priority": priority,
+                    "strategy": guard_strategy_value(cell(3)),
+                    "prefer_skill_mode": skill_mode_value(cell(4)),
+                    "safe_dist_px": safe_dist,
+                    "on_timeout": guard_timeout_action_value(cell(6)),
+                    "yolo_classes": list(meta.get("yolo_classes") or []),
+                    "match_keywords": list(meta.get("match_keywords") or []),
+                    "template_paths": list(meta.get("template_paths") or []),
+                }
+            )
+        data: dict[str, Any] = {
+            "enabled": bool(self._guard_fields["enabled"].isChecked()),
+            "confirm_frames": int(self._guard_fields["confirm_frames"].value()),
+            "clear_grace_sec": float(self._guard_fields["clear_grace_sec"].value()),
+            "max_engage_sec": float(self._guard_fields["max_engage_sec"].value()),
+            "cooldown_after_timeout_sec": float(
+                self._guard_fields["cooldown_after_timeout_sec"].value()
+            ),
+            "template_scan_hz": float(self._guard_fields["template_scan_hz"].value()),
+            "template_threshold": float(
+                self._guard_fields["template_threshold"].value()
+            ),
+            "guards": rules,
+        }
+        if self._guard_profile_comment:
+            data["_comment"] = self._guard_profile_comment
+        return data
+
+    def _save_guard(self) -> None:
+        try:
+            data = self._collect_guard_profile()
+            save_guard_profile(data, self._guard_path)
+        except ValueError as exc:
+            self._status(f"守卫配置保存失败: {exc}", _ERROR)
+            return
+        except Exception as exc:
+            self._status(f"守卫配置保存失败: {type(exc).__name__}: {exc}", _ERROR)
+            return
+        self._guard_profile_comment = str(data.get("_comment") or self._guard_profile_comment)
+        self._command("reload_guard", {})
+        self._status("守卫配置已保存并请求热重载", _OK)
+
+    def _refresh_guard_status(self, snapshot) -> None:
+        labels = self._guard_diag_labels
+        if not labels:
+            return
+        if snapshot is None:
+            for label in labels.values():
+                if label.text() != "等待快照…":
+                    label.setText("等待快照…")
+            return
+        runtime_info = getattr(snapshot, "runtime", None)
+        runtime_info = runtime_info if isinstance(runtime_info, dict) else {}
+        guard = runtime_info.get("guard")
+        guard = guard if isinstance(guard, dict) else {}
+        world = getattr(snapshot, "world", None)
+        active_guards = [
+            item
+            for item in (getattr(world, "active_guards", None) or ())
+            if isinstance(item, dict)
+        ]
+        raw_state = str(guard.get("state") or "IDLE").upper()
+        state_label = guard_state_label(raw_state)
+        if guard:
+            state_text = (
+                f"{state_label}（{raw_state}）" if state_label != raw_state else raw_state
+            )
+            if guard.get("enabled") is False:
+                state_text = f"未启用 · {state_text}"
+        elif active_guards:
+            state_text = f"检测到 {len(active_guards)} 个守卫目标（等待运行态）"
+        else:
+            state_text = "等待快照…"
+
+        target_name = str(guard.get("display_name") or "")
+        target_key = str(guard.get("guard_key") or "")
+        try:
+            track_id = int(guard.get("track_id", 0) or 0)
+        except (TypeError, ValueError):
+            track_id = 0
+        if not target_name and not target_key and active_guards:
+            first = active_guards[0]
+            target_name = str(first.get("display_name") or first.get("name") or "")
+            target_key = str(first.get("guard_key") or "")
+            try:
+                track_id = int(first.get("track_id", 0) or 0)
+            except (TypeError, ValueError):
+                track_id = 0
+        if target_name or target_key or track_id:
+            target_text = f"{target_name or target_key or '—'}  #{track_id if track_id > 0 else '-'}"
+            if target_key and target_name and target_key != target_name:
+                target_text += f"（{target_key}）"
+            if active_guards:
+                target_text += f" · 活动守卫 {len(active_guards)}"
+        elif active_guards:
+            target_text = f"活动守卫 {len(active_guards)}"
+        else:
+            target_text = "未锁定（无目标）"
+
+        try:
+            elapsed = float(guard.get("elapsed_sec", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            elapsed = 0.0
+        try:
+            remaining = float(guard.get("remaining_sec", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            remaining = 0.0
+        budget_text = f"已用 {elapsed:.1f}s · 剩余 {remaining:.1f}s"
+        try:
+            cleared = int(guard.get("cleared_count", 0) or 0)
+        except (TypeError, ValueError):
+            cleared = 0
+        try:
+            timeout_count = int(guard.get("timeout_count", 0) or 0)
+        except (TypeError, ValueError):
+            timeout_count = 0
+        counts_text = f"累计消除 {cleared} 次 · 超时降级 {timeout_count} 次"
+        reason = str(guard.get("last_reason") or "—")
+        timeout_action = str(guard.get("last_timeout_action") or "")
+        if timeout_action:
+            reason += f" · 超时动作 {guard_timeout_action_label(timeout_action)}"
+        template_text = "可用" if guard.get("template_available") else "不可用/未配置"
+        error = str(guard.get("error") or "")
+        health_text = f"模板 {template_text}"
+        if "rules_count" in guard:
+            try:
+                health_text += f" · 规则 {int(guard.get('rules_count') or 0)} 条"
+            except (TypeError, ValueError):
+                pass
+        health_text += f" · 错误：{error}" if error else " · 无错误"
+        values = {
+            "state": state_text,
+            "target": target_text,
+            "budget": budget_text,
+            "counts": counts_text,
+            "reason": reason,
+            "health": health_text,
+        }
+        for key, text in values.items():
+            label = labels.get(key)
+            if label is not None and label.text() != text:
+                label.setText(text)
+
     # ---- Tab 3：地图与航点 ----------------------------------------------
 
     def _build_map_tab(self) -> QtWidgets.QWidget:
@@ -3403,6 +3988,7 @@ class ControlPanel(QtWidgets.QWidget):
         )
         self._fill_buff_table(buff.get("buffs") or [])
 
+        self._load_guard_form(show_status=False)
         self._load_map(None)
         self._init_job_selector()
 
@@ -3539,6 +4125,7 @@ class ControlPanel(QtWidgets.QWidget):
     def refresh(self, snapshot, stale_sec: float | None = None) -> None:
         """HudWindow 每次刷新调用；只更新显示，不触发任何引擎计算。"""
         self._refresh_logs()
+        self._refresh_guard_status(snapshot)
         if snapshot is None:
             self._stale_label.hide()
             self._sync_banner()

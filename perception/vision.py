@@ -391,14 +391,40 @@ class VisionAdapter:
         view = packet.vision
         if view is not None and view.reset_reason:
             return
+        # 节流/回放统一使用 packet.ts（与桥接/批次时效同时间基），不混用墙钟。
         matches = recognizer.template_matches(
             frame,
             ts=float(packet.ts),
             frame_id=int(self._frame_id),
-            now=float(self._clock()),
+            now=float(packet.ts),
         )
-        if matches:
-            packet.monsters = list(packet.monsters or []) + matches
+        if not matches:
+            return
+        existing = list(packet.monsters or [])
+        existing_guards = [
+            item for item in existing if isinstance(item, dict) and item.get("is_guard")
+        ]
+        fresh: list[dict] = []
+        for match in matches:
+            key = str(match.get("guard_key") or "")
+            duplicate = False
+            for item in existing_guards:
+                if str(item.get("guard_key") or "") != key:
+                    continue
+                try:
+                    dist = math.hypot(
+                        float(match.get("cx", 0.0)) - float(item.get("cx", 0.0)),
+                        float(match.get("cy", 0.0)) - float(item.get("cy", 0.0)),
+                    )
+                except (TypeError, ValueError):
+                    continue
+                if dist <= 32.0:
+                    duplicate = True
+                    break
+            if not duplicate:
+                fresh.append(match)
+        if fresh:
+            packet.monsters = existing + fresh
 
     def _pick_player(self, players: list[dict], ts: float) -> dict | None:
         """主角色候选的选择：**就近优先**，离上一帧太远的一律不认。

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from contracts import KeyRequest, WorldState
@@ -268,42 +268,58 @@ class Brain:
                     self._guard.reset_transient_state_on_resume(now)
                 self._clear_combat_guard_focus()
                 return OWNER_EVENT, request, f"event:{reason}", None, safety_action, None, None
-        # 3) Guard：优先级高于常规打怪/巡逻；低血低蓝吃药时立即让位释放按键。
+        # 3) Guard：优先级高于常规打怪/巡逻；低血低蓝吃药仅暂缓当帧发键，不清锁/预算。
         guard_decision: GuardDecision | None = None
         guard = self._guard
         if guard is not None and getattr(guard, "enabled", False):
+            guard_decision = guard.update(world, now, dt)
             if safety_action is not None:
-                if guard.state != GuardState.IDLE:
-                    guard.reset_transient_state_on_resume(now)
-                self._clear_combat_guard_focus()
-            else:
-                guard_decision = guard.update(world, now, dt)
+                # 普通吃血/蓝药：保持确认计数、目标锁与 max_engage_sec 预算继续推进，
+                # 只压制本帧守卫/战斗按键，让 SAFETY 药键稳定生效。
                 if guard_decision.active:
-                    if guard_decision.state == GuardState.ENGAGING_KILL:
-                        self._apply_combat_guard_focus(guard_decision)
-                        hold_setter = getattr(self._combat, "set_potion_hold", None)
-                        if callable(hold_setter):
-                            hold_setter(False)
-                        combat_decision = self._combat.update(world, now, dt)
-                        return (
-                            OWNER_GUARD,
-                            combat_decision.request,
-                            f"guard:{guard_decision.state.value.lower()}:{combat_decision.reason}",
-                            combat_decision,
-                            safety_action,
-                            None,
-                            guard_decision,
-                        )
-                    self._clear_combat_guard_focus()
+                    suppressed = replace(
+                        guard_decision,
+                        keys=(),
+                        need_reposition=False,
+                        reason=f"{guard_decision.reason}:potion_yield",
+                    )
                     return (
                         OWNER_GUARD,
                         None,
-                        f"guard:{guard_decision.state.value.lower()}:{guard_decision.reason}",
+                        f"guard:{guard_decision.state.value.lower()}:potion_yield",
                         None,
+                        safety_action,
+                        None,
+                        suppressed,
+                    )
+                self._clear_combat_guard_focus()
+            elif guard_decision.active:
+                if guard_decision.state == GuardState.ENGAGING_KILL:
+                    self._apply_combat_guard_focus(guard_decision)
+                    hold_setter = getattr(self._combat, "set_potion_hold", None)
+                    if callable(hold_setter):
+                        hold_setter(False)
+                    combat_decision = self._combat.update(world, now, dt)
+                    return (
+                        OWNER_GUARD,
+                        combat_decision.request,
+                        f"guard:{guard_decision.state.value.lower()}:{combat_decision.reason}",
+                        combat_decision,
                         safety_action,
                         None,
                         guard_decision,
                     )
+                self._clear_combat_guard_focus()
+                return (
+                    OWNER_GUARD,
+                    None,
+                    f"guard:{guard_decision.state.value.lower()}:{guard_decision.reason}",
+                    None,
+                    safety_action,
+                    None,
+                    guard_decision,
+                )
+            else:
                 self._clear_combat_guard_focus()
         # 4) Combat：寻路跳跃/爬绳执行中（nav_busy）绝不让 Combat 插队（蓝图 T4.5），
         #    避免起跳瞬间被技能打断；Combat 掌权时绝不补 Buff。

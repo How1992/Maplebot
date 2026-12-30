@@ -192,8 +192,24 @@ class MonsterTracker:
             for track in self._tracks:
                 track._now = ts
             pairs = self._associate(detections)
+            matched_dets: set[int] = set()
             for track_index, det_index, _distance in pairs:
-                self._apply_same_batch(self._tracks[track_index], detections[det_index], ts)
+                track = self._tracks[track_index]
+                item = detections[det_index]
+                matched_dets.add(det_index)
+                if _is_template_guard(item) and _is_fresh_template_scan(track, item):
+                    # 模板扫描独立于 YOLO 批次：只有真实新扫描命中才刷新该守卫轨，
+                    # 保持帧（template_held）与普通 YOLO 轨都不刷新 hits/obs_ts/misses。
+                    self._apply(track, item, ts)
+                else:
+                    self._apply_same_batch(track, item, ts)
+            # 模板守卫是当前帧独立扫描结果：same 批次复用帧也允许新建轨迹；
+            # 普通 YOLO 新框仍必须等新批次，避免桥接复用帧误建重复轨。
+            for det_index, item in enumerate(detections):
+                if det_index in matched_dets:
+                    continue
+                if _is_template_guard(item):
+                    self._tracks.append(self._spawn(item, ts))
             self._recycle(ts)
             return [track.to_dict() for track in self._tracks]
         self._remember_batch(packet)
@@ -204,7 +220,13 @@ class MonsterTracker:
         matched_tracks = set()
         matched_dets: set[int] = set()
         for track_index, det_index, _distance in pairs:
-            self._apply(self._tracks[track_index], detections[det_index], ts)
+            track = self._tracks[track_index]
+            item = detections[det_index]
+            if _is_template_guard(item) and not _is_fresh_template_scan(track, item):
+                # 模板守卫帧间保持：几何同步但不误刷 hits/obs_ts/last_ts。
+                self._apply_same_batch(track, item, ts)
+            else:
+                self._apply(track, item, ts)
             matched_tracks.add(track_index)
             matched_dets.add(det_index)
 
@@ -468,6 +490,20 @@ class MonsterTracker:
                 continue
             alive.append(track)
         self._tracks = alive
+
+
+def _is_template_guard(item: dict) -> bool:
+    return str(item.get("source", "") or "") == "guard_template"
+
+
+def _is_fresh_template_scan(track: MobTrack, item: dict) -> bool:
+    if bool(item.get("template_held", False)):
+        return False
+    try:
+        obs_ts = float(item.get("obs_ts", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return obs_ts > track.obs_ts + 1e-9
 
 
 def _valid(item: dict) -> bool:

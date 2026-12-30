@@ -33,6 +33,31 @@ SKILL_MODE_TEXT = {
 }
 SKILL_MODE_VALUE = {value: key for key, value in SKILL_MODE_TEXT.items()}
 
+GUARD_STATE_TEXT = {
+    "IDLE": "空闲",
+    "CONFIRMING": "确认守卫",
+    "ENGAGING_KILL": "击杀守卫",
+    "EVADING": "规避守卫",
+    "ALERT_PAUSED": "守卫停手",
+    "CLEARING": "清除确认",
+}
+
+GUARD_STRATEGY_TEXT = {
+    "kill_priority": "优先击杀",
+    "evade": "规避",
+    "alert_pause": "停手告警",
+}
+GUARD_STRATEGY_VALUE = {value: key for key, value in GUARD_STRATEGY_TEXT.items()}
+
+GUARD_TIMEOUT_ACTION_TEXT = {
+    "evade": "降级规避",
+    "alert_pause": "降级停手",
+    "resume_patrol": "恢复巡逻",
+}
+GUARD_TIMEOUT_ACTION_VALUE = {
+    value: key for key, value in GUARD_TIMEOUT_ACTION_TEXT.items()
+}
+
 CALIB_PHASE_TEXT = {
     "idle": "空闲",
     "prepare": "准备",
@@ -102,6 +127,35 @@ def skill_mode_label(value: str) -> str:
 def skill_mode_value(value: str) -> str:
     text = str(value).strip()
     return SKILL_MODE_VALUE.get(text, text)
+
+
+def guard_state_label(value: str) -> str:
+    text = str(value or "").strip()
+    return GUARD_STATE_TEXT.get(text.upper(), text)
+
+
+def guard_strategy_label(value: str) -> str:
+    text = str(value or "").strip()
+    lowered = text.lower()
+    return GUARD_STRATEGY_TEXT.get(lowered, text)
+
+
+def guard_strategy_value(value: str) -> str:
+    text = str(value or "").strip()
+    lowered = text.lower()
+    return GUARD_STRATEGY_VALUE.get(text, lowered)
+
+
+def guard_timeout_action_label(value: str) -> str:
+    text = str(value or "").strip()
+    lowered = text.lower()
+    return GUARD_TIMEOUT_ACTION_TEXT.get(lowered, text)
+
+
+def guard_timeout_action_value(value: str) -> str:
+    text = str(value or "").strip()
+    lowered = text.lower()
+    return GUARD_TIMEOUT_ACTION_VALUE.get(text, lowered)
 
 
 def calib_phase_label(value: str) -> str:

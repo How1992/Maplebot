@@ -20,6 +20,12 @@ DEFAULT_EDGE_BLACKLIST_PATH = CONFIG_DIR / "edge_blacklist.json"
 DEFAULT_HARDWARE_PROFILE_PATH = CONFIG_DIR / "hardware_profile.json"
 DEFAULT_PHYSICS_PROFILE_PATH = CONFIG_DIR / "physics_profile.json"
 DEFAULT_CHARACTER_PROFILE_PATH = CONFIG_DIR / "character_profile.json"
+DEFAULT_GUARD_PROFILE_PATH = CONFIG_DIR / "guard_profile.json"
+
+_GUARD_DEFAULT_COMMENT = (
+    "防挂机怪物守卫（Guard Mob）配置。enabled 默认关闭，确认模板/YOLO 类别就绪后再开启；"
+    "guards[] 中的怪物名称、类别、关键词全部按当前模型/地图配置，生产代码不硬编码。"
+)
 
 # 禁用边的身份：与 planner.path_planner.EdgeKey 同构，但本模块保持纯 JSON，不 import 算法层。
 EdgeKeyTuple = tuple[str, int | None, int | None, int | None]
@@ -235,6 +241,62 @@ def edge_key_tuple(key: Iterable[Any]) -> EdgeKeyTuple:
         None if dst is None else int(dst),
         None if rope is None else int(rope),
     )
+
+
+# ---- 防挂机怪物守卫配置（Guard Mob） -------------------------------------
+
+
+def load_guard_profile_ui(path: Path | str | None = None) -> dict[str, Any]:
+    """读取守卫配置并做完整 normalize；保留 ``_comment``，文件缺失回退默认关闭配置。"""
+    from guard_profile import normalize_guard_profile
+
+    target = Path(path) if path is not None else DEFAULT_GUARD_PROFILE_PATH
+    raw = read_json(target, None)
+    if raw is None:
+        normalized = normalize_guard_profile({})
+        normalized["_comment"] = _GUARD_DEFAULT_COMMENT
+        return normalized
+    if not isinstance(raw, dict):
+        raise ValueError("守卫配置顶层必须是 JSON 对象")
+    normalized = normalize_guard_profile(raw)
+    comment = raw.get("_comment")
+    if isinstance(comment, str) and comment.strip():
+        normalized["_comment"] = comment
+    return normalized
+
+
+def save_guard_profile(
+    data: dict[str, Any], path: Path | str | None = None
+) -> Path:
+    """校验并原子写守卫配置；非法类型/枚举/重复 key 抛可读 ValueError。"""
+    from guard_profile import normalize_guard_profile
+
+    if not isinstance(data, dict):
+        raise ValueError("守卫配置必须是 JSON 对象")
+    target = Path(path) if path is not None else DEFAULT_GUARD_PROFILE_PATH
+    existing = read_json(target, {}) or {}
+    comment = data.get("_comment")
+    if not isinstance(comment, str) or not comment.strip():
+        existing_comment = existing.get("_comment") if isinstance(existing, dict) else None
+        comment = existing_comment if isinstance(existing_comment, str) else ""
+    if not comment.strip():
+        default_raw = (
+            read_json(DEFAULT_GUARD_PROFILE_PATH, {})
+            if target.resolve() != DEFAULT_GUARD_PROFILE_PATH.resolve()
+            else {}
+        )
+        default_comment = (
+            default_raw.get("_comment") if isinstance(default_raw, dict) else None
+        )
+        comment = (
+            str(default_comment)
+            if isinstance(default_comment, str) and default_comment.strip()
+            else _GUARD_DEFAULT_COMMENT
+        )
+    normalized = normalize_guard_profile(data)
+    payload: dict[str, Any] = {"_comment": comment}
+    payload.update(normalized)
+    return write_json_atomic(target, payload)
 
 
 # ---- 物理标定结果 ---------------------------------------------------------

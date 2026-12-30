@@ -40,6 +40,7 @@ ACCENT = "#4d9fff"
 SUCCESS = "#3fbf7f"
 WARNING = "#ffb347"
 DANGER = "#ff6b6b"
+GUARD = "#d946ef"
 BORDER_FOCUS = ACCENT
 WHITE = "#ffffff"
 
@@ -118,7 +119,7 @@ EDGE_PUNISHED = "#ffb347"
 OWNER_COLORS = {
     "Safety": "#ff4d4f",
     "Event": "#ffd23f",
-    "Guard": "#c084fc",
+    "Guard": GUARD,
     "Combat": "#ff9f43",
     "Patrol": "#3fbf7f",
     "Override": "#4dd0e1",

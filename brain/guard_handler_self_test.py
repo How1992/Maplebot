@@ -280,6 +280,62 @@ def evade_requires_reposition() -> str:
     return "规避策略：有退路发远离方向键；无退路请求 planner 换平台"
 
 
+def clearing_replay_and_evade_hysteresis() -> str:
+    profile = _profile(
+        confirm_frames=1,
+        clear_grace_sec=1.0,
+        guards=[dict(_profile()["guards"][1], strategy="evade", safe_dist_px=150.0)],
+    )
+    handler = GuardHandler(
+        profile=profile,
+        platform_bounds_provider=lambda _plat: (400.0, 600.0),
+    )
+    guard = _guard("guard_heishan", track_id=3, dx=-80.0)
+    world = _world([guard], wx=450.0)
+    first = handler.update(world, 1.0)
+    if first.state != GuardState.EVADING or first.keys != ("right",):
+        raise AssertionError(f"EVADING 初始应远离守卫向右: {first}")
+    clearing = handler.update(_world([], wx=450.0), 1.1)
+    if clearing.state != GuardState.CLEARING or not clearing.active:
+        raise AssertionError(f"目标消失应进入 CLEARING: {clearing}")
+    # 宽限期内复现：同一帧必须拿到真实 world，按平台边界直接算出方向键。
+    back = handler.update(world, 1.2)
+    if back.state != GuardState.EVADING or back.need_reposition or back.keys != ("right",):
+        raise AssertionError(f"CLEARING 复现 EVADING 当帧应带 world 出方向键: {back}")
+
+    # 兼容旧签名 `_update_clearing(candidates, now)` 不崩溃。
+    handler_old = GuardHandler(
+        profile=profile,
+        platform_bounds_provider=lambda _plat: (400.0, 600.0),
+    )
+    handler_old.update(world, 2.0)
+    handler_old.update(_world([], wx=450.0), 2.1)
+    legacy = handler_old._update_clearing(  # noqa: SLF001
+        handler_old._extract_candidates(world), 2.2  # noqa: SLF001
+    )
+    if legacy.state != GuardState.EVADING:
+        raise AssertionError(f"旧调用签名兼容失败: {legacy}")
+
+    # need_reposition 滞回：≤24 进入，恢复 ≥48 才退出，中间不来回抖动。
+    hyster = GuardHandler(
+        profile=profile,
+        platform_bounds_provider=lambda _plat: (400.0, 600.0),
+    )
+    enter = hyster.update(_world([guard], wx=576.0), 3.0)  # 右侧仅 24px
+    if not enter.need_reposition or enter.keys:
+        raise AssertionError(f"边界 24px 应进入换平台请求: {enter}")
+    hold = hyster.update(_world([guard], wx=570.0), 3.1)  # 30px 滞回区仍保持
+    if not hold.need_reposition or hold.keys:
+        raise AssertionError(f"滞回区不应立刻切回同平台移动: {hold}")
+    exit_ = hyster.update(_world([guard], wx=552.0), 3.2)  # 48px 达到退出阈值
+    if exit_.need_reposition or exit_.keys != ("right",):
+        raise AssertionError(f"恢复 ≥48px 后退回应走同平台方向键: {exit_}")
+    normal = hyster.update(_world([guard], wx=570.0), 3.3)  # 30px 未达进入阈值
+    if normal.need_reposition or normal.keys != ("right",):
+        raise AssertionError(f"未进入滞回态时 30px 可同平台移动: {normal}")
+    return "CLEARING 复现当帧带 world 出方向键；need_reposition 24/48px 滞回生效且兼容旧签名"
+
+
 def reset_after_takeover() -> str:
     profile = _profile(confirm_frames=2)
     handler = GuardHandler(profile=profile)
@@ -351,6 +407,82 @@ def config_validation_and_reload() -> str:
     if not handler.enabled:
         raise AssertionError("热重载重新启用失败")
     return "配置默认值/字段校验/重复 key 拒绝与 Handler 热重载复位正确"
+
+
+def potion_preserves_guard_budget() -> str:
+    class _PotionSafety:
+        mode = "ok"
+
+        def set_attack_busy(self, busy: bool) -> None:
+            del busy
+
+        def update(self, world, now, dt=0.0):
+            del world, now, dt
+            if self.mode == "potion":
+                return False, KeyRequest(("hp_key",), SAFETY, 0.2), "potion:hp"
+            return False, None, "ok"
+
+        def reset(self) -> None:
+            self.mode = "ok"
+
+    safety = _PotionSafety()
+    handler = GuardHandler(
+        profile=_profile(confirm_frames=3, max_engage_sec=1.0)
+    )
+    brain = Brain(
+        combat=_combat_for_guard(False),
+        profile={
+            "brain": {
+                "safety_enabled": True,
+                "event_enabled": False,
+                "combat_enabled": True,
+                "handover_reset_nav": True,
+            }
+        },
+        safety=safety,
+        guard=handler,
+    )
+    world = WorldState(
+        wx=1000.0,
+        wy=300.0,
+        vx=0.0,
+        vy=0.0,
+        eff_x=1000.0,
+        plat_id=1,
+        rope_id=None,
+        monsters=[_target_dict(1, 60.0)],
+    )
+    brain.update(world, 1.0)
+    brain.update(world, 1.1)
+    if handler.state != GuardState.CONFIRMING:
+        raise AssertionError(f"前两帧应处于确认中: {handler.state}")
+    safety.mode = "potion"
+    # 第 3 帧在吃药中完成确认：不得清确认计数，也不得绕开预算计时。
+    engaged = brain.update(world, 1.2)
+    if handler.state != GuardState.ENGAGING_KILL or handler.locked_key != "guard_shield":
+        raise AssertionError(f"吃药帧仍应完成确认并保持锁定: {handler.state_dict()}")
+    if engaged.guard is None or engaged.guard.keys or engaged.combat is not None:
+        raise AssertionError(f"吃药帧应暂缓守卫/战斗发键: {engaged}")
+    if engaged.safety_request is None or engaged.safety_request.keys != ("hp_key",):
+        raise AssertionError(f"吃药帧药键请求丢失: {engaged.safety_request}")
+    budget_until = handler._budget_until  # noqa: SLF001
+    engaged_at = handler._engaged_at  # noqa: SLF001
+    if abs(budget_until - 2.2) > 1e-6:
+        raise AssertionError(f"超时预算起点/时长错误: {budget_until}")
+    later = brain.update(world, 1.8)
+    if handler.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"持续吃药期间不得重置守卫状态: {handler.state_dict()}")
+    if abs(handler._budget_until - budget_until) > 1e-9 or abs(handler._engaged_at - engaged_at) > 1e-9:
+        raise AssertionError("吃药不得重置 max_engage_sec 超时预算")
+    if later.guard is None or abs(later.guard.remaining_sec - 0.4) > 1e-6:
+        raise AssertionError(f"吃药期间剩余预算应继续递减到 0.4s: {later.guard}")
+    if later.guard.keys or later.combat is not None:
+        raise AssertionError(f"吃药期间仍不得发守卫/战斗键: {later}")
+    safety.mode = "ok"
+    timed_out = brain.update(world, 2.3)
+    if handler.state != GuardState.EVADING or timed_out.guard is None or not timed_out.guard.timed_out:
+        raise AssertionError(f"吃药后仍应按原预算 2.2s 触发超时降级: {timed_out}")
+    return "普通吃药仅暂缓当帧发键：确认计数/锁定/预算保持，1.0s 预算到点仍按原时限降级"
 
 
 # ---------------------------------------------------------------------------
@@ -540,21 +672,27 @@ def brain_priority_and_safety_yield() -> str:
         raise AssertionError(f"Guard 应高于常规 Combat: {guard_decision}")
     safety.mode = "potion"
     potion = brain.update(world, 1.1)
-    if potion.owner == "Guard" or potion.safety_request is None:
-        raise AssertionError(f"低血吃药时守卫必须立即让位: {potion}")
+    if potion.safety_request is None or potion.safety_request.keys != ("hp_key",):
+        raise AssertionError(f"低血吃药时药键请求必须保留: {potion}")
     if potion.request is not None and potion.request.keys:
         raise AssertionError(f"吃药当帧守卫/战斗不应继续发按键: {potion.request}")
-    if handler.state != GuardState.IDLE:
-        raise AssertionError(f"吃药让位应清守卫残留状态: {handler.state}")
+    if potion.combat is not None:
+        raise AssertionError(f"吃药暂缓帧不应再驱动 Combat 出招: {potion.combat}")
+    if potion.guard is None or potion.guard.keys or potion.guard.need_reposition:
+        raise AssertionError(f"吃药暂缓帧守卫不得发移动/换平台请求: {potion.guard}")
+    if handler.state != GuardState.ENGAGING_KILL or handler.locked_key != "guard_shield":
+        raise AssertionError(f"普通吃药不得清空守卫锁定/状态: {handler.state_dict()}")
     safety.mode = "stop"
     stopped = brain.update(world, 1.2)
     if stopped.owner != "Safety":
         raise AssertionError(f"Safety 必须高于 Guard: {stopped}")
+    if handler.state != GuardState.IDLE or handler.locked_key:
+        raise AssertionError(f"Safety 真正掌权才应复位守卫: {handler.state_dict()}")
     safety.mode = "ok"
     re_enter = brain.update(world, 1.3)
     if re_enter.owner != "Guard":
         raise AssertionError(f"安全解除后守卫应重新确认并接管: {re_enter}")
-    return "Brain 优先级 Safety > Guard > Combat；低血吃药让位释放按键后恢复重确认"
+    return "Brain 优先级 Safety > Guard > Combat；普通吃药仅暂缓发键且保留守卫锁，Safety 掌权才复位"
 
 
 def perception_and_fusion_metadata() -> str:
@@ -677,6 +815,244 @@ def perception_and_fusion_metadata() -> str:
     if len(guard_targets) != 1 or not guard_targets[0].get("guard_key"):
         raise AssertionError("MonsterTarget 应保留 is_guard/guard_key/guard_priority 元数据")
     return "YOLO 独立类/关键词匹配、空模板静默降级、融合层 active_guards 坐标与置信度快照正确"
+
+
+def template_guard_hold_and_mot_semantics() -> str:
+    from contracts import ObservationPacket, VisionView
+    from perception.guard_recognition import GuardRecognizer
+    from world.monster_fusion import MonsterFusion
+    from world.monster_tracker import MonsterTracker
+
+    profile = _profile(confirm_frames=3, clear_grace_sec=0.5, template_scan_hz=2.0)
+    scan_calls: list[float] = []
+
+    def _template_hook(frame, hook_profile, now):
+        del frame, hook_profile
+        scan_calls.append(float(now))
+        return [
+            {
+                "cls": -1,
+                "name": "谢尔德",
+                "score": 0.82,
+                "bbox": (680.0, 330.0, 720.0, 390.0),
+                "cx": 700.0,
+                "cy": 360.0,
+                "w": 40.0,
+                "h": 60.0,
+                "obs_ts": float(now),
+                "frame_id": int(now * 100.0) + 1,
+                "bridged": False,
+                "state": "live",
+                "is_guard": True,
+                "guard_key": "guard_shield",
+                "guard_priority": 100,
+                "source": "guard_template",
+            }
+        ]
+
+    recognizer = GuardRecognizer(profile=profile, template_matcher=_template_hook)
+    handler = GuardHandler(profile=profile)
+    held_flags: list[bool] = []
+    for index in range(25):  # 2Hz 扫描间隔 0.5s 内连续 25 帧（60Hz 级别）
+        moment = index * 0.02
+        matches = recognizer.template_matches(
+            object(), ts=moment, frame_id=index + 1, now=moment
+        )
+        if not matches:
+            raise AssertionError(f"模板扫描空窗应保持上一帧守卫: frame={index}")
+        held_flags.append(bool(matches[0].get("template_held")))
+        handler.update(_world(matches), moment)
+    if len(scan_calls) != 1:
+        raise AssertionError(f"0.5s 内只应执行一次模板扫描: {scan_calls}")
+    if held_flags[0] or not all(held_flags[1:]):
+        raise AssertionError(f"帧间保持标记错误: {held_flags[:5]}")
+    if handler.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"模板守卫保持后应能完成 confirm_frames 确认: {handler.state}")
+    fresh = recognizer.template_matches(object(), ts=0.5, frame_id=99, now=0.5)
+    if len(scan_calls) != 2 or not fresh or fresh[0].get("template_held"):
+        raise AssertionError(f"到达扫描周期应重新执行模板扫描: {scan_calls} {fresh}")
+    # 离线回放时间基回退不得沿用旧扫描计时卡死节流。
+    rewind = recognizer.template_matches(object(), ts=0.1, frame_id=100, now=0.1)
+    if len(scan_calls) != 3 or not rewind or rewind[0].get("template_held"):
+        raise AssertionError(f"时间基回退应重置节流并重新扫描: {scan_calls}")
+
+    # ---- MonsterTracker same 批次语义 -----------------------------------
+    def _packet(ts: float, frame_id: int, batch_frame_id: int, batch_ts: float, items):
+        packet = ObservationPacket(ts=ts, raw_wx=None, raw_wy=None)
+        packet.vision = VisionView(
+            frame_id=frame_id,
+            batch_ts=batch_ts,
+            batch_frame_id=batch_frame_id,
+            usable_for_attack=True,
+        )
+        packet.yolo_player = {
+            "facing": "right",
+            "feet": (500.0, 400.0),
+            "obs_ts": batch_ts,
+            "frame_id": batch_frame_id,
+            "state": "live",
+            "bridged": False,
+        }
+        packet.monsters = list(items)
+        return packet
+
+    def _mob(obs_ts: float, frame_id: int) -> dict:
+        return {
+            "cls": 0,
+            "name": "普通怪",
+            "score": 0.9,
+            "bbox": (480.0, 330.0, 520.0, 390.0),
+            "cx": 500.0,
+            "cy": 360.0,
+            "w": 40.0,
+            "h": 60.0,
+            "obs_ts": obs_ts,
+            "frame_id": frame_id,
+            "bridged": False,
+            "state": "live",
+        }
+
+    def _tpl(obs_ts: float, frame_id: int, held: bool = False) -> dict:
+        return {
+            "cls": -1,
+            "name": "谢尔德",
+            "score": 0.82,
+            "bbox": (680.0, 330.0, 720.0, 390.0),
+            "cx": 700.0,
+            "cy": 360.0,
+            "w": 40.0,
+            "h": 60.0,
+            "obs_ts": obs_ts,
+            "frame_id": frame_id,
+            "bridged": False,
+            "state": "live",
+            "is_guard": True,
+            "guard_key": "guard_shield",
+            "guard_priority": 100,
+            "source": "guard_template",
+            "template_held": held,
+        }
+
+    tracker = MonsterTracker()
+    tracks = tracker.update(
+        _packet(1.0, 10, 10, 1.0, [_mob(1.0, 10)])
+    )
+    normal_before = next(t for t in tracks if not t.get("is_guard"))
+    if normal_before["hits"] != 1 or abs(normal_before["obs_ts"] - 1.0) > 1e-9:
+        raise AssertionError(f"普通怪初始轨迹错误: {normal_before}")
+    # same 批次复用帧首次出现纯模板守卫：必须建轨，同时不刷新普通怪命中。
+    tracks = tracker.update(
+        _packet(1.05, 15, 10, 1.0, [_mob(1.0, 10), _tpl(1.05, 15, held=False)])
+    )
+    normal = next(t for t in tracks if not t.get("is_guard"))
+    guard = next((t for t in tracks if t.get("is_guard")), None)
+    if guard is None or tracker.created != 2:
+        raise AssertionError(f"same 批次复用帧应给模板守卫建轨: {tracks}")
+    if (
+        normal["hits"] != 1
+        or abs(normal["obs_ts"] - 1.0) > 1e-9
+        or normal["misses"] != 0
+    ):
+        raise AssertionError(f"same 批次不得刷新普通 YOLO 怪统计: {normal}")
+    if (
+        guard["guard_key"] != "guard_shield"
+        or guard["hits"] != 1
+        or abs(guard["obs_ts"] - 1.05) > 1e-9
+    ):
+        raise AssertionError(f"模板守卫新轨元数据错误: {guard}")
+    # 帧间保持副本：几何可同步，但不得把模板守卫 hits/obs_ts 刷成每帧命中。
+    tracks = tracker.update(
+        _packet(1.10, 20, 10, 1.0, [_mob(1.0, 10), _tpl(1.05, 15, held=True)])
+    )
+    normal = next(t for t in tracks if not t.get("is_guard"))
+    guard = next(t for t in tracks if t.get("is_guard"))
+    if normal["hits"] != 1 or abs(normal["obs_ts"] - 1.0) > 1e-9:
+        raise AssertionError(f"same 保持帧不得刷新普通怪: {normal}")
+    if guard["hits"] != 1 or abs(guard["obs_ts"] - 1.05) > 1e-9:
+        raise AssertionError(f"模板保持帧不得刷新模板守卫命中统计: {guard}")
+    fused = MonsterFusion().resolve(
+        WorldState(
+            wx=1000.0,
+            wy=500.0,
+            vx=0.0,
+            vy=0.0,
+            eff_x=1000.0,
+            plat_id=3,
+            rope_id=None,
+        ),
+        _packet(1.10, 20, 10, 1.0, [_mob(1.0, 10), _tpl(1.05, 15, held=True)]),
+        tracks,
+    )
+    if len(fused.active_guards) != 1 or fused.active_guards[0]["guard_key"] != "guard_shield":
+        raise AssertionError(f"模板守卫应安全透传到融合层 active_guards: {fused.active_guards}")
+    # 新 YOLO 批次中的帧间保持项：普通怪正常刷新，模板守卫仍只同步几何。
+    tracks = tracker.update(
+        _packet(1.15, 21, 11, 1.15, [_mob(1.15, 11), _tpl(1.05, 15, held=True)])
+    )
+    normal = next(t for t in tracks if not t.get("is_guard"))
+    guard = next(t for t in tracks if t.get("is_guard"))
+    if normal["hits"] != 2 or abs(normal["obs_ts"] - 1.15) > 1e-9:
+        raise AssertionError(f"新批次普通怪应正常刷新: {normal}")
+    if guard["hits"] != 1 or abs(guard["obs_ts"] - 1.05) > 1e-9:
+        raise AssertionError(f"新批次中的模板保持项不应刷新守卫 hits/obs_ts: {guard}")
+    tracks = tracker.update(
+        _packet(1.60, 26, 12, 1.60, [_mob(1.60, 26), _tpl(1.60, 26, held=False)])
+    )
+    guard = next(t for t in tracks if t.get("is_guard"))
+    if guard["hits"] != 2 or abs(guard["obs_ts"] - 1.60) > 1e-9:
+        raise AssertionError(f"模板真实新扫描应刷新守卫轨迹: {guard}")
+    return "模板 2Hz 帧间保持支撑 3 帧确认；same 批次可建模板轨且普通 YOLO 统计不被误刷"
+
+
+def template_reload_auto_matcher() -> str:
+    import os
+    import tempfile
+
+    import cv2
+    import numpy as np
+
+    from perception.guard_recognition import GuardRecognizer, GuardTemplateMatcher
+
+    rule = dict(
+        _profile()["guards"][0],
+        template_paths=["assets/templates/guard/__missing__.png"],
+    )
+    recognizer = GuardRecognizer(profile=_profile(enabled=False, guards=[rule]))
+    if recognizer._template_matcher is not None:  # noqa: SLF001
+        raise AssertionError("关闭状态下初始化不应自动创建模板匹配器")
+    recognizer.reload(profile=_profile(enabled=True, guards=[rule]))
+    if not isinstance(recognizer._template_matcher, GuardTemplateMatcher):  # noqa: SLF001
+        raise AssertionError("关→开热重载且存在 template_paths 时应自动实例化 GuardTemplateMatcher")
+    if recognizer.state()["template_available"]:
+        raise AssertionError("模板文件不存在时 template_available 应为 false")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "guard.png")
+        tile = np.zeros((8, 8), dtype=np.uint8)
+        tile[2:6, 2:6] = 255
+        if not cv2.imwrite(path, tile):
+            raise AssertionError("测试模板图写入失败")
+        recognizer.reload(
+            profile=_profile(
+                enabled=True,
+                guards=[dict(rule, template_paths=[path])],
+            )
+        )
+        if not recognizer.state()["template_available"]:
+            raise AssertionError("热重载后应加载到非空模板")
+        recognizer.reload(
+            profile=_profile(
+                enabled=True,
+                guards=[dict(rule, template_paths=[])],
+            )
+        )
+        if recognizer.state()["template_available"]:
+            raise AssertionError("移除 template_paths 后应置为惰性空模板")
+        recognizer.reload(
+            profile=_profile(enabled=False, guards=[dict(rule, template_paths=[path])])
+        )
+        if recognizer.enabled or recognizer.state()["template_available"]:
+            raise AssertionError("关闭后模板匹配器应保持惰性不可用")
+    return "关→开热重载自动补建 GuardTemplateMatcher；关闭/移除模板后保持惰性"
 
 
 def runtime_override_resets_guard() -> str:
@@ -857,12 +1233,30 @@ def runtime_override_resets_guard() -> str:
         clock=clock,
     )
     packet = ObservationPacket(ts=0.0, raw_wx=None, raw_wy=None)
+    cleared_priorities: list[int] = []
+    original_clear = runtime.arbiter.clear_priority
+
+    def _spy_clear(priority: int) -> None:
+        cleared_priorities.append(int(priority))
+        original_clear(priority)
+
+    runtime.arbiter.clear_priority = _spy_clear  # type: ignore[method-assign]
     try:
         runtime._paused = False
         runtime._running = True
         runtime._tick(packet)
         if handler.state != GuardState.ENGAGING_KILL:
             raise AssertionError(f"守卫激活应接管: {handler.state}")
+        if COMBAT not in cleared_priorities:
+            raise AssertionError(
+                f"ENGAGING_KILL 切入临时路线前必须清理 COMBAT 残留: {cleared_priorities}"
+            )
+        diagnostic = runtime.guard_state()
+        for field in ("error", "template_available", "rules_count"):
+            if field not in diagnostic:
+                raise AssertionError(f"guard_state 缺少诊断字段 {field}: {diagnostic}")
+        if diagnostic["error"] != "" or diagnostic["rules_count"] != 2:
+            raise AssertionError(f"guard_state 诊断摘要错误: {diagnostic}")
         updates_before_override = navigator.updates
         runtime.arbiter.acquire_override(1.0)
         runtime._tick(packet)
@@ -886,12 +1280,16 @@ TESTS = (
     ("multi_priority", multi_guard_priority_lock),
     ("timeout_downgrade", timeout_downgrade_and_cooldown),
     ("evade_reposition", evade_requires_reposition),
+    ("clearing_evade_hysteresis", clearing_replay_and_evade_hysteresis),
     ("reset_after_takeover", reset_after_takeover),
     ("disabled_snapshot", disabled_and_active_guards_snapshot),
     ("config_reload", config_validation_and_reload),
+    ("potion_budget", potion_preserves_guard_budget),
     ("combat_mobility", combat_guard_focus_and_mobility),
     ("brain_priority", brain_priority_and_safety_yield),
     ("perception_fusion", perception_and_fusion_metadata),
+    ("template_hold_mot", template_guard_hold_and_mot_semantics),
+    ("template_reload", template_reload_auto_matcher),
     ("runtime_override", runtime_override_resets_guard),
 )
 

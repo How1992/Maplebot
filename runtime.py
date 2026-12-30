@@ -866,8 +866,30 @@ class BotRuntime:
     def guard_state(self) -> dict:
         handler = self._guard_handler
         if handler is None:
-            return {"enabled": False, "state": "IDLE", "error": self.guard_error}
-        return handler.state_dict()
+            state = {"enabled": False, "state": "IDLE"}
+        else:
+            state = dict(handler.state_dict())
+        state["error"] = self.guard_error
+        vision = getattr(self._engine, "vision", None)
+        recognizer = getattr(vision, "guard_recognizer", None) if vision is not None else None
+        info: dict = {}
+        if recognizer is not None:
+            getter = getattr(recognizer, "state", None)
+            if callable(getter):
+                try:
+                    info = getter() or {}
+                except Exception as exc:
+                    if not state["error"]:
+                        state["error"] = f"{type(exc).__name__}: {exc}"
+        if info:
+            state["template_available"] = bool(info.get("template_available", False))
+            state["rules_count"] = int(info.get("rules", 0) or 0)
+        else:
+            profile = getattr(handler, "profile", {}) if handler is not None else {}
+            guards = profile.get("guards") if isinstance(profile, dict) else ()
+            state["template_available"] = False
+            state["rules_count"] = len(guards or ())
+        return state
 
     def capture_geometry(self) -> dict | None:
         """当前采集几何（窗口自动定位后 frame_origin 动态变化），采集源不支持时为 None。"""
@@ -1919,6 +1941,17 @@ class BotRuntime:
 
     def _reload_guard(self) -> None:
         """热重载 guard_profile.json：更新状态机与视觉守卫识别适配层。"""
+        old_handler = self._guard_handler
+        old_enabled = bool(getattr(old_handler, "enabled", False))
+        old_profile = (
+            old_handler.profile
+            if old_handler is not None and hasattr(old_handler, "profile")
+            else None
+        )
+        old_state = getattr(old_handler, "state", None) if old_handler is not None else None
+        guard_was_active = bool(self._guard_route_active) or (
+            old_state is not None and old_state != GuardState.IDLE
+        )
         try:
             if self._guard_handler is None:
                 self._guard_handler = GuardHandler(
@@ -1934,6 +1967,18 @@ class BotRuntime:
         except Exception as exc:
             self.guard_error = f"{type(exc).__name__}: {exc}"
             raise
+        new_handler = self._guard_handler
+        new_enabled = bool(getattr(new_handler, "enabled", False))
+        new_profile = (
+            new_handler.profile
+            if new_handler is not None and hasattr(new_handler, "profile")
+            else None
+        )
+        runtime_impact = (
+            guard_was_active
+            or old_enabled != new_enabled
+            or (new_enabled and old_profile != new_profile)
+        )
         self._guard_route_active = False
         self._guard_route_kind = ""
         self._guard_escape_retry_until = 0.0
@@ -1948,7 +1993,8 @@ class BotRuntime:
                 reload_fn(profile_path=self._guard_profile_path)
             except Exception as exc:
                 self.guard_error = f"{type(exc).__name__}: {exc}"
-        self._navigator.reset_transient_state_on_resume(self._clock())
+        if runtime_impact:
+            self._navigator.reset_transient_state_on_resume(self._clock())
         self.command_log.append("reload_guard")
 
     def _reload_safety(self) -> None:
@@ -4151,19 +4197,24 @@ class BotRuntime:
             and combat_decision is not None
             and not combat_decision.active
             and guard.target is not None
+            and getattr(world, "plat_id", None) is not None
+            and getattr(world, "rope_id", None) is None
         )
         if not (keep_evade_route or keep_chase_route):
             self._clear_guard_route()
-        if (
-            keep_evade_route
-            and self._tick_guard_reposition(packet, world, guard, now, dt, kind="evade")
-        ):
-            return
-        if (
-            keep_chase_route
-            and self._tick_guard_reposition(packet, world, guard, now, dt, kind="chase")
-        ):
-            return
+        if keep_evade_route:
+            self._arbiter.clear_priority(COMBAT)
+            if self._tick_guard_reposition(
+                packet, world, guard, now, dt, kind="evade"
+            ):
+                return
+        if keep_chase_route:
+            # 清掉上一帧 COMBAT 残留请求，避免压住临时路线的 NAV 发键。
+            self._arbiter.clear_priority(COMBAT)
+            if self._tick_guard_reposition(
+                packet, world, guard, now, dt, kind="chase"
+            ):
+                return
         request = decision.request
         if guard.state == GuardState.ENGAGING_KILL and combat_decision is not None:
             if request is None:

@@ -57,10 +57,12 @@ from ui_tools.calibration import CalibrationSession, load_calibration_params
 from ui_tools.commands import CommandInbox
 from ui_tools.config_io import (
     load_edge_blacklist,
+    load_guard_profile_ui,
     load_hardware_profile,
     load_map_waypoints,
     read_json,
     save_edge_blacklist,
+    save_guard_profile,
     save_hardware_profile,
     save_map_waypoints,
     save_physics_profile,
@@ -782,10 +784,10 @@ def control_panel_offscreen() -> str:
         )
         panel.show()
         app.processEvents()
-        if panel.tabs.count() != 4:
-            raise AssertionError(f"应构建 4 个分组 Tab，实际 {panel.tabs.count()}")
+        if panel.tabs.count() != 5:
+            raise AssertionError(f"应构建 5 个分组 Tab，实际 {panel.tabs.count()}")
         tab_texts = [panel.tabs.tabText(index) for index in range(panel.tabs.count())]
-        if tab_texts != ["打怪", "地图", "安全", "系统"]:
+        if tab_texts != ["打怪", "地图", "安全", "守卫", "系统"]:
             raise AssertionError(f"分组 Tab 名称不符: {tab_texts}")
         if panel._system_tabs.count() != 4:
             raise AssertionError(f"系统子 Tab 应为 4 个，实际 {panel._system_tabs.count()}")
@@ -1014,7 +1016,7 @@ def control_panel_offscreen() -> str:
         if "Buff 状态" not in panel._buff_status.text() or "test_buff" not in panel._buff_status.text():
             raise AssertionError(f"Buff 状态未刷新: {panel._buff_status.text()}")
         panel.close()
-    return "4 分组 Tab（打怪/地图/安全/系统）、航点/禁用边/惩罚表/测键/配置保存/标定应用/Buff 配置与指令投递全部生效"
+    return "5 分组 Tab（打怪/地图/安全/守卫/系统）、航点/禁用边/惩罚表/测键/配置保存/标定应用/Buff 配置与指令投递全部生效"
 
 
 # ---------------------------------------------------------------------------
@@ -1040,8 +1042,8 @@ def hud_panel_and_render_toggle() -> str:
         penalty_provider=lambda: {},
     )
     try:
-        if window.panel.tabs.count() != 4:
-            raise AssertionError("HUD 未挂载四分组配置面板")
+        if window.panel.tabs.count() != 5:
+            raise AssertionError("HUD 未挂载五分组配置面板")
         if window.panel_toggle_button is None:
             raise AssertionError("HUD 缺少右侧面板折叠开关按钮")
         window._toggle_panel_collapsed(True)
@@ -2307,9 +2309,9 @@ def ui_layout_modernized() -> str:
         panel.show()
         app.processEvents()
         try:
-            if panel.tabs.count() != 4:
-                raise AssertionError(f"面板应为 4 个分组 Tab: {panel.tabs.count()}")
-            if [panel.tabs.tabText(i) for i in range(4)] != ["打怪", "地图", "安全", "系统"]:
+            if panel.tabs.count() != 5:
+                raise AssertionError(f"面板应为 5 个分组 Tab: {panel.tabs.count()}")
+            if [panel.tabs.tabText(i) for i in range(5)] != ["打怪", "地图", "安全", "守卫", "系统"]:
                 raise AssertionError("分组 Tab 文案不符")
             if panel._system_tabs.count() != 4:
                 raise AssertionError("系统子 Tab 应为 4 个")
@@ -2414,7 +2416,7 @@ def ui_layout_modernized() -> str:
         finally:
             window.close()
             app.processEvents()
-    return "4 分组 Tab / 技能主表+详情编辑 / Buff 复选启用 / 可折叠高级区 / 吸底保存条 / 统一顶栏底栏与右栏折叠全部正常"
+    return "5 分组 Tab / 技能主表+详情编辑 / Buff 复选启用 / 可折叠高级区 / 吸底保存条 / 统一顶栏底栏与右栏折叠全部正常"
 
 
 def teleport_ui_settings() -> str:
@@ -2544,8 +2546,13 @@ def clustering_ui_and_runtime() -> str:
         app.processEvents()
         try:
             fields = panel._cluster_fields
-            if not fields["enabled"].isChecked():
-                raise AssertionError("combat_profile 默认启用聚怪时 UI 应勾选启用")
+            if fields["enabled"].isChecked() != bool(
+                (read_json(root / "combat_profile.json", {}) or {})
+                .get("combat", {})
+                .get("clustering", {})
+                .get("enabled", False)
+            ):
+                raise AssertionError("聚怪启用勾选状态应与 combat_profile 默认配置一致")
             if fields["target_names"].text().strip():
                 raise AssertionError("默认适配所有怪物时名称白名单应为空")
             # 非法的上下界：阻止保存且不投递热重载
@@ -2611,6 +2618,367 @@ def clustering_ui_and_runtime() -> str:
             panel.close()
             app.processEvents()
     return "聚怪参数载入/校验/保存，聚怪与瞬移运行态标签随只读快照刷新正确"
+
+
+def guard_panel_and_preview() -> str:
+    """守卫 Tab：配置读写/校验/热重载、诊断卡片、顶栏胶囊与预览高亮离屏冒烟。"""
+    import numpy as np
+
+    from ui_tools.labels import guard_state_label, guard_strategy_label
+    from ui_tools.theme import OWNER_COLORS
+
+    app = _app()
+    source_path = _ROOT / "config" / "guard_profile.json"
+    source_text = source_path.read_text(encoding="utf-8")
+    source_raw = json.loads(source_text)
+    source_comment = str(source_raw.get("_comment") or "")
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        (root / "guard_profile.json").write_text(source_text, encoding="utf-8")
+        commands: list[tuple[str, dict]] = []
+        snapshot = _snapshot()
+        panel = ControlPanel(
+            snapshot_provider=lambda: snapshot,
+            command_sink=lambda kind, payload: commands.append((kind, payload)),
+            penalty_provider=lambda: {},
+            config_dir=root,
+        )
+        panel.show()
+        app.processEvents()
+        try:
+            tab_texts = [panel.tabs.tabText(i) for i in range(panel.tabs.count())]
+            if panel.tabs.count() != 5 or "守卫" not in tab_texts:
+                raise AssertionError(f"配置面板应包含守卫 Tab: {tab_texts}")
+            if panel._guard_rules_table.rowCount() != 2:
+                raise AssertionError(
+                    f"默认 guard_profile 应载入 2 条规则: {panel._guard_rules_table.rowCount()}"
+                )
+            if panel._guard_fields["confirm_frames"].value() != 3:
+                raise AssertionError("默认 confirm_frames 未正确载入")
+            if "谢尔德" not in panel._guard_detail_fields["yolo_classes"].text():
+                raise AssertionError(
+                    f"选中首行应载入 detail: {panel._guard_detail_fields['yolo_classes'].text()}"
+                )
+
+            panel._add_guard_rule()
+            app.processEvents()
+            row = panel._guard_rules_table.rowCount() - 1
+            if panel._guard_rules_table.item(row, 0).text() != "new_guard":
+                raise AssertionError("添加规则默认行错误")
+            table = panel._guard_rules_table
+            table.item(row, 0).setText("guard_test")
+            table.item(row, 1).setText("测试守卫")
+            table.item(row, 2).setText("77")
+            table.item(row, 3).setText("evade")
+            table.item(row, 4).setText("aoe_only")
+            table.item(row, 5).setText("220")
+            table.item(row, 6).setText("alert_pause")
+            panel._guard_detail_fields["yolo_classes"].setText("测试怪, test_guard")
+            panel._guard_detail_fields["match_keywords"].setText("测试, guard")
+            panel._guard_detail_fields["template_paths"].setText(
+                "assets/templates/guard/test.png"
+            )
+            panel._guard_fields["enabled"].setChecked(True)
+            panel._guard_fields["template_threshold"].setValue(0.82)
+            before_save = len(commands)
+            panel._guard_save_button.click()
+            app.processEvents()
+            if ("reload_guard", {}) not in commands[before_save:]:
+                raise AssertionError(f"保存守卫未投递 reload_guard: {commands[before_save:]}")
+            raw_saved = read_json(root / "guard_profile.json", {}) or {}
+            if raw_saved.get("_comment") != source_comment:
+                raise AssertionError("保存守卫配置未保留 _comment")
+            if any(path.suffix == ".tmp" for path in root.iterdir()):
+                raise AssertionError("原子写后残留临时文件")
+            saved = load_guard_profile_ui(root / "guard_profile.json")
+            if saved.get("enabled") is not True or abs(saved["template_threshold"] - 0.82) > 1e-6:
+                raise AssertionError(f"守卫全局参数未正确保存: {saved}")
+            test_rule = next(
+                (item for item in saved["guards"] if item["key"] == "guard_test"), None
+            )
+            if test_rule is None:
+                raise AssertionError(f"新增规则未落盘: {saved['guards']}")
+            if (
+                test_rule["display_name"] != "测试守卫"
+                or test_rule["priority"] != 77
+                or test_rule["strategy"] != "evade"
+                or test_rule["prefer_skill_mode"] != "aoe_only"
+                or abs(test_rule["safe_dist_px"] - 220.0) > 1e-6
+                or test_rule["on_timeout"] != "alert_pause"
+                or test_rule["yolo_classes"] != ["测试怪", "test_guard"]
+                or test_rule["match_keywords"] != ["测试", "guard"]
+                or test_rule["template_paths"] != ["assets/templates/guard/test.png"]
+            ):
+                raise AssertionError(f"规则字段保存错误: {test_rule}")
+
+            # 非法 strategy：拦截并保留磁盘旧配置
+            table.item(row, 3).setText("bad_strategy")
+            before_bad = len(commands)
+            panel._guard_save_button.click()
+            app.processEvents()
+            if "strategy" not in panel.status.text():
+                raise AssertionError(f"非法 strategy 未提示: {panel.status.text()}")
+            if len(commands) != before_bad:
+                raise AssertionError("非法 strategy 不应投递 reload_guard")
+            unchanged = read_json(root / "guard_profile.json", {}) or {}
+            if unchanged["guards"][-1]["strategy"] != "evade":
+                raise AssertionError("非法保存覆盖了磁盘旧配置")
+            table.item(row, 3).setText("evade")
+
+            # 重复 key：拦截且不落盘
+            panel._add_guard_rule()
+            app.processEvents()
+            dup_row = table.rowCount() - 1
+            table.item(dup_row, 0).setText("guard_test")
+            panel._guard_save_button.click()
+            app.processEvents()
+            if "重复" not in panel.status.text():
+                raise AssertionError(f"重复 key 未提示: {panel.status.text()}")
+            if len(commands) != before_bad:
+                raise AssertionError("重复 key 不应投递 reload_guard")
+            table.setCurrentCell(dup_row, 0)
+            app.processEvents()
+            panel._delete_guard_rule()
+            app.processEvents()
+            if table.rowCount() != 3:
+                raise AssertionError(f"删除重复行后行数错误: {table.rowCount()}")
+
+            # 重新加载：放弃未保存修改
+            panel._guard_fields["template_threshold"].setValue(0.5)
+            panel._guard_reload_button.click()
+            app.processEvents()
+            if abs(panel._guard_fields["template_threshold"].value() - 0.82) > 1e-6:
+                raise AssertionError(
+                    f"重新加载未恢复磁盘值: {panel._guard_fields['template_threshold'].value()}"
+                )
+
+            # 删除测试规则并再次保存
+            for index in range(table.rowCount()):
+                item = table.item(index, 0)
+                if item is not None and item.text() == "guard_test":
+                    table.setCurrentCell(index, 0)
+                    break
+            app.processEvents()
+            panel._delete_guard_rule()
+            app.processEvents()
+            panel._guard_save_button.click()
+            app.processEvents()
+            saved_after_delete = load_guard_profile_ui(root / "guard_profile.json")
+            if any(item["key"] == "guard_test" for item in saved_after_delete["guards"]):
+                raise AssertionError("删除规则后仍残留在配置中")
+            if len(saved_after_delete["guards"]) != 2:
+                raise AssertionError(
+                    f"删除规则后应保留 2 条默认规则: {len(saved_after_delete['guards'])}"
+                )
+
+            # config_io 直接校验非法输入
+            bad_path = root / "bad_guard.json"
+            for payload in (
+                {"enabled": True, "guards": [{"key": "x", "strategy": "bad"}]},
+                {"enabled": True, "guards": [{"key": "x"}, {"key": "x"}]},
+            ):
+                try:
+                    save_guard_profile(payload, bad_path)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError(f"save_guard_profile 应拒绝非法输入: {payload}")
+            if bad_path.exists():
+                raise AssertionError("校验失败不应写出配置文件")
+
+            if (
+                guard_state_label("ENGAGING_KILL") != "击杀守卫"
+                or guard_state_label("EVADING") != "规避守卫"
+                or guard_state_label("ALERT_PAUSED") != "守卫停手"
+                or guard_strategy_label("kill_priority") != "优先击杀"
+            ):
+                raise AssertionError("守卫状态/策略中文标签映射错误")
+
+            # 运行态诊断卡片：只读快照刷新
+            diag_guard = {
+                "enabled": True,
+                "state": "ENGAGING_KILL",
+                "guard_key": "guard_shield",
+                "display_name": "谢尔德",
+                "track_id": 7,
+                "elapsed_sec": 12.3,
+                "remaining_sec": 5.7,
+                "cleared_count": 2,
+                "timeout_count": 1,
+                "last_reason": "engage_kill",
+                "template_available": True,
+                "error": "",
+                "rules_count": 2,
+            }
+            active_guard = {
+                "guard_key": "guard_shield",
+                "display_name": "谢尔德",
+                "name": "谢尔德",
+                "track_id": 7,
+                "score": 0.91,
+                "bbox": (120.0, 80.0, 180.0, 180.0),
+                "attackable": True,
+            }
+            diag_snapshot = replace(
+                snapshot,
+                control_owner="Guard",
+                runtime={"guard": diag_guard},
+                world=replace(snapshot.world, active_guards=[active_guard]),
+            )
+            panel.refresh(diag_snapshot)
+            app.processEvents()
+            labels = panel._guard_diag_labels
+            if "击杀守卫" not in labels["state"].text() or "ENGAGING_KILL" not in labels["state"].text():
+                raise AssertionError(f"诊断卡状态未刷新: {labels['state'].text()}")
+            if "谢尔德" not in labels["target"].text() or "#7" not in labels["target"].text():
+                raise AssertionError(f"诊断卡目标未刷新: {labels['target'].text()}")
+            if "12.3" not in labels["budget"].text() or "5.7" not in labels["budget"].text():
+                raise AssertionError(f"诊断卡预算未刷新: {labels['budget'].text()}")
+            if "2" not in labels["counts"].text() or "1" not in labels["counts"].text():
+                raise AssertionError(f"诊断卡计数未刷新: {labels['counts'].text()}")
+            if "engage_kill" not in labels["reason"].text():
+                raise AssertionError(f"诊断卡原因未刷新: {labels['reason'].text()}")
+            if "模板 可用" not in labels["health"].text():
+                raise AssertionError(f"诊断卡模板状态未刷新: {labels['health'].text()}")
+            err_guard = dict(diag_guard, template_available=False, error="模板加载失败")
+            panel.refresh(replace(diag_snapshot, runtime={"guard": err_guard}))
+            app.processEvents()
+            if "模板加载失败" not in labels["health"].text() or "模板 不可用" not in labels["health"].text():
+                raise AssertionError(f"诊断卡错误状态未刷新: {labels['health'].text()}")
+        finally:
+            panel.close()
+            app.processEvents()
+
+        # HUD：Guard 胶囊、掌权徽章与预览守卫高亮（is_guard + active_guards 两条路径）
+        frame = np.full((360, 640, 3), 36, dtype=np.uint8)
+        guard_monster = {
+            "track_id": 7,
+            "cls": 30,
+            "name": "谢尔德",
+            "score": 0.91,
+            "bbox": (120.0, 80.0, 180.0, 180.0),
+            "cx": 150.0,
+            "cy": 130.0,
+            "dx": 50.0,
+            "dy": 70.0,
+            "distance": 86.0,
+            "attackable": True,
+            "extrapolated": False,
+            "state": "live",
+            "is_guard": True,
+            "guard_key": "guard_shield",
+            "guard_priority": 100,
+            "gate_reason": "",
+            "misses": 0,
+        }
+        normal_monster = {
+            "track_id": 8,
+            "cls": 0,
+            "name": "普通怪",
+            "score": 0.88,
+            "bbox": (260.0, 80.0, 310.0, 180.0),
+            "cx": 285.0,
+            "cy": 130.0,
+            "dx": 185.0,
+            "dy": 70.0,
+            "distance": 198.0,
+            "attackable": True,
+            "extrapolated": False,
+            "state": "live",
+            "is_guard": False,
+            "gate_reason": "",
+            "misses": 0,
+        }
+        guard_runtime = {
+            "enabled": True,
+            "state": "ENGAGING_KILL",
+            "guard_key": "guard_shield",
+            "display_name": "谢尔德",
+            "track_id": 7,
+            "elapsed_sec": 12.3,
+            "remaining_sec": 5.7,
+            "cleared_count": 2,
+            "timeout_count": 1,
+            "last_reason": "engage_kill",
+            "template_available": True,
+            "error": "",
+            "rules_count": 2,
+        }
+        guard_snapshot = replace(
+            snapshot,
+            control_owner="Guard",
+            frame_size=(640, 360),
+            runtime={"guard": guard_runtime},
+            world=replace(
+                snapshot.world,
+                monsters=[guard_monster, normal_monster],
+                active_guards=[
+                    {
+                        "guard_key": "guard_shield",
+                        "display_name": "谢尔德",
+                        "name": "谢尔德",
+                        "track_id": 7,
+                        "score": 0.91,
+                        "bbox": (120.0, 80.0, 180.0, 180.0),
+                        "attackable": True,
+                    },
+                    {
+                        "guard_key": "guard_heishan",
+                        "display_name": "黑山老妖",
+                        "name": "黑山老妖",
+                        "track_id": 9,
+                        "score": 0.88,
+                        "bbox": (420.0, 120.0, 500.0, 220.0),
+                        "attackable": True,
+                    },
+                ],
+            ),
+        )
+        window = HudWindow(
+            snapshot_provider=lambda: guard_snapshot,
+            topology_provider=lambda map_id: None,
+            compiled_provider=lambda map_id: None,
+            frame_provider=lambda: frame,
+            command_sink=lambda kind, payload: None,
+            penalty_provider=lambda: {},
+            config_dir=root,
+        )
+        window.show()
+        app.processEvents()
+        try:
+            window.tabs.setCurrentIndex(1)
+            window.refresh_once()
+            window.panel.refresh(guard_snapshot)
+            app.processEvents()
+            run_items = window.run_label.items()
+            guard_items = [
+                (text, color)
+                for text, color in run_items
+                if text.startswith("守卫:谢尔德")
+            ]
+            if not guard_items or "12.3s" not in guard_items[0][0]:
+                raise AssertionError(f"顶栏缺少守卫活跃胶囊: {run_items}")
+            if guard_items[0][1].name().lower() != OWNER_COLORS["Guard"].lower():
+                raise AssertionError(
+                    f"守卫胶囊配色未使用品红/紫红令牌: {guard_items[0][1].name()} != {OWNER_COLORS['Guard']}"
+                )
+            if "守卫处置" not in window.panel._owner_label.text():
+                raise AssertionError(f"顶栏掌权未显示守卫: {window.panel._owner_label.text()}")
+            if "击杀守卫" not in window.panel._guard_diag_labels["state"].text():
+                raise AssertionError("HUD 面板守卫诊断未刷新")
+            for mode in ("compact", "debug"):
+                window.vision_canvas.set_view_mode(mode)
+                window.vision_canvas.set_state(guard_snapshot, frame)
+                app.processEvents()
+                pix = window.vision_canvas.grab()
+                if pix.isNull() or pix.width() <= 0:
+                    raise AssertionError(f"守卫预览高亮离屏绘制失败: mode={mode}")
+            if window.grab().isNull():
+                raise AssertionError("含守卫快照的 HUD 整体离屏渲染失败")
+        finally:
+            window.close()
+            app.processEvents()
+    return "守卫 Tab 配置增删改/校验/原子写/热重载/重新加载、诊断卡片、顶栏守卫胶囊与预览高亮全部通过"
 
 
 def runtime_teleport_cooldown_sync() -> str:
@@ -2683,6 +3051,7 @@ _TESTS = (
     ("ui_layout", ui_layout_modernized),
     ("teleport_ui", teleport_ui_settings),
     ("feature_ui", clustering_ui_and_runtime),
+    ("guard_ui", guard_panel_and_preview),
     ("edge_hit", _point_segment_distance),
     ("theme_contrast", theme_contrast),
 )

@@ -34,6 +34,9 @@ from logbus import INFO, WARN, get_bus
 
 _LOG = get_bus()
 SOURCE = "guard"
+# EVADING 无退路判定滞回：≤24px 进入换平台请求，恢复到 ≥48px 才切回同平台移动。
+_EVADE_REPOSITION_ENTER_PX = 24.0
+_EVADE_REPOSITION_EXIT_PX = 48.0
 
 
 class GuardState(str, Enum):
@@ -136,6 +139,7 @@ class GuardHandler:
         self.last_clear_elapsed: float | None = None
         self.last_clear_key = ""
         self._last_update_at = 0.0
+        self._evade_reposition_active = False
 
     # ---- 只读状态 -------------------------------------------------------
 
@@ -232,6 +236,7 @@ class GuardHandler:
         self._clear_started_at = 0.0
         self._clearing_from = None
         self._timed_out = False
+        self._evade_reposition_active = False
         self._cooldown_until.clear()
         self._last_decision = GuardDecision(False, GuardState.IDLE, "reset", elapsed_sec=0.0)
         self._last_update_at = moment
@@ -263,7 +268,7 @@ class GuardHandler:
         if self._state in (GuardState.IDLE, GuardState.CONFIRMING):
             return self._update_confirming(candidates, world, moment)
         if self._state == GuardState.CLEARING:
-            return self._update_clearing(candidates, moment)
+            return self._update_clearing(candidates, world, moment)
         return self._update_active(candidates, world, moment)
 
     # ---- 候选提取 -------------------------------------------------------
@@ -454,6 +459,7 @@ class GuardHandler:
         self._clear_started_at = 0.0
         self._clearing_from = None
         self._timed_out = False
+        self._evade_reposition_active = False
         if rule.strategy == "kill_priority":
             self._state = GuardState.ENGAGING_KILL
         elif rule.strategy == "evade":
@@ -544,7 +550,22 @@ class GuardHandler:
             return self._evade_decision(found, world, now)
         return self._active_decision(found, world, now, reason="alert_pause")
 
-    def _update_clearing(self, candidates: list[dict], now: float) -> GuardDecision:
+    def _update_clearing(
+        self,
+        candidates: list[dict],
+        world: WorldState | None = None,
+        now: float | None = None,
+    ) -> GuardDecision:
+        # 兼容旧签名 ``_update_clearing(candidates, now)``；新调用必须带真实 world，
+        # 这样 CLEARING 宽限期内目标复现时 EVADING 当帧即可按平台边界出方向键。
+        if now is None:
+            if isinstance(world, (int, float)):
+                now = float(world)
+                world = None
+            else:
+                now = float(self._last_update_at)
+        else:
+            now = float(now)
         identity = self._locked_identity
         found = self._find_identity(candidates, identity) if identity is not None else None
         if found is not None:
@@ -562,12 +583,12 @@ class GuardHandler:
                 and self._budget_until > 0.0
                 and now >= self._budget_until - 1e-9
             ):
-                return self._handle_timeout(found, None, now)
+                return self._handle_timeout(found, world, now)
             if self._state == GuardState.ENGAGING_KILL:
-                return self._active_decision(found, None, now, reason="engage_kill")
+                return self._active_decision(found, world, now, reason="engage_kill")
             if self._state == GuardState.EVADING:
-                return self._evade_decision(found, None, now)
-            return self._active_decision(found, None, now, reason="alert_pause")
+                return self._evade_decision(found, world, now)
+            return self._active_decision(found, world, now, reason="alert_pause")
         elapsed = max(0.0, now - self._clear_started_at)
         if elapsed >= self._clear_grace_sec - 1e-9:
             return self._finish_cleared(now)
@@ -707,6 +728,7 @@ class GuardHandler:
         self._clear_started_at = 0.0
         self._clearing_from = None
         self._timed_out = False
+        self._evade_reposition_active = False
 
     # ---- 输出构造 -------------------------------------------------------
 
@@ -827,6 +849,7 @@ class GuardHandler:
         self, candidate: dict, world: WorldState, rule: GuardRule
     ) -> tuple[tuple[str, ...], bool]:
         if candidate["distance"] >= rule.safe_dist_px - 1e-9:
+            self._evade_reposition_active = False
             return (), False
         dx = float(candidate["dx"])
         away_dir = -1 if dx >= 0.0 else 1
@@ -836,6 +859,7 @@ class GuardHandler:
             try:
                 wx = float(getattr(world, "wx", 0.0) or 0.0)
             except (TypeError, ValueError):
+                self._evade_reposition_active = True
                 return (), True
             if lo <= wx <= hi:
                 if abs(dx) < 1e-6:
@@ -843,10 +867,17 @@ class GuardHandler:
                     right_space = hi - wx
                     away_dir = 1 if right_space > left_space else -1
                 space = (wx - lo) if away_dir < 0 else (hi - wx)
-                if space <= 24.0:
+                if space <= _EVADE_REPOSITION_ENTER_PX:
+                    self._evade_reposition_active = True
                     return (), True
+                if self._evade_reposition_active:
+                    if space < _EVADE_REPOSITION_EXIT_PX:
+                        # 滞回区：已请求换平台时不在边界附近切回同平台移动。
+                        return (), True
+                    self._evade_reposition_active = False
             else:
                 # 角色坐标尚未与平台对齐时不冒险盲走，交给 planner 重新定位。
+                self._evade_reposition_active = True
                 return (), True
         key = "left" if away_dir < 0 else "right"
         return (key,), False

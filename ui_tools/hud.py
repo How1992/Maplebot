@@ -50,6 +50,7 @@ from ui_tools.labels import (
     SNAPSHOT_STALE_SEC,
     action_label,
     facing_label,
+    guard_state_label,
     link_status_parts,
     owner_label,
     snapshot_stale_text,
@@ -268,6 +269,27 @@ _ATTACK_RANGE_FILL.setAlpha(30)
 _OWNER_COLORS = {
     name: QtGui.QColor(value) for name, value in THEME_OWNER_COLORS.items()
 }
+_GUARD_COLOR = _OWNER_COLORS.get("Guard", QtGui.QColor(ACCENT))
+
+
+def _guard_capsule_item(snapshot) -> tuple[str, QtGui.QColor] | None:
+    """从只读快照生成守卫活跃胶囊文案（非 IDLE 才显示）。"""
+    runtime_info = getattr(snapshot, "runtime", None)
+    runtime_info = runtime_info if isinstance(runtime_info, dict) else {}
+    guard = runtime_info.get("guard")
+    if not isinstance(guard, dict) or not guard:
+        return None
+    state = str(guard.get("state") or "IDLE").upper()
+    if state == "IDLE":
+        return None
+    name = str(
+        guard.get("display_name") or guard.get("guard_key") or guard_state_label(state)
+    )
+    try:
+        elapsed = float(guard.get("elapsed_sec") or 0.0)
+    except (TypeError, ValueError):
+        elapsed = 0.0
+    return (f"守卫:{name} {elapsed:.1f}s", _GUARD_COLOR)
 _ROUTE_ACTIVE = QtGui.QColor(ROUTE_ACTIVE)
 _EDGE_DISABLED = QtGui.QColor(EDGE_DISABLED)
 _EDGE_PUNISHED = QtGui.QColor(EDGE_PUNISHED)
@@ -2134,6 +2156,55 @@ class VisionCanvas(QtWidgets.QWidget):
         #   灰虚线 = extrapolated，只为渲染连续性，禁止出招；
         #   红虚线 = 其他禁攻（过期 / misses 超限 / 无锚点），原因写在标签里。
         fused = tuple(snapshot.world.monsters or ())
+        guard_snapshots = [
+            item
+            for item in (getattr(snapshot.world, "active_guards", None) or ())
+            if isinstance(item, dict)
+        ]
+        guard_track_ids = {
+            int(item.get("track_id", 0) or 0)
+            for item in guard_snapshots
+            if int(item.get("track_id", 0) or 0) > 0
+        }
+        guard_keys = {
+            str(item.get("guard_key") or "")
+            for item in guard_snapshots
+            if str(item.get("guard_key") or "")
+        }
+        guard_bboxes: list[tuple[float, ...]] = []
+        for guard_item in guard_snapshots:
+            raw_bbox = guard_item.get("bbox")
+            if raw_bbox and len(raw_bbox) == 4:
+                try:
+                    guard_bboxes.append(tuple(float(v) for v in raw_bbox))
+                except (TypeError, ValueError):
+                    pass
+
+        def _is_guard_target(item: dict) -> bool:
+            if bool(item.get("is_guard")):
+                return True
+            try:
+                tid = int(item.get("track_id", 0) or 0)
+            except (TypeError, ValueError):
+                tid = 0
+            if tid > 0 and tid in guard_track_ids:
+                return True
+            key = str(item.get("guard_key") or "")
+            if key and key in guard_keys:
+                return True
+            raw_bbox = item.get("bbox")
+            if raw_bbox and len(raw_bbox) == 4:
+                try:
+                    box = tuple(float(v) for v in raw_bbox)
+                except (TypeError, ValueError):
+                    return False
+                for other in guard_bboxes:
+                    if max(abs(box[i] - other[i]) for i in range(4)) <= 6.0:
+                        return True
+            return False
+
+        drawn_guard_tracks: set[int] = set()
+        drawn_guard_bboxes: list[tuple[float, ...]] = []
         if layers.get("monsters", True):
             for item in fused:
                 bbox = item.get("bbox")
@@ -2142,6 +2213,32 @@ class VisionCanvas(QtWidgets.QWidget):
                 x1, y1, x2, y2 = (float(value) for value in bbox)
                 attackable = bool(item.get("attackable"))
                 extrapolated = bool(item.get("extrapolated"))
+                track = int(item.get("track_id", 0) or 0)
+                name = str(item.get("name", "") or "?")
+                if _is_guard_target(item):
+                    # 防挂机守卫：加粗品红/紫红框 + 固定标签，永远区别于普通绿/灰怪框。
+                    guard_name = str(
+                        item.get("display_name") or item.get("guard_key") or name
+                    )
+                    score = float(item.get("score", 0.0) or 0.0)
+                    guard_text = f"守卫 {guard_name} {score:.2f}"
+                    if not compact and not attackable:
+                        reason = str(item.get("gate_reason", "") or "")
+                        if reason:
+                            guard_text += f" [{reason}]"
+                    self._halo_box(
+                        painter,
+                        QtCore.QRectF(sx(x1), sy(y1), (x2 - x1) * scale, (y2 - y1) * scale),
+                        _GUARD_COLOR,
+                        guard_text,
+                        dash=False,
+                        width=(2.8 if compact else 3.8),
+                        chip=True,
+                    )
+                    if track > 0:
+                        drawn_guard_tracks.add(track)
+                    drawn_guard_bboxes.append((x1, y1, x2, y2))
+                    continue
                 if attackable:
                     color, width, dash = _MONSTER_USABLE, (1.8 if compact else 2.8), False
                 elif extrapolated:
@@ -2151,8 +2248,6 @@ class VisionCanvas(QtWidgets.QWidget):
                 if compact and not attackable:
                     color = QtGui.QColor(color)
                     color.setAlpha(95)
-                track = int(item.get("track_id", 0) or 0)
-                name = str(item.get("name", "") or "?")
                 if compact:
                     # 简洁模式只保留极简名称标签，不可攻击/外推怪不画标签减少干扰。
                     text = (name if name else f"#{track}") if attackable else ""
@@ -2173,6 +2268,48 @@ class VisionCanvas(QtWidgets.QWidget):
                     dash=dash,
                     width=width,
                     chip=not compact or attackable,
+                )
+            # active_guards 快照里存在、但 monsters 未带 is_guard 元数据/未列出的守卫也补画。
+            for guard_item in guard_snapshots:
+                raw_bbox = guard_item.get("bbox")
+                if not raw_bbox or len(raw_bbox) != 4:
+                    continue
+                try:
+                    x1, y1, x2, y2 = (float(v) for v in raw_bbox)
+                except (TypeError, ValueError):
+                    continue
+                try:
+                    gid = int(guard_item.get("track_id", 0) or 0)
+                except (TypeError, ValueError):
+                    gid = 0
+                if gid > 0 and gid in drawn_guard_tracks:
+                    continue
+                if any(
+                    max(
+                        abs(x1 - box[0]),
+                        abs(y1 - box[1]),
+                        abs(x2 - box[2]),
+                        abs(y2 - box[3]),
+                    )
+                    <= 6.0
+                    for box in drawn_guard_bboxes
+                ):
+                    continue
+                guard_name = str(
+                    guard_item.get("display_name")
+                    or guard_item.get("name")
+                    or guard_item.get("guard_key")
+                    or "?"
+                )
+                score = float(guard_item.get("score", 0.0) or 0.0)
+                self._halo_box(
+                    painter,
+                    QtCore.QRectF(sx(x1), sy(y1), (x2 - x1) * scale, (y2 - y1) * scale),
+                    _GUARD_COLOR,
+                    f"守卫 {guard_name} {score:.2f}",
+                    dash=False,
+                    width=(2.8 if compact else 3.8),
+                    chip=True,
                 )
 
         # 主角色：YOLO 框为主；YOLO 漏检时 CV 框顶上（虚线，明确标注来源）。
@@ -2435,6 +2572,9 @@ class VisionCanvas(QtWidgets.QWidget):
         items: list[tuple[str, QtGui.QColor]] = [
             (f"掌权 {owner_label(owner)}", _OWNER_COLORS.get(owner, _TEXT))
         ]
+        guard_item = _guard_capsule_item(snapshot)
+        if guard_item is not None:
+            items.append(guard_item)
         bar = snapshot.status_bar
         if bar is None or not bar.available:
             items.append(("HP·MP 未识别", _WARNING if bar is not None and bar.occluded else _MUTED))
@@ -2569,6 +2709,9 @@ class VisionCanvas(QtWidgets.QWidget):
         left_items: list[tuple[str, QtGui.QColor]] = [
             (f"掌权 {owner_label(owner)}", owner_color)
         ]
+        guard_item = _guard_capsule_item(snapshot)
+        if guard_item is not None:
+            left_items.append(guard_item)
         bar = snapshot.status_bar
         if bar is None:
             left_items.append(("HP/MP 未配置或未识别", _MUTED))
@@ -3450,6 +3593,9 @@ class HudWindow(QtWidgets.QMainWindow):
         返回 ``[(文本, 颜色)]``，由 ``_StatusCapsuleBar`` 以原胶囊样式绘制。
         """
         items: list[tuple[str, QtGui.QColor]] = []
+        guard_item = _guard_capsule_item(snapshot)
+        if guard_item is not None:
+            items.append(guard_item)
         combat = snapshot.combat or {}
         reason = ""
         if isinstance(combat, dict) and combat:

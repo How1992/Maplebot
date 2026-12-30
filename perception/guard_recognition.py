@@ -37,6 +37,7 @@ class GuardTemplateMatcher:
         self._interval = 1.0 / max(0.001, float(profile.get("template_scan_hz", 2.0)))
         self._templates: dict[str, list[tuple[str, object]]] = {}
         self._last_scan = float("-inf")
+        self._cached_results: list[dict] = []
         self._set_rules(profile)
 
     @property
@@ -48,9 +49,13 @@ class GuardTemplateMatcher:
         self._interval = 1.0 / max(0.001, float(profile.get("template_scan_hz", 2.0)))
         self._set_rules(profile)
         self._last_scan = float("-inf")
+        self._cached_results = []
 
     def _set_rules(self, profile: dict) -> None:
         templates: dict[str, list[tuple[str, object]]] = {}
+        if not profile.get("enabled"):
+            self._templates = {}
+            return
         for rule in profile.get("guards") or ():
             key = str(rule.get("key") or "")
             items: list[tuple[str, object]] = []
@@ -81,8 +86,12 @@ class GuardTemplateMatcher:
         if not self.available or frame is None or getattr(frame, "size", 0) == 0:
             return []
         moment = float(now)
-        if moment - self._last_scan < self._interval:
-            return []
+        if moment < self._last_scan - 1e-9:
+            # 回放/离线时间基回退：重置节流与保持缓存，避免用未来扫描时间空窗。
+            self._last_scan = float("-inf")
+            self._cached_results = []
+        if moment - self._last_scan < self._interval - 1e-9:
+            return [dict(item, template_held=True) for item in self._cached_results]
         self._last_scan = moment
         if getattr(frame, "ndim", 2) == 3:
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -127,8 +136,10 @@ class GuardTemplateMatcher:
                         "guard_key": key,
                         "guard_priority": int(rule.get("priority", 0) or 0),
                         "source": "guard_template",
+                        "template_held": False,
                     }
                 )
+        self._cached_results = [dict(item) for item in results]
         return results
 
 
@@ -150,6 +161,12 @@ class GuardRecognizer:
         self._profile: dict = self._raw_profile
         self._class_map: dict[str, tuple[str, int]] = {}
         self._keyword_map: list[tuple[str, str, int]] = []
+        self._guard_keys: set[str] = set()
+        self._template_interval = 1.0 / max(
+            0.001, float(self._profile.get("template_scan_hz", 2.0))
+        )
+        self._last_template_scan = float("-inf")
+        self._template_cache: list[dict] = []
         try:
             if profile is not None:
                 self._raw_profile = load_guard_profile(profile=profile)
@@ -186,6 +203,7 @@ class GuardRecognizer:
     def _apply_profile(self, profile: dict) -> None:
         self._profile = profile
         self._class_map = {}
+        self._guard_keys = set()
         keywords: list[tuple[str, str, int]] = []
         if profile.get("enabled"):
             for rule in profile.get("guards") or ():
@@ -193,6 +211,7 @@ class GuardRecognizer:
                 priority = int(rule.get("priority", 0) or 0)
                 if not key:
                     continue
+                self._guard_keys.add(key)
                 for value in rule.get("yolo_classes") or ():
                     name = str(value or "").strip().lower()
                     if name and (name not in self._class_map or priority > self._class_map[name][1]):
@@ -203,6 +222,11 @@ class GuardRecognizer:
                         keywords.append((keyword, key, priority))
         keywords.sort(key=lambda item: (-len(item[0]), -item[2]))
         self._keyword_map = keywords
+        self._template_interval = 1.0 / max(
+            0.001, float(profile.get("template_scan_hz", 2.0))
+        )
+        self._last_template_scan = float("-inf")
+        self._template_cache = []
         if isinstance(self._template_matcher, GuardTemplateMatcher):
             self._template_matcher.set_profile(profile)
 
@@ -220,6 +244,14 @@ class GuardRecognizer:
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             return self._profile
+        has_templates = bool(normalized.get("enabled")) and any(
+            bool(rule.get("template_paths"))
+            for rule in normalized.get("guards") or ()
+        )
+        if has_templates and self._template_matcher is None:
+            self._template_matcher = GuardTemplateMatcher(
+                normalized, clock=self._clock
+            )
         self._raw_profile = normalized
         self.last_error = ""
         self._apply_profile(normalized)
@@ -267,39 +299,73 @@ class GuardRecognizer:
         frame_id: int,
         now: float | None = None,
     ) -> list[dict]:
-        """可插拔模板钩子；未配置/未启用/无模板时立即返回空列表。"""
+        """可插拔模板钩子；未配置/未启用/无模板时立即返回空列表。
+
+        模板扫描按 ``template_scan_hz`` 节流，低扫描频率的两次扫描之间返回
+        ``template_held=True`` 的帧间保持副本，避免 confirm_frames 在扫描空窗被清零。
+        """
         if not self.available:
+            self._template_cache = []
             return []
-        moment = self._clock() if now is None else float(now)
         matcher = self._template_matcher
         if matcher is None:
+            self._template_cache = []
             return []
+        moment = self._clock() if now is None else float(now)
+        if moment < self._last_template_scan - 1e-9:
+            # 回放/离线时间基回退：不能沿用旧扫描计时。
+            self._last_template_scan = float("-inf")
+            self._template_cache = []
+            if isinstance(matcher, GuardTemplateMatcher):
+                matcher._last_scan = float("-inf")  # noqa: SLF001
+                matcher._cached_results = []  # noqa: SLF001
+        if moment - self._last_template_scan < self._template_interval - 1e-9:
+            return [dict(item, template_held=True) for item in self._template_cache]
+        self._last_template_scan = moment
         try:
             if isinstance(matcher, GuardTemplateMatcher):
-                return matcher.match(
+                raw = matcher.match(
                     frame,
                     now=moment,
                     ts=ts,
                     frame_id=frame_id,
                     profile=self._profile,
                 )
-            if callable(matcher):
+            elif callable(matcher):
                 try:
-                    result = matcher(frame, self._profile, moment)
+                    raw = matcher(frame, self._profile, moment)
                 except TypeError:
-                    result = matcher(frame)
-                return [dict(item) for item in (result or ()) if isinstance(item, dict)]
-            detect = getattr(matcher, "match", None) or getattr(matcher, "detect", None)
-            if callable(detect):
-                try:
-                    result = detect(frame, profile=self._profile, now=moment)
-                except TypeError:
-                    result = detect(frame)
-                return [dict(item) for item in (result or ()) if isinstance(item, dict)]
+                    raw = matcher(frame)
+            else:
+                detect = getattr(matcher, "match", None) or getattr(matcher, "detect", None)
+                if callable(detect):
+                    try:
+                        raw = detect(frame, profile=self._profile, now=moment)
+                    except TypeError:
+                        raw = detect(frame)
+                else:
+                    raw = []
+            normalized: list[dict] = []
+            for item in raw or ():
+                if not isinstance(item, dict):
+                    continue
+                enriched = dict(item)
+                enriched.setdefault("source", "guard_template")
+                enriched["template_held"] = bool(enriched.get("template_held", False))
+                if "obs_ts" not in enriched:
+                    enriched["obs_ts"] = float(ts)
+                if "frame_id" not in enriched:
+                    enriched["frame_id"] = int(frame_id)
+                if not enriched.get("is_guard") and str(
+                    enriched.get("guard_key", "") or ""
+                ) in self._guard_keys:
+                    enriched["is_guard"] = True
+                normalized.append(enriched)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
-        return []
+            normalized = []
+        self._template_cache = [dict(item) for item in normalized]
+        return normalized
 
     def state(self) -> dict:
         return {
