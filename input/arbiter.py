@@ -183,6 +183,43 @@ class CommandArbiter:
             self._input.click(str(button), max(1, int(count)))
             return True
 
+    def safety_mouse_move_abs(
+        self, x: int, y: int, now: float | None = None
+    ) -> bool:
+        """受保护绝对定位通道（0~4095）：暂停/OVERRIDE 租约期间拒绝。"""
+        moment = time.monotonic() if now is None else now
+        with self._lock:
+            if self._paused or self._lease_active(moment):
+                return False
+            self._input.mouse_move_abs(int(x), int(y))
+            return True
+
+    def safety_mouse_down(
+        self, button: str = "left", now: float | None = None
+    ) -> bool:
+        """受保护鼠标按下通道：暂停/OVERRIDE 租约期间拒绝。"""
+        moment = time.monotonic() if now is None else now
+        with self._lock:
+            if self._paused or self._lease_active(moment):
+                return False
+            self._input.mouse_down(str(button))
+            return True
+
+    def safety_mouse_up(
+        self,
+        button: str = "left",
+        *,
+        force: bool = False,
+        now: float | None = None,
+    ) -> bool:
+        """受保护鼠标抬起通道；force=True 用于中止/急停/接管边界强制防粘键。"""
+        moment = time.monotonic() if now is None else now
+        with self._lock:
+            if not force and (self._paused or self._lease_active(moment)):
+                return False
+            self._input.mouse_up(str(button))
+            return True
+
     def override_release_all(self, now: float | None = None) -> bool:
         """接管期间的全松：清残留键位但保留租约（release_all 协议命令）。"""
         moment = time.monotonic() if now is None else now

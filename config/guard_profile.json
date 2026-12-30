@@ -20,7 +20,29 @@
     "inventory_key": "i",
     "press_sec": 0.08,
     "gap_sec": 0.25,
-    "cooldown_sec": 15.0
+    "cooldown_sec": 15.0,
+    "workflow": {
+      "enabled": false,
+      "targets_by_map": {},
+      "inventory_anchor_template": "",
+      "tab_template": "",
+      "item_template": "",
+      "quantity_popup_template": "",
+      "box_template": "",
+      "template_threshold": 0.75,
+      "drop_mode": "drag",
+      "drop_norm_x": 0.5,
+      "drop_norm_y": 0.5,
+      "drop_offset": [],
+      "drop_count": 1,
+      "confirm_key": "enter",
+      "nav_timeout_sec": 10.0,
+      "ui_step_timeout_sec": 2.5,
+      "wait_box_timeout_sec": 3.0,
+      "break_timeout_sec": 4.0,
+      "max_retries": 2,
+      "post_clear_strategy": ""
+    }
   },
   "guards": [
     {

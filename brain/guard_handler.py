@@ -60,6 +60,8 @@ class GuardRule:
     safe_dist_px: float
     on_timeout: str
     template_paths: tuple[str, ...] = ()
+    clear_before_kill: bool = False
+    post_clear_strategy: str = ""
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,8 @@ def _rule_from_dict(item: dict) -> GuardRule:
         safe_dist_px=float(item.get("safe_dist_px", 160.0)),
         on_timeout=str(item.get("on_timeout") or "evade"),
         template_paths=tuple(str(v) for v in (item.get("template_paths") or ())),
+        clear_before_kill=bool(item.get("clear_before_kill", False)),
+        post_clear_strategy=str(item.get("post_clear_strategy") or ""),
     )
 
 
@@ -142,6 +146,7 @@ class GuardHandler:
         self._last_update_at = 0.0
         self._evade_reposition_active = False
         self._rope_evade_active = False
+        self._cleared_identities: set[tuple[str, int]] = set()
 
     # ---- 只读状态 -------------------------------------------------------
 
@@ -254,6 +259,7 @@ class GuardHandler:
         self._evade_reposition_active = False
         self._rope_evade_active = False
         self._cooldown_until.clear()
+        self._cleared_identities.clear()
         self._last_decision = GuardDecision(False, GuardState.IDLE, "reset", elapsed_sec=0.0)
         self._last_update_at = moment
         self._reset_at = moment
@@ -479,6 +485,11 @@ class GuardHandler:
         self._rope_evade_active = False
         if rule.strategy == "kill_priority":
             self._state = GuardState.ENGAGING_KILL
+            if rule.clear_before_kill and not self.is_active_clear_done(
+                rule.key, candidate["track_id"]
+            ):
+                # 先完成主动消除工作流，避免提前攻击导致该守卫进入不可消除状态。
+                self._state = GuardState.ALERT_PAUSED
         elif rule.strategy == "evade":
             self._state = GuardState.EVADING
         else:
@@ -737,6 +748,13 @@ class GuardHandler:
         return decision
 
     def _clear_lock(self) -> None:
+        if self._locked_identity is not None:
+            locked_key = self._locked_identity[0]
+            self._cleared_identities.discard(self._locked_identity)
+            for identity in [
+                item for item in self._cleared_identities if item[0] == locked_key
+            ]:
+                self._cleared_identities.discard(identity)
         self._state = GuardState.IDLE
         self._locked_identity = None
         self._target = None
@@ -747,6 +765,80 @@ class GuardHandler:
         self._timed_out = False
         self._evade_reposition_active = False
         self._rope_evade_active = False
+
+    def is_active_clear_done(self, guard_key: str, track_id: int) -> bool:
+        key = str(guard_key or "")
+        tid = int(track_id or 0)
+        if (key, tid) in self._cleared_identities:
+            return True
+        if tid <= 0 and any(k == key for k, _ in self._cleared_identities):
+            return True
+        if tid > 0 and (key, 0) in self._cleared_identities:
+            return True
+        return False
+
+    def mark_active_clear_done(
+        self, guard_key: str, track_id: int, now: float | None = None
+    ) -> bool:
+        """主动消除完成后登记 identity；命中当前锁定目标时按 post_clear_strategy 移交。"""
+        key = str(guard_key or "")
+        tid = int(track_id or 0)
+        moment = self._last_update_at if now is None else float(now)
+        self._cleared_identities.add((key, tid))
+        locked = self._locked_identity
+        if locked is None:
+            return False
+        locked_key, locked_tid = locked
+        exact_match = locked_key == key and locked_tid == tid
+        key_only_match = tid <= 0 and locked_key == key
+        if not (exact_match or key_only_match):
+            return False
+        rule = self._rules.get(locked_key)
+        if rule is None and self._target is not None:
+            rule = self._target.get("rule")
+        workflow = ((self._profile.get("active_clear") or {}).get("workflow") or {})
+        effective = (
+            (rule.post_clear_strategy if rule is not None else "")
+            or str(workflow.get("post_clear_strategy") or "")
+        ).strip().lower()
+        if effective != "kill_priority":
+            return False
+        self._state = GuardState.ENGAGING_KILL
+        self._engaged_at = moment
+        self._budget_until = moment + self._max_engage_sec
+        self._timed_out = False
+        self._rope_evade_active = False
+        self._evade_reposition_active = False
+        self._clearing_from = None
+        self._clear_started_at = 0.0
+        if self._target is not None:
+            decision = self._active_decision(
+                self._target,
+                None,
+                moment,
+                reason="active_clear_done:kill_priority",
+            )
+        else:
+            decision = GuardDecision(
+                True,
+                GuardState.ENGAGING_KILL,
+                "active_clear_done:kill_priority",
+                guard_key=locked_key,
+                strategy="kill_priority",
+                elapsed_sec=0.0,
+                remaining_sec=self._remaining(moment),
+            )
+            self._last_decision = decision
+        _LOG.log_event(
+            INFO,
+            SOURCE,
+            "主动消除完成移交击杀",
+            guard_key=locked_key,
+            track_id=tid,
+            strategy=effective,
+            budget_sec=round(self._max_engage_sec, 2),
+        )
+        return True
 
     # ---- 输出构造 -------------------------------------------------------
 

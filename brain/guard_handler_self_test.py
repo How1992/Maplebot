@@ -1058,18 +1058,31 @@ def template_reload_auto_matcher() -> str:
 class _BareTransport:
     def __init__(self) -> None:
         self.pressed: frozenset[str] = frozenset()
+        self.key_history: list[frozenset[str]] = []
+        self.mouse_events: list[tuple] = []
 
     def keyboard(self, keys) -> None:
         self.pressed = frozenset(keys)
+        self.key_history.append(self.pressed)
 
     def mouse_move(self, dx: int, dy: int) -> None:
-        pass
+        self.mouse_events.append(("move", int(dx), int(dy)))
+
+    def mouse_move_abs(self, x: int, y: int) -> None:
+        self.mouse_events.append(("abs", int(x), int(y)))
+
+    def mouse_down(self, button: str = "left") -> None:
+        self.mouse_events.append(("down", str(button)))
+
+    def mouse_up(self, button: str = "left") -> None:
+        self.mouse_events.append(("up", str(button)))
 
     def click(self, button: str = "left", count: int = 1) -> None:
-        pass
+        self.mouse_events.append(("click", str(button), int(count)))
 
     def key_up_all(self) -> None:
         self.pressed = frozenset()
+        self.key_history.append(self.pressed)
 
     def close(self) -> None:
         self.key_up_all()
@@ -1161,14 +1174,37 @@ def guard_profile_rope_and_active_clear_validation() -> str:
         "hold_sec": 0.5,
     }:
         raise AssertionError(f"rope_evade 默认值错误: {defaults['rope_evade']}")
-    if defaults["active_clear"] != {
+    expected_active_clear = {
         "enabled": False,
         "attack_key": "a",
         "inventory_key": "i",
         "press_sec": 0.08,
         "gap_sec": 0.25,
         "cooldown_sec": 15.0,
-    }:
+        "workflow": {
+            "enabled": False,
+            "targets_by_map": {},
+            "inventory_anchor_template": "",
+            "tab_template": "",
+            "item_template": "",
+            "quantity_popup_template": "",
+            "box_template": "",
+            "template_threshold": 0.75,
+            "drop_mode": "drag",
+            "drop_norm_x": 0.5,
+            "drop_norm_y": 0.5,
+            "drop_offset": [],
+            "drop_count": 1,
+            "confirm_key": "enter",
+            "nav_timeout_sec": 10.0,
+            "ui_step_timeout_sec": 2.5,
+            "wait_box_timeout_sec": 3.0,
+            "break_timeout_sec": 4.0,
+            "max_retries": 2,
+            "post_clear_strategy": "",
+        },
+    }
+    if defaults["active_clear"] != expected_active_clear:
         raise AssertionError(f"active_clear 默认值错误: {defaults['active_clear']}")
     custom = normalize_guard_profile(
         {
@@ -1705,6 +1741,578 @@ def runtime_override_resets_guard() -> str:
         runtime.stop()
 
 
+def active_clear_workflow_config_validation() -> str:
+    from guard_profile import normalize_guard_profile
+
+    defaults = normalize_guard_profile({})
+    workflow = defaults["active_clear"]["workflow"]
+    if workflow["enabled"] is not False or workflow["targets_by_map"] != {}:
+        raise AssertionError(f"缺省 workflow 应安全降级关闭: {workflow}")
+    if workflow["drop_mode"] != "drag" or workflow["drop_count"] != 1:
+        raise AssertionError(f"workflow 默认值错误: {workflow}")
+    if defaults["guards"] != []:
+        raise AssertionError("缺省守卫列表应为空")
+
+    valid = normalize_guard_profile(
+        {
+            "enabled": True,
+            "guards": [
+                {
+                    "key": "g1",
+                    "strategy": "kill_priority",
+                    "clear_before_kill": True,
+                    "post_clear_strategy": "kill_priority",
+                }
+            ],
+            "active_clear": {
+                "enabled": True,
+                "workflow": {
+                    "enabled": True,
+                    "targets_by_map": {
+                        "42": {
+                            "target_plat_id": 7,
+                            "target_x": 123.5,
+                            "target_y": -45.0,
+                            "arrive_tol_px": 18.0,
+                        }
+                    },
+                    "inventory_anchor_template": "anchor.png",
+                    "tab_template": "tab.png",
+                    "item_template": "item.png",
+                    "quantity_popup_template": "popup.png",
+                    "box_template": "box.png",
+                    "template_threshold": 0.8,
+                    "drop_mode": "click",
+                    "drop_norm_x": 0.75,
+                    "drop_norm_y": 0.25,
+                    "drop_offset": [12.0, -8.0],
+                    "drop_count": 3,
+                    "confirm_key": "enter",
+                    "nav_timeout_sec": 4.0,
+                    "ui_step_timeout_sec": 1.5,
+                    "wait_box_timeout_sec": 2.0,
+                    "break_timeout_sec": 3.0,
+                    "max_retries": 1,
+                    "post_clear_strategy": "kill_priority",
+                },
+            },
+        }
+    )
+    rule = valid["guards"][0]
+    if rule["clear_before_kill"] is not True or rule["post_clear_strategy"] != "kill_priority":
+        raise AssertionError(f"守卫规则新字段归一化失败: {rule}")
+    wf = valid["active_clear"]["workflow"]
+    target = wf["targets_by_map"]["42"]
+    if (
+        target["target_plat_id"] != 7
+        or abs(target["target_x"] - 123.5) > 1e-6
+        or abs(target["target_y"] + 45.0) > 1e-6
+        or abs(target["arrive_tol_px"] - 18.0) > 1e-6
+    ):
+        raise AssertionError(f"targets_by_map 归一化错误: {target}")
+    if (
+        wf["drop_mode"] != "click"
+        or wf["drop_count"] != 3
+        or wf["drop_offset"] != [12.0, -8.0]
+        or wf["post_clear_strategy"] != "kill_priority"
+        or abs(wf["template_threshold"] - 0.8) > 1e-6
+    ):
+        raise AssertionError(f"workflow 合法配置解析错误: {wf}")
+
+    invalid_cases = (
+        {"active_clear": {"workflow": {"drop_mode": "drop_bad"}}},
+        {"active_clear": {"workflow": {"drop_count": 0}}},
+        {"active_clear": {"workflow": {"drop_count": -1}}},
+        {"active_clear": {"workflow": {"post_clear_strategy": "bad"}}},
+        {"guards": [{"key": "g", "post_clear_strategy": "bad"}]},
+        {"guards": [{"key": "g", "clear_before_kill": "yes"}]},
+        {"active_clear": {"workflow": {"template_threshold": 1.01}}},
+        {"active_clear": {"workflow": {"template_threshold": -0.1}}},
+        {"active_clear": {"workflow": {"nav_timeout_sec": 0}}},
+        {"active_clear": {"workflow": {"ui_step_timeout_sec": -1.0}}},
+        {"active_clear": {"workflow": {"wait_box_timeout_sec": -0.1}}},
+        {"active_clear": {"workflow": {"break_timeout_sec": 0}}},
+        {"active_clear": {"workflow": {"max_retries": -1}}},
+        {"active_clear": {"workflow": {"confirm_key": "not_a_key"}}},
+        {"active_clear": {"workflow": {"drop_norm_x": 4096.0}}},
+        {"active_clear": {"workflow": {"drop_offset": [1.0]}}},
+        {
+            "active_clear": {
+                "workflow": {"targets_by_map": {"1": {"target_x": 0.0}}}
+            }
+        },
+    )
+    for raw in invalid_cases:
+        try:
+            normalize_guard_profile(raw)
+        except ValueError:
+            continue
+        raise AssertionError(f"非法 workflow/规则配置应被拒绝: {raw}")
+    return "workflow 缺省降级、targets_by_map/规则新字段归一化与非法枚举/范围/键名校验通过"
+
+
+def guard_mark_active_clear_done_handover() -> str:
+    guard = _guard("guard_shield", track_id=1, dx=80.0)
+    # 1) kill_priority + clear_before_kill：消除前不提前进 ENGAGING_KILL，
+    #    策略取 workflow.post_clear_strategy 回退，完成后重置预算并进入击杀。
+    profile_a = _profile(
+        enabled=True,
+        confirm_frames=1,
+        max_engage_sec=2.0,
+        active_clear={
+            "enabled": True,
+            "workflow": {"enabled": True, "post_clear_strategy": "kill_priority"},
+        },
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                clear_before_kill=True,
+                post_clear_strategy="",
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+    handler_a = GuardHandler(profile=profile_a)
+    first = handler_a.update(_world([guard]), 0.0)
+    if not first.active or handler_a.state != GuardState.ALERT_PAUSED:
+        raise AssertionError(
+            f"clear_before_kill 未完成前应保持 ALERT_PAUSED: {handler_a.state} {first}"
+        )
+    warm = handler_a.update(_world([guard]), 1.0)
+    if handler_a.state != GuardState.ALERT_PAUSED or not warm.active:
+        raise AssertionError("等待主动消除期间应保持安全暂停态")
+    switched = handler_a.mark_active_clear_done("guard_shield", 1, 1.0)
+    if switched is not True:
+        raise AssertionError("workflow post_clear_strategy=kill_priority 应触发状态切换")
+    if handler_a.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"移交后应进入 ENGAGING_KILL: {handler_a.state}")
+    if (
+        abs(handler_a._engaged_at - 1.0) > 1e-6
+        or abs(handler_a._budget_until - 3.0) > 1e-6
+        or handler_a._timed_out
+        or handler_a._rope_evade_active
+        or handler_a._evade_reposition_active
+        or handler_a._clearing_from is not None
+        or handler_a._clear_started_at != 0.0
+    ):
+        raise AssertionError(
+            "移交后预算/瞬态未正确重置: "
+            f"engaged={handler_a._engaged_at} budget={handler_a._budget_until} "
+            f"timed_out={handler_a._timed_out} rope={handler_a._rope_evade_active}"
+        )
+    if (
+        handler_a.last_decision.state != GuardState.ENGAGING_KILL
+        or "active_clear_done" not in handler_a.last_decision.reason
+    ):
+        raise AssertionError(f"移交后决策未刷新: {handler_a.last_decision}")
+    if not handler_a.is_active_clear_done("guard_shield", 1):
+        raise AssertionError("移交后 identity 应登记为已消除")
+    if handler_a.mark_active_clear_done("guard_shield", 999, 1.1) is not False:
+        raise AssertionError("非锁定 identity 不应触发状态切换")
+    handler_a.reset_transient_state_on_resume(1.2)
+    if handler_a._cleared_identities or handler_a.is_active_clear_done("guard_shield", 1):
+        raise AssertionError("reset_transient_state_on_resume 应清空已消除登记")
+
+    # 2) EVADING 态 + 规则级 post_clear_strategy=kill_priority：清除挂绳避险标记并重置预算。
+    profile_b = _profile(
+        enabled=True,
+        confirm_frames=1,
+        max_engage_sec=2.5,
+        rope_evade={"enabled": True, "rope_mode": "auto", "y_pct": 75.0, "hold_sec": 0.5},
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="evade",
+                clear_before_kill=True,
+                post_clear_strategy="kill_priority",
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+    handler_b = GuardHandler(profile=profile_b)
+    handler_b.update(_world([guard]), 0.0)
+    if handler_b.state != GuardState.EVADING:
+        raise AssertionError(f"evade 规则应进入 EVADING: {handler_b.state}")
+    handler_b.update(_world([guard]), 1.0)
+    if handler_b.rope_evading is not True:
+        raise AssertionError("EVADING 且挂绳避险启用时应标记 rope_evade_active")
+    switched_b = handler_b.mark_active_clear_done("guard_shield", 1, 1.0)
+    if switched_b is not True or handler_b.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(
+            f"EVADING 移交击杀失败: switched={switched_b} state={handler_b.state}"
+        )
+    if (
+        abs(handler_b._engaged_at - 1.0) > 1e-6
+        or abs(handler_b._budget_until - 3.5) > 1e-6
+        or handler_b._rope_evade_active
+        or handler_b._evade_reposition_active
+        or handler_b._clearing_from is not None
+        or handler_b._clear_started_at != 0.0
+        or handler_b._timed_out
+    ):
+        raise AssertionError("EVADING 移交后预算/挂绳避险瞬态未清理")
+    if handler_b.last_decision.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"EVADING 移交后决策状态错误: {handler_b.last_decision}")
+
+    # 3) 非 kill_priority 策略保持安全态并返回 False。
+    profile_c = _profile(
+        enabled=True,
+        confirm_frames=1,
+        active_clear={
+            "enabled": True,
+            "workflow": {"enabled": True, "post_clear_strategy": "alert_pause"},
+        },
+    )
+    handler_c = GuardHandler(profile=profile_c)
+    handler_c.update(_world([guard]), 0.0)
+    before_state = handler_c.state
+    if handler_c.mark_active_clear_done("guard_shield", 1, 0.5) is not False:
+        raise AssertionError("其他策略不应切换状态")
+    if handler_c.state != before_state:
+        raise AssertionError("非 kill_priority 应保持安全状态")
+    if not handler_c.is_active_clear_done("guard_shield", 1):
+        raise AssertionError("非 kill_priority 仍应登记 identity 供本轮判定")
+    return "clear_before_kill 暂缓攻击→mark_active_clear_done 切入 ENGAGING_KILL 并重置预算/挂绳避险，复位清空登记"
+
+
+def arbiter_safety_mouse_channels() -> str:
+    import time
+
+    from input.arbiter import CommandArbiter
+    from input.input_service import InputService
+
+    transport = _BareTransport()
+    service = InputService(transport, press_delay=(0.0, 0.0))
+    arbiter = CommandArbiter(service)
+    if not arbiter.safety_mouse_move_abs(100, 200):
+        raise AssertionError("正常态 safety_mouse_move_abs 应成功")
+    if not arbiter.safety_mouse_down("left"):
+        raise AssertionError("正常态 safety_mouse_down 应成功")
+    if not arbiter.safety_mouse_up("left"):
+        raise AssertionError("正常态 safety_mouse_up 应成功")
+    if (
+        ("abs", 100, 200) not in transport.mouse_events
+        or ("down", "left") not in transport.mouse_events
+        or ("up", "left") not in transport.mouse_events
+    ):
+        raise AssertionError(f"鼠标通道未透传到后端: {transport.mouse_events}")
+
+    arbiter.emergency_stop()
+    if (
+        arbiter.safety_mouse_move_abs(1, 2)
+        or arbiter.safety_mouse_down("left")
+        or arbiter.safety_mouse_up("left")
+    ):
+        raise AssertionError("急停暂停期间受保护鼠标通道必须拒绝执行")
+    before = len(transport.mouse_events)
+    if not arbiter.safety_mouse_up("left", force=True):
+        raise AssertionError("急停期间 force=True 必须允许强制抬键")
+    if ("up", "left") not in transport.mouse_events[before:]:
+        raise AssertionError(f"force=True 未下发抬键: {transport.mouse_events[before:]}")
+
+    arbiter.resume()
+    arbiter.acquire_override(30.0, now=time.monotonic())
+    if (
+        arbiter.safety_mouse_move_abs(3, 4)
+        or arbiter.safety_mouse_down("left")
+        or arbiter.safety_mouse_up("left")
+    ):
+        raise AssertionError("OVERRIDE 租约期间受保护鼠标通道必须拒绝执行")
+    before = len(transport.mouse_events)
+    if not arbiter.safety_mouse_up("left", force=True):
+        raise AssertionError("OVERRIDE 租约期间 force=True 必须允许强制抬键")
+    if ("up", "left") not in transport.mouse_events[before:]:
+        raise AssertionError("租约期间 force=True 未下发抬键")
+    arbiter.release_override()
+    return "正常透传、paused/租约拒绝、force=True 在急停/租约边界强制抬键通过"
+
+
+def active_clear_workflow_state_machine() -> str:
+    from types import SimpleNamespace
+
+    class _Matcher:
+        def __init__(self, present: dict[str, bool] | None = None) -> None:
+            self.present = {
+                "anchor.png": True,
+                "tab.png": True,
+                "item.png": True,
+                "popup.png": True,
+                "box.png": True,
+            }
+            if present:
+                self.present.update(present)
+            self.calls: list[str] = []
+
+        def match(self, frame, template_path, *, threshold=0.75):
+            path = str(template_path)
+            self.calls.append(path)
+            if frame is None or not self.present.get(path, False):
+                return None
+            return {
+                "score": float(threshold) + 0.1,
+                "bbox": (100.0, 60.0, 140.0, 100.0),
+                "cx": 120.0,
+                "cy": 80.0,
+                "w": 40.0,
+                "h": 40.0,
+            }
+
+    class _Planner:
+        def __init__(self) -> None:
+            self.plan_to_plat_calls: list[tuple] = []
+            self.plan_calls: list[tuple] = []
+
+        def plan_to_plat(self, world, plat_id, target_x):
+            self.plan_to_plat_calls.append((int(plat_id), float(target_x)))
+            return SimpleNamespace(steps=[SimpleNamespace(action="WALK")])
+
+        def plan(self, world, target):
+            self.plan_calls.append((float(target[0]), float(target[1])))
+            return SimpleNamespace(steps=[SimpleNamespace(action="WALK")])
+
+    workflow = {
+        "enabled": True,
+        "targets_by_map": {
+            "1": {
+                "target_plat_id": 2,
+                "target_x": 500.0,
+                "target_y": 300.0,
+                "arrive_tol_px": 25.0,
+            }
+        },
+        "inventory_anchor_template": "anchor.png",
+        "tab_template": "tab.png",
+        "item_template": "item.png",
+        "quantity_popup_template": "popup.png",
+        "box_template": "box.png",
+        "template_threshold": 0.75,
+        "drop_mode": "drag",
+        "drop_norm_x": 0.8,
+        "drop_norm_y": 0.2,
+        "drop_offset": [],
+        "drop_count": 12,
+        "confirm_key": "enter",
+        "nav_timeout_sec": 5.0,
+        "ui_step_timeout_sec": 1.0,
+        "wait_box_timeout_sec": 1.0,
+        "break_timeout_sec": 2.0,
+        "max_retries": 1,
+        "post_clear_strategy": "kill_priority",
+    }
+    base_guards = _profile()["guards"]
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        max_engage_sec=2.0,
+        clear_grace_sec=0.5,
+        active_clear={
+            "enabled": True,
+            "attack_key": "a",
+            "inventory_key": "i",
+            "press_sec": 0.08,
+            "gap_sec": 0.2,
+            "cooldown_sec": 0.0,
+            "workflow": dict(workflow),
+        },
+        guards=[
+            dict(base_guards[0], clear_before_kill=True, post_clear_strategy=""),
+            dict(base_guards[1]),
+        ],
+    )
+
+    def _make_rig(present=None):
+        planner = _Planner()
+        rt, handler, transport, arbiter = _light_guard_runtime(
+            profile, planner=planner
+        )
+        matcher = _Matcher(present)
+        rt._active_clear_matcher = matcher
+        rt._active_clear_last_retries = 0
+        clock = [0.0]
+        rt._clock = lambda: clock[0]
+        guard = _guard("guard_shield", track_id=1, dx=80.0)
+        handler.update(_world([guard]), 0.0)
+        if handler.state != GuardState.ALERT_PAUSED:
+            raise AssertionError(f"workflow 启动前守卫应等待主动消除: {handler.state}")
+        if not rt._maybe_auto_start_active_clear(
+            0.0, guard_key="guard_shield", track_id=1
+        ):
+            raise AssertionError("workflow 自动启动失败")
+        world = SimpleNamespace(wx=0.0, wy=300.0, plat_id=2, rope_id=None)
+        frame = SimpleNamespace(shape=(200, 320, 3))
+        return rt, handler, transport, arbiter, matcher, planner, clock, world, frame
+
+    # 完整 7 步 + drag/数量弹窗/破盒移交
+    rt, handler, transport, arbiter, matcher, planner, clock, world, frame = _make_rig()
+    phase_subs: set[tuple] = set()
+    for index in range(800):
+        t = round(clock[0] + 0.02, 4)
+        clock[0] = t
+        if index >= 2:
+            world.wx = 500.0
+        rt._pump_active_clear(t, world=world, frame=frame)
+        state = rt._active_clear
+        if state is None:
+            break
+        phase_subs.add((state.get("phase"), state.get("subphase") or ""))
+        if state.get("phase") == "BREAK_BOX":
+            matcher.present["box.png"] = False
+    else:
+        raise AssertionError(f"workflow 未在限定步数内完成: {rt._active_clear}")
+    if rt._active_clear_last_result != "done" or rt._active_clear_phase != "IDLE":
+        raise AssertionError(
+            f"workflow 完成原因/相位错误: {rt._active_clear_last_result} {rt._active_clear_phase}"
+        )
+    if planner.plan_to_plat_calls != [(2, 500.0)]:
+        raise AssertionError(
+            f"Step1 应调用 plan_to_plat(2, 500): {planner.plan_to_plat_calls}"
+        )
+    if (
+        ("OPEN_INVENTORY", "opening_press") not in phase_subs
+        or ("SELECT_TAB_ETC", "tab_clicked") not in phase_subs
+        or ("DROP_ITEM", "drag_move_item") not in phase_subs
+        or ("DROP_ITEM", "drag_down") not in phase_subs
+        or ("DROP_ITEM", "drag_move_drop") not in phase_subs
+        or ("DROP_ITEM", "drag_up") not in phase_subs
+        or ("DROP_ITEM", "popup_keys") not in phase_subs
+        or ("DROP_ITEM", "close_press") not in phase_subs
+        or ("WAIT_BOX", "") not in phase_subs
+        or ("BREAK_BOX", "") not in phase_subs
+    ):
+        raise AssertionError(f"7 步子相位未完整覆盖: {sorted(phase_subs)}")
+    events = transport.mouse_events
+    click_indices = [
+        i for i, event in enumerate(events) if event == ("click", "left", 1)
+    ]
+    down_indices = [
+        i for i, event in enumerate(events) if event == ("down", "left")
+    ]
+    up_indices = [i for i, event in enumerate(events) if event == ("up", "left")]
+    if not click_indices or not down_indices or not up_indices:
+        raise AssertionError(f"页签点击/拖拽子相位未产生完整鼠标事件: {events}")
+    down_index = down_indices[0]
+    if (
+        not any(i > down_index and events[i][0] == "abs" for i in range(len(events)))
+        or up_indices[0] <= down_index
+    ):
+        raise AssertionError(f"拖拽子相位顺序错误: {events}")
+    history = transport.key_history
+    for expected_key in ("i", "1", "2", "enter", "a"):
+        if frozenset({expected_key}) not in history:
+            raise AssertionError(
+                f"缺少按键事件 {expected_key!r}: {history}"
+            )
+    if transport.pressed or arbiter.desired_keys:
+        raise AssertionError(
+            f"流程结束后不得残留按键: {transport.pressed} {arbiter.desired_keys}"
+        )
+    if (
+        handler.state != GuardState.ENGAGING_KILL
+        or not handler.is_active_clear_done("guard_shield", 1)
+    ):
+        raise AssertionError(
+            f"HANDOVER_KILL 后应移交 ENGAGING_KILL: {handler.state}"
+        )
+    diag = rt.guard_state()
+    if "active_clear_retries" not in diag or diag["active_clear_retries"] != 0:
+        raise AssertionError(f"guard_state 应暴露 active_clear_retries: {diag}")
+
+    # 拖拽中途被 OVERRIDE 租约打断：强制抬起鼠标左键并安全结束
+    rt_o, _ho, tr_o, arb_o, _mo, _po, clk_o, world_o, frame_o = _make_rig()
+    for index in range(400):
+        t = round(clk_o[0] + 0.02, 4)
+        clk_o[0] = t
+        if index >= 2:
+            world_o.wx = 500.0
+        rt_o._pump_active_clear(t, world=world_o, frame=frame_o)
+        state = rt_o._active_clear
+        if state is None:
+            break
+        if state.get("subphase") == "drag_move_drop" and state.get("mouse_held"):
+            break
+    else:
+        raise AssertionError("未能在拖拽子相位触发 OVERRIDE 中断")
+    if not rt_o._active_clear.get("mouse_held"):
+        raise AssertionError("拖拽中断前应处于鼠标按住状态")
+    arb_o.acquire_override(30.0)
+    before_events = len(tr_o.mouse_events)
+    clk_o[0] = round(clk_o[0] + 0.02, 4)
+    rt_o._pump_active_clear(clk_o[0], world=world_o, frame=frame_o)
+    if rt_o._active_clear is not None or rt_o._active_clear_last_result != "override":
+        raise AssertionError(
+            f"OVERRIDE 应中断工作流: {rt_o._active_clear_last_result} {rt_o._active_clear}"
+        )
+    if ("up", "left") not in tr_o.mouse_events[before_events:]:
+        raise AssertionError(
+            f"拖拽中途被打断必须调用 safety_mouse_up(force=True): {tr_o.mouse_events[before_events:]}"
+        )
+    arb_o.release_override()
+
+    # item_template 缺失超重试上限：安全中止、关背包并记录失败原因/重试数
+    rt_m, _hm, tr_m, _am, matcher_m, _pm, clk_m, world_m, frame_m = _make_rig(
+        present={"item.png": False}
+    )
+    for index in range(1200):
+        t = round(clk_m[0] + 0.02, 4)
+        clk_m[0] = t
+        if index >= 2:
+            world_m.wx = 500.0
+        rt_m._pump_active_clear(t, world=world_m, frame=frame_m)
+        if rt_m._active_clear is None:
+            break
+    else:
+        raise AssertionError("item_template 缺失应在重试超限后中止")
+    if rt_m._active_clear_last_result != "missing_item":
+        raise AssertionError(
+            f"item 缺失失败原因错误: {rt_m._active_clear_last_result}"
+        )
+    inventory_presses = sum(
+        1 for keys in tr_m.key_history if keys == frozenset({"i"})
+    )
+    if inventory_presses < 2:
+        raise AssertionError(
+            f"item 缺失中止应关闭已打开的背包: {tr_m.key_history}"
+        )
+    diag_m = rt_m.guard_state()
+    if int(diag_m.get("active_clear_retries", 0)) < 1:
+        raise AssertionError(f"失败后应保留重试计数诊断: {diag_m}")
+    if tr_m.pressed:
+        raise AssertionError(f"失败中止后不得残留按键: {tr_m.pressed}")
+
+    # workflow.enabled=False 向后兼容：仍走旧 5 步纯键盘宏
+    legacy_profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        active_clear={
+            "enabled": True,
+            "attack_key": "a",
+            "inventory_key": "i",
+            "press_sec": 0.08,
+            "gap_sec": 0.25,
+            "cooldown_sec": 15.0,
+            "workflow": {"enabled": False},
+        },
+    )
+    rt_l, _hl, tr_l, _al = _light_guard_runtime(legacy_profile)
+    rt_l._active_clear_matcher = _Matcher()
+    if not rt_l._start_active_clear("auto", 0.0):
+        raise AssertionError("legacy 宏启动失败")
+    if rt_l._active_clear.get("mode") != "macro":
+        raise AssertionError(f"workflow 关闭时应保持旧宏模式: {rt_l._active_clear}")
+    rt_l._pump_active_clear(0.0)
+    if rt_l._active_clear_phase != "press_attack" or tr_l.pressed != frozenset({"a"}):
+        raise AssertionError(
+            f"旧 5 步宏第 1 步应普通攻击: {rt_l._active_clear_phase} {tr_l.pressed}"
+        )
+    rt_l._pump_active_clear(0.081)
+    if rt_l._active_clear_phase != "wait_gap_1" or tr_l.pressed:
+        raise AssertionError(
+            f"旧 5 步宏第 2 步应等待间隔并松键: {rt_l._active_clear_phase} {tr_l.pressed}"
+        )
+    rt_l._finish_active_clear("cleanup", 0.1, release=True)
+    return "7 步 NAV/背包/页签/拖拽+数量弹窗/破盒/移交、OVERRIDE 强制抬鼠标、item 缺失关背包与旧宏兼容通过"
+
+
 TESTS = (
     ("confirm_clear", confirm_and_clear_grace),
     ("multi_priority", multi_guard_priority_lock),
@@ -1724,6 +2332,10 @@ TESTS = (
     ("safe_rope_evade", safe_rope_evade_route_hold_and_reset),
     ("active_clear", active_clear_sequence_cooldown_and_interrupt),
     ("runtime_override", runtime_override_resets_guard),
+    ("workflow_config", active_clear_workflow_config_validation),
+    ("workflow_handover", guard_mark_active_clear_done_handover),
+    ("arbiter_mouse", arbiter_safety_mouse_channels),
+    ("workflow_state_machine", active_clear_workflow_state_machine),
 )
 
 

@@ -143,6 +143,137 @@ class GuardTemplateMatcher:
         return results
 
 
+class ActiveClearTemplateMatcher:
+    """主动消除工作流按需模板匹配：懒加载灰度模板并缓存，失败静默返回 None。"""
+
+    def __init__(self, *, image_loader=None) -> None:
+        self._image_loader = image_loader if image_loader is not None else self._load_image
+        self._templates: dict[str, object | None] = {}
+
+    @staticmethod
+    def _load_image(path: str):
+        return cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+
+    def clear_cache(self) -> None:
+        self._templates.clear()
+
+    def _template(self, template_path: str):
+        key = str(template_path or "").strip()
+        if not key:
+            return None
+        if key in self._templates:
+            return self._templates[key]
+        path = Path(key)
+        if not path.is_absolute():
+            path = _PROJECT_ROOT / path
+        image = None
+        if path.is_file():
+            try:
+                image = self._image_loader(str(path))
+            except Exception:
+                image = None
+            if image is not None and getattr(image, "size", 0) > 0:
+                if getattr(image, "ndim", 2) == 3:
+                    try:
+                        image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+                    except cv2.error:
+                        image = None
+            else:
+                image = None
+        self._templates[key] = image
+        return image
+
+    def match(
+        self,
+        frame,
+        template_path: str,
+        *,
+        threshold: float = 0.75,
+    ) -> dict | None:
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return None
+        template = self._template(template_path)
+        if template is None:
+            return None
+        try:
+            gray = (
+                cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                if getattr(frame, "ndim", 2) == 3
+                else frame
+            )
+            th, tw = template.shape[:2]
+            if th <= 0 or tw <= 0 or th > gray.shape[0] or tw > gray.shape[1]:
+                return None
+            matched = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
+            if matched.size == 0:
+                return None
+            _, score, _, location = cv2.minMaxLoc(matched)
+            score = float(score)
+            if score < float(threshold):
+                return None
+            x1 = float(location[0])
+            y1 = float(location[1])
+            x2 = x1 + float(tw)
+            y2 = y1 + float(th)
+            return {
+                "score": score,
+                "bbox": (x1, y1, x2, y2),
+                "cx": (x1 + x2) * 0.5,
+                "cy": (y1 + y2) * 0.5,
+                "w": float(tw),
+                "h": float(th),
+            }
+        except cv2.error:
+            return None
+
+
+def frame_px_to_abs(
+    cx: float,
+    cy: float,
+    geometry: dict | None,
+    frame_shape: tuple[int, ...] | None,
+) -> tuple[int, int]:
+    """把采集帧像素坐标映射为 CH9329/SendInput 0~4095 绝对坐标。"""
+    origin_x, origin_y = 0.0, 0.0
+    frame_w = frame_h = None
+    screen_w = screen_h = None
+    if isinstance(geometry, dict):
+        origin = geometry.get("frame_origin") or geometry.get("origin")
+        if origin is not None:
+            try:
+                origin_x, origin_y = float(origin[0]), float(origin[1])
+            except (TypeError, ValueError, IndexError):
+                origin_x, origin_y = 0.0, 0.0
+        frame_size = geometry.get("frame_size")
+        if frame_size is not None:
+            try:
+                frame_w, frame_h = float(frame_size[0]), float(frame_size[1])
+            except (TypeError, ValueError, IndexError):
+                frame_w = frame_h = None
+        screen = geometry.get("screen_size")
+        if screen is not None:
+            try:
+                screen_w, screen_h = float(screen[0]), float(screen[1])
+            except (TypeError, ValueError, IndexError):
+                screen_w = screen_h = None
+    if (frame_w is None or frame_h is None) and frame_shape is not None:
+        try:
+            frame_h = float(frame_shape[0])
+            frame_w = float(frame_shape[1])
+        except (TypeError, ValueError, IndexError):
+            frame_w = frame_h = None
+    if screen_w is None or screen_h is None:
+        screen_w = frame_w if frame_w is not None else 0.0
+        screen_h = frame_h if frame_h is not None else 0.0
+    if screen_w <= 1.0 or screen_h <= 1.0:
+        return 0, 0
+    px = float(cx) + origin_x
+    py = float(cy) + origin_y
+    abs_x = int(round(px / (screen_w - 1.0) * 4095.0))
+    abs_y = int(round(py / (screen_h - 1.0) * 4095.0))
+    return max(0, min(4095, abs_x)), max(0, min(4095, abs_y))
+
+
 class GuardRecognizer:
     """守卫识别适配层；配置缺失/关闭/无模板时静默降级为空操作。"""
 

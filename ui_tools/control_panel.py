@@ -238,6 +238,7 @@ class ControlPanel(QtWidgets.QWidget):
             "gap_sec": 0.25,
             "cooldown_sec": 15.0,
         }
+        self._guard_active_clear_workflow: dict[str, Any] = {}
         self._guard_rope_ids: list[int] = []
         self._waypoint_table: QtWidgets.QTableWidget
         self._penalty_table: QtWidgets.QTableWidget
@@ -2350,6 +2351,10 @@ class ControlPanel(QtWidgets.QWidget):
             _as_float(rope.get("y_pct", 75.0), 75.0)
         )
         active = data.get("active_clear") or {}
+        workflow_raw = active.get("workflow")
+        self._guard_active_clear_workflow = (
+            dict(workflow_raw) if isinstance(workflow_raw, dict) else {}
+        )
         self._guard_active_clear_timing = {
             "press_sec": _as_float(active.get("press_sec", 0.08), 0.08),
             "gap_sec": _as_float(active.get("gap_sec", 0.25), 0.25),
@@ -2656,6 +2661,10 @@ class ControlPanel(QtWidgets.QWidget):
                     "yolo_classes": list(meta.get("yolo_classes") or []),
                     "match_keywords": list(meta.get("match_keywords") or []),
                     "template_paths": list(meta.get("template_paths") or []),
+                    "clear_before_kill": bool(meta.get("clear_before_kill", False)),
+                    "post_clear_strategy": str(
+                        meta.get("post_clear_strategy", "") or ""
+                    ),
                 }
             )
         rope_data = self._guard_fields["rope_select"].currentData()
@@ -2695,6 +2704,7 @@ class ControlPanel(QtWidgets.QWidget):
                 "cooldown_sec": float(
                     self._guard_active_clear_timing.get("cooldown_sec", 15.0)
                 ),
+                "workflow": dict(self._guard_active_clear_workflow),
             },
             "guards": rules,
         }
