@@ -2896,7 +2896,15 @@ class HudWindow(QtWidgets.QMainWindow):
         exp_layout = QtWidgets.QVBoxLayout(exp_tab)
         exp_layout.setContentsMargins(10, 10, 10, 10)
         exp_layout.setSpacing(6)
-        self.exp_panel = ExpPanel(clock=time.perf_counter)
+        # 经验历史落盘跟着 config_dir 走：生产在 config/exp_history.json，测试用临时目录隔离。
+        self.exp_panel = ExpPanel(
+            clock=time.perf_counter,
+            history_path=(
+                Path(self._config_dir) / "exp_history.json"
+                if self._config_dir is not None
+                else None
+            ),
+        )
         exp_layout.addWidget(self.exp_panel, 1)
         self.tabs.addTab(topology_tab, "拓扑 / 寻路")
         self.tabs.addTab(vision_tab, "视觉融合预览")

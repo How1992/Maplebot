@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import threading
@@ -28,6 +29,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+from logbus import get_bus
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # 用户已解码的地图表（名称/别名 → MapID）；缺失时退回 config 下的同名表。
@@ -109,6 +112,18 @@ class MapNameAdapter:
         self._resolver.map_title_bounds = (
             lambda image: (0, 0, int(image.shape[1]), int(image.shape[0]))
         )
+        # vendor 按「(选用名, tag)」去重打印 OCR 原文：本例 1x 固定漏字（<第地区>）而 3x
+        # 救回（<第4地区>），tag/选用名每趟都在 1x 与 切图3x 之间交替，绕过去重导致
+        # 每次复识别都打印 4 行原文/选用。这里接管逐趟日志：默认不逐趟打印，只在
+        # 确认/切换地图时统一写一条日志（MAPLEBOT_OCR_DEBUG=1 可恢复逐趟原文输出）。
+        self._resolver._log_ocr_result_if_changed = self._on_ocr_pass_log
+        self._ocr_debug = os.environ.get("MAPLEBOT_OCR_DEBUG", "").strip().lower() in (
+            "1", "true", "yes",
+        )
+        self._last_ocr_pass: tuple[list[str], str, str] | None = None
+        self._last_debug_pass_key: tuple[str, str] | None = None
+        self._last_map_log_key: tuple[int, str] | None = None
+        self._last_unmatched_log_at = 0.0
         self._interval = float(interval)
         self._confirmed_interval = float(confirmed_interval)
         if self._interval <= 0.0 or self._confirmed_interval <= 0.0:
@@ -382,6 +397,21 @@ class MapNameAdapter:
         self._precision_at = now + self._precision_cooldown
         return True
 
+    def _on_ocr_pass_log(
+        self, raw_lines: list[str], selected: str, tag: str = ""
+    ) -> None:
+        """接管 vendor 的逐趟 OCR 原文日志：记录最近一次供汇总，默认不打印。"""
+        lines = list(raw_lines or [])
+        self._last_ocr_pass = (lines, str(selected or ""), str(tag or ""))
+        if not self._ocr_debug:
+            return
+        # 调试模式同样走统一日志总线并按「选用名+tag」去重，避免 1x/3x 交替刷屏。
+        key = (str(selected or ""), str(tag or ""))
+        if key == self._last_debug_pass_key:
+            return
+        self._last_debug_pass_key = key
+        get_bus().info("map_ocr_debug", f"OCR原文[{tag}]: {lines} -> {selected!r}")
+
     def _commit(self, name: str | None, info: dict | None) -> None:
         now = time.perf_counter()
         if not info:
@@ -394,10 +424,23 @@ class MapNameAdapter:
                     self._candidate_hits = 0
             self.unmatched_name = name or ""
             self._failures += 1
+            # 未命中日志限频：最多每 60 秒一条，避免周期性复识别的漏字反复刷屏。
+            if now - self._last_unmatched_log_at >= 60.0:
+                self._last_unmatched_log_at = now
+                if not noise:
+                    get_bus().info(
+                        "map_ocr",
+                        f"本次 OCR 未命中本地地图表: {self.unmatched_name!r}"
+                        "（已确认地图保持不变，继续按周期复核）",
+                    )
             if noise:
                 self._next_at = now + min(self._interval, 0.75)
+            elif self._map_id is not None:
+                # 已确认地图时，漏字导致的 1x 偶发未命中按复核周期再查即可（切图有标题
+                # 签名哨兵 4Hz 兜底），不再进入 3s 短退避反复烧 OCR。
+                self._next_at = now + self._confirmed_interval
             else:
-                # 失败退避：未识别时逐次放缓，避免弹窗遮挡/非地图画面时持续烧 OCR。
+                # 尚未识别到地图：失败退避，避免弹窗遮挡/非地图画面时持续烧 OCR。
                 backoff = self._interval * (2 ** min(max(self._failures - 1, 0), 3))
                 self._next_at = now + min(3.0, backoff)
             return
@@ -433,4 +476,16 @@ class MapNameAdapter:
             self._map_name = str(info.get("chinese_name") or name or "")
             self._candidate_id = None
             self._candidate_hits = 0
+        log_key = (candidate, self._map_name)
+        if log_key != self._last_map_log_key:
+            self._last_map_log_key = log_key
+            via_3x = bool(self._last_ocr_pass and self._last_ocr_pass[2] == "切图3x")
+            extra = ""
+            if self._ocr_debug and self._last_ocr_pass is not None:
+                extra = f"，原文={self._last_ocr_pass[0]}"
+            get_bus().info(
+                "map_ocr",
+                f"地图识别: {self._map_name} -> {candidate}"
+                f"（{'3x精识别兜底' if via_3x else '常规识别'}）{extra}",
+            )
         self._next_at = now + self._confirmed_interval

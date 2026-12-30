@@ -292,6 +292,11 @@ def teleport_policy_thresholds() -> str:
     margin = float(cfg["walk_edge_margin_px"])
     if walk_min < dist - margin or walk_min > 2.0 * dist + 1e-6:
         raise AssertionError(f"walk_min_dist_px 超出合理区间: {walk_min}")
+    # 收益门槛：普通步行的瞬移至少覆盖整段瞬移距离（不靠只省 30~40px 的低收益瞬移耗冷却/MP）。
+    if walk_min < dist - 1e-6:
+        raise AssertionError(
+            f"真实配置 walk_min_dist_px={walk_min} 低于瞬移距离 {dist}，低收益瞬移过频"
+        )
     # 真实配置：130px 瞬移、walk_min=110、prefer=130+max(8, tolerance)。
     if horizontal_teleport_direction(
         cfg, current_x=100.0, remaining=walk_min, bounds=(0.0, 800.0)
@@ -576,6 +581,113 @@ def job_b_no_teleport_chain() -> str:
     return "职业B(100/200)：瞬移不可用、TELEPORT 边全过滤、同层基础寻路零异常"
 
 
+def no_teleport_job_zero_runtime_keys() -> str:
+    """无瞬移职业/kind=none：导航长距离 WALK 与战斗追击均零瞬移按键、零 teleport 决策。"""
+    from contracts import RoutePlan, RouteStep, WorldState
+    from mobility_profile import (
+        load_mobility_config,
+        mobility_available,
+        teleport_compiled_capable,
+    )
+    from motion.navigator import Navigator, load_navigator_params
+
+    real_char = json.loads(
+        (ROOT / "config" / "character_profile.json").read_text(encoding="utf-8")
+    )
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        char_path = root / "character_profile.json"
+        cfgs = {}
+        for job_id, job_name in ((100, "战士"), (200, "魔法师")):
+            data = dict(real_char)
+            data["job_id"] = job_id
+            data["job_name"] = job_name
+            char_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            cfg = load_mobility_config(character_profile_path=char_path)
+            if cfg.get("job_supports_teleport") or mobility_available(cfg):
+                raise AssertionError(f"职业 {job_id} 不应判定瞬移可用: {cfg}")
+            if teleport_compiled_capable(cfg):
+                raise AssertionError(f"职业 {job_id} 不应生成 TELEPORT 拓扑边")
+            cfgs[str(job_id)] = cfg
+    key = str(real_char["mobility"].get("key") or "m")
+    none_cfg = load_mobility_config(section={"kind": "none", "enabled": True, "key": "m"})
+    for label, cfg in (("job100", cfgs["100"]), ("kind_none", none_cfg)):
+        available = mobility_available(cfg)
+        nav = Navigator(params=load_navigator_params(), teleport=cfg)
+        nav.set_teleport_available(available)
+        nav.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 0 else None)
+        nav.set_teleport_landing_check(lambda plat_id, land_x: True)
+        step = RouteStep(
+            action="WALK",
+            src_plat_id=0,
+            dst_plat_id=0,
+            src_x=100.0,
+            src_y=300.0,
+            dst_x=900.0,
+            dst_y=300.0,
+            takeoff_range=None,
+            land_x_range=None,
+            launch_span=800.0,
+            rope_id=None,
+            is_static=True,
+            cost=800.0,
+        )
+        nav.set_plan(RoutePlan(steps=[step]))
+        world = WorldState(
+            wx=100.0, wy=300.0, vx=0.0, vy=0.0, eff_x=100.0, plat_id=0, rope_id=None
+        )
+        walked = False
+        for _ in range(40):
+            res = nav.update(world, 0.02)
+            keys = tuple(res.keys or ())
+            if key in keys:
+                raise AssertionError(f"{label} 导航不应按下瞬移键 {key}: {res}")
+            if "teleport" in str(res.reason):
+                raise AssertionError(f"{label} 导航不应产生瞬移决策: {res}")
+            if "right" in keys:
+                walked = True
+            if res.state in ("IDLE", "REPLAN"):
+                break
+        if not walked:
+            raise AssertionError(f"{label} 无瞬移时应正常步行走位")
+
+        # 战斗层：瞬移不可用时追击不得发 combat:teleport / 瞬移键。
+        from types import SimpleNamespace
+
+        from brain.combat import Combat, load_combat_params
+        from brain.skills import load_skill_book
+
+        combat = Combat(skills=load_skill_book(), params=load_combat_params())
+        combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 0 else None)
+        combat.set_teleport_config(cfg)
+        combat.set_teleport_available(available)
+        target = SimpleNamespace(
+            track_id=1,
+            name="mob",
+            x=1300.0,
+            y=300.0,
+            dx=250.0,
+            dy=30.0,
+            distance=250.0,
+            cx=1250.0,
+            cy=430.0,
+            facing="left",
+            state="live",
+            attackable=True,
+            obs_age=0.01,
+            misses=0,
+            gate_reason="",
+        )
+        tp = combat._teleport_toward(  # noqa: SLF001
+            world, 250.0, 1.0, prefer_teleport=True, tolerance=16.0
+        )
+        if tp is not None:
+            raise AssertionError(f"{label} 战斗层不应发起瞬移: {tp}")
+        if combat._teleport_diag_reason not in ("unavailable", "disabled", "distance"):  # noqa: SLF001
+            raise AssertionError(f"{label} 战斗瞬移拒绝原因异常: {combat._teleport_diag_reason}")  # noqa: SLF001
+    return "职业100/200 与 kind=none 均零 TELEPORT 边、导航零瞬移键、战斗零瞬移决策；基础步行走位正常"
+
+
 def main() -> int:
     tests = (
         config_priority_and_fallback,
@@ -586,6 +698,7 @@ def main() -> int:
         teleport_policy_thresholds,
         job_a_teleport_runtime_matrix,
         job_b_no_teleport_chain,
+        no_teleport_job_zero_runtime_keys,
     )
     for fn in tests:
         print(f"[PASS] {fn.__name__}: {fn()}")

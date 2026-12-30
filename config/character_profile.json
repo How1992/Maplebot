@@ -27,7 +27,7 @@
     "edge_cost_scale": 0.55,
     "vertical_prefer_min_rise_px": 75.0,
     "walk_accel_enabled": true,
-    "walk_min_dist_px": 105.0,
+    "walk_min_dist_px": 130.0,
     "walk_edge_margin_px": 25.0,
     "walk_speed_scale_min": 0.8,
     "walk_prefer_margin_px": 8.0,

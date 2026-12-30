@@ -1,0 +1,36 @@
+{
+  "_comment": "防挂机怪物守卫（Guard Mob）配置。enabled 默认关闭，确认模板/YOLO 类别就绪后再开启；guards[] 中的怪物名称、类别、关键词全部按当前模型/地图配置，生产代码不硬编码。",
+  "enabled": false,
+  "confirm_frames": 3,
+  "clear_grace_sec": 0.8,
+  "max_engage_sec": 18.0,
+  "cooldown_after_timeout_sec": 4.0,
+  "template_scan_hz": 2.0,
+  "template_threshold": 0.75,
+  "guards": [
+    {
+      "key": "guard_shield",
+      "display_name": "谢尔德",
+      "yolo_classes": ["谢尔德"],
+      "match_keywords": ["谢尔德", "shield"],
+      "priority": 100,
+      "strategy": "kill_priority",
+      "prefer_skill_mode": "single_only",
+      "safe_dist_px": 180.0,
+      "on_timeout": "evade",
+      "template_paths": []
+    },
+    {
+      "key": "guard_heishan",
+      "display_name": "黑山老妖",
+      "yolo_classes": ["黑山老妖"],
+      "match_keywords": ["黑山老妖", "heishan"],
+      "priority": 80,
+      "strategy": "evade",
+      "prefer_skill_mode": "coexist",
+      "safe_dist_px": 220.0,
+      "on_timeout": "alert_pause",
+      "template_paths": []
+    }
+  ]
+}

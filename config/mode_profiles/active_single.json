@@ -68,7 +68,7 @@
     "edge_cost_scale": 0.55,
     "vertical_prefer_min_rise_px": 75.0,
     "walk_accel_enabled": true,
-    "walk_min_dist_px": 105.0,
+    "walk_min_dist_px": 130.0,
     "walk_edge_margin_px": 25.0,
     "walk_speed_scale_min": 0.8,
     "walk_prefer_margin_px": 8.0,
@@ -189,7 +189,9 @@
     "reanchor_platform_cooldown_sec": 45.0,
     "reanchor_max_forward_frac": 0.25,
     "reanchor_burst_window_sec": 15.0,
-    "reanchor_burst_max": 2
+    "reanchor_burst_max": 2,
+    "teleport_fail_edge_ban_sec": 3.0,
+    "down_jump_fail_edge_ban_sec": 3.0
   },
   "vendor_internal": [
     "dt_clamp_sec",

@@ -142,6 +142,10 @@ class PhantomFilter:
         for item in raw_monsters:
             if not isinstance(item, dict):
                 continue
+            if bool(item.get("is_guard", False)) or str(item.get("guard_key", "") or ""):
+                # 守卫目标（防挂机机制怪）即使长时间静止也不能当背景假阳性过滤。
+                kept_items.append(item)
+                continue
             try:
                 tid = int(item.get("track_id", 0) or 0)
             except (TypeError, ValueError):

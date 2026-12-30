@@ -118,6 +118,7 @@ EDGE_PUNISHED = "#ffb347"
 OWNER_COLORS = {
     "Safety": "#ff4d4f",
     "Event": "#ffd23f",
+    "Guard": "#c084fc",
     "Combat": "#ff9f43",
     "Patrol": "#3fbf7f",
     "Override": "#4dd0e1",
@@ -524,6 +525,26 @@ QPushButton#ghost:hover {{
     background: {ELEVATED};
     border-color: {BORDER_STRONG};
     color: {TEXT};
+}}
+QPushButton#miniGhost {{
+    background: transparent;
+    border: 1px solid {BORDER_SUBTLE};
+    color: {MUTED};
+    border-radius: 6px;
+    padding: 0px 8px;
+    min-height: 20px;
+    max-height: 20px;
+    font-size: 11px;
+}}
+QPushButton#miniGhost:hover {{
+    background: {ELEVATED};
+    border-color: {BORDER_STRONG};
+    color: {TEXT};
+}}
+QPushButton#miniGhost:disabled {{
+    color: {DISABLED};
+    border-color: {BORDER_SUBTLE};
+    background: transparent;
 }}
 QPushButton#danger {{
     background: #b23a3a;

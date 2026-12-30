@@ -975,7 +975,41 @@ def runtime_teleport_availability() -> str:
     BotRuntime._update_teleport_availability(nojob, ok)
     if nojob._teleport_available or nav.teleport_available:
         raise AssertionError("当前职业无瞬移技能时必须禁用瞬移")
-    return "MP<阈值禁用 / 回蓝恢复 / 状态栏不可用降级 / 总开关关闭或职业无瞬移禁用"
+    # 喝药阈值低于 min_mp + resume_margin 时：收紧瞬移恢复余量到喝药线并告警，
+    # 避免「喝蓝拉不回恢复阈值」的迟滞死区（默认 12 + 4 > 15 的旧配置场景）。
+    warnings: list[tuple] = []
+    potion_stub = SimpleNamespace(
+        _teleport_params=dict(
+            nav_cfg, min_mp_pct=12.0, mp_resume_margin_pct=4.0
+        ),
+        teleport_error="",
+        _teleport_available=False,
+        _navigator=nav,
+        _planner=planner,
+        _safety=SimpleNamespace(_thresholds={"MP": 15.0}),
+        _log_once=lambda *args, **kwargs: warnings.append((args, kwargs)),
+    )
+    low12 = replace(
+        base, status_bar=StatusBar(ts=2.0, hp_pct=90.0, mp_pct=11.0, available=True)
+    )
+    BotRuntime._update_teleport_availability(potion_stub, low12)
+    if potion_stub._teleport_available or not potion_stub._teleport_mp_blocked:
+        raise AssertionError("MP=11% < 12% 应关闭瞬移并进入迟滞阻塞")
+    if not warnings:
+        raise AssertionError("喝药阈值 15 < min12+margin4 时应输出阈值倒挂告警")
+    mid15 = replace(
+        base, status_bar=StatusBar(ts=2.05, hp_pct=90.0, mp_pct=14.5, available=True)
+    )
+    BotRuntime._update_teleport_availability(potion_stub, mid15)
+    if potion_stub._teleport_available:
+        raise AssertionError("MP=14.5% 未到收紧后的恢复线 15% 应保持阻塞")
+    at15 = replace(
+        base, status_bar=StatusBar(ts=2.1, hp_pct=90.0, mp_pct=15.0, available=True)
+    )
+    BotRuntime._update_teleport_availability(potion_stub, at15)
+    if not potion_stub._teleport_available or potion_stub._teleport_mp_blocked:
+        raise AssertionError("MP 达到喝药线 15% 应解除阻塞恢复瞬移（余量已收紧）")
+    return "MP<阈值禁用 / 回蓝恢复 / 状态栏不可用降级 / 总开关关闭或职业无瞬移禁用 / 喝药阈值倒挂自动收紧余量并告警"
 
 
 def runtime_teleport_reload() -> str:
@@ -1057,6 +1091,20 @@ def runtime_teleport_reload() -> str:
             raise AssertionError("构图门禁未变化时不应清空/重建 planner")
         if ("teleport", True) not in mobility_calls:
             raise AssertionError(f"reload_teleport 未同步 planner 位移能力开关: {mobility_calls}")
+
+        # MP 迟滞状态热重载同步：低蓝阻塞时重载不能瞬间放行；回升到恢复阈值后才解除。
+        stub._last_mp_pct = 5.0  # noqa: SLF001
+        BotRuntime._reload_teleport(stub)
+        if stub._teleport_available or nav.teleport_available or not stub._teleport_mp_blocked:  # noqa: SLF001
+            raise AssertionError("低蓝状态下重载瞬移配置应保持 MP 阻塞且不可用")
+        stub._last_mp_pct = 14.0  # noqa: SLF001  # min 12 + margin 4 = 16，未到恢复线
+        BotRuntime._reload_teleport(stub)
+        if stub._teleport_available or not stub._teleport_mp_blocked:  # noqa: SLF001
+            raise AssertionError("重载时 MP 位于迟滞回差内应继续保持阻塞")
+        stub._last_mp_pct = 20.0  # noqa: SLF001
+        BotRuntime._reload_teleport(stub)
+        if not stub._teleport_available or nav.teleport_available is False or stub._teleport_mp_blocked:  # noqa: SLF001
+            raise AssertionError("重载时 MP 回升到恢复阈值以上应解除阻塞并恢复可用")
 
         # 关闭瞬移（构图门禁 true->false）：planner 与旧路线必须失效并按新拓扑重建。
         char["mobility"]["enabled"] = False
@@ -3638,7 +3686,31 @@ def runtime_walk_teleport_suppression() -> str:
     moved = nav.update(empty, 1.0 / 60.0)
     if not ("teleport" in moved.reason or moved.reason == "teleport_pre_hold"):
         raise AssertionError(f"空平台应正常发起同平台瞬移: {moved}")
-    return "刚出招+附近存活/闪白怪抑制同平台 WALK 瞬移；空平台/跨平台不受影响；目标过滤诊断已告警"
+    # TELEPORT 步骤远距 align_walk 同样让出冷却给 Combat：最近出招+附近有怪时抑制
+    # Nav 水平瞬移加速，避免 Nav 先耗冷却后 Combat 立刻 tp_skip=cooldown 空等。
+    from motion.navigator import ALIGN, NavResult
+
+    tp_align_step = replace(
+        step,
+        action="TELEPORT",
+        dst_plat_id=1,
+        src_x=200.0,
+        dst_x=200.0,
+        takeoff_range=(190.0, 210.0),
+        land_x_range=(190.0, 210.0),
+    )
+    nav.set_plan(RoutePlan(steps=[tp_align_step]))
+    if nav._ctx is not None:  # noqa: SLF001
+        nav._enter(nav._ctx, ALIGN)  # noqa: SLF001
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="align_walk")  # noqa: SLF001
+    if not runtime._walk_teleport_suppression_active(world, 10.2, tp_align_step):  # noqa: SLF001
+        raise AssertionError("TELEPORT ALIGN align_walk + 刚出招 + 附近有怪应抑制 Nav 瞬移")
+    if runtime._walk_teleport_suppression_active(empty, 10.2, tp_align_step):  # noqa: SLF001
+        raise AssertionError("TELEPORT ALIGN 空平台无怪时不应抑制瞬移")
+    nav._last = NavResult(ALIGN, (), 0, 1, reason="align_brake")  # noqa: SLF001
+    if runtime._walk_teleport_suppression_active(world, 10.2, tp_align_step):  # noqa: SLF001
+        raise AssertionError("TELEPORT ALIGN 非 align_walk 微调阶段不属于冷却收敛范围")
+    return "刚出招+附近存活/闪白怪抑制同平台 WALK/TELEPORT ALIGN 瞬移；空平台/跨平台/微调阶段不受影响"
 
 
 def runtime_critical_preempt_gate() -> str:
@@ -4329,23 +4401,175 @@ def runtime_teleport_align_guard_window() -> str:
         if brain.last_nav_busy is not False:
             raise AssertionError("TELEPORT ALIGN 禁抢窗过期后应恢复打怪优先")
         runtime._step_preempt_elapsed = 1.0  # noqa: SLF001
+        runtime._step_preempt_total = 2.47  # noqa: SLF001
         clock[0] += 0.05
         engine.pulse()
         early_guard = float(runtime._teleport_align_guard_until)  # noqa: SLF001
         if early_guard < clock[0] + 1.5 - 1e-6:
             raise AssertionError(f"累计抢占达软上限应提前写入防抖窗: {early_guard}")
         if runtime._step_preempt_elapsed != 0.0:  # noqa: SLF001
-            raise AssertionError("提前进入防抖窗应重置抢占累计，避免攒满硬超时")
+            raise AssertionError("提前进入防抖窗应重置单轮抢占计时")
+        if runtime._step_preempt_total < 2.47 - 1e-9:  # noqa: SLF001
+            raise AssertionError(
+                "软上限清零只能清单轮计时，步骤累计抢占总时长不得被清零: "
+                f"{runtime._step_preempt_total}"
+            )
         clock[0] += 0.05
         engine.pulse()
         if brain.last_nav_busy is not True:
             raise AssertionError("提前进入防抖窗后应禁止 Combat 抢占")
+        # 防抖窗过期后 Combat 可再次抢占；累计总时长继续增长到硬上限后必须触发
+        # route_preempt_starved（旧逻辑每次软上限清零 elapsed 导致硬超时永远失效）。
+        clock[0] = early_guard + 0.05
+        engine.pulse()
+        clock[0] += 0.05
+        engine.pulse()
+        if brain.last_nav_busy is not True:
+            raise AssertionError("累计抢占总时长越过硬上限后应触发 preempt_starved")
+        if not runtime._log_state.get("route_preempt_starved"):  # noqa: SLF001
+            raise AssertionError(
+                "累计总时长越过硬上限后应记录 route_preempt_starved 日志"
+            )
+        if runtime._step_preempt_total < 2.5 - 1e-6:  # noqa: SLF001
+            raise AssertionError(
+                f"步骤累计抢占总时长应持续累计: {runtime._step_preempt_total}"
+            )
     finally:
         runtime.stop()
     return (
-        "TELEPORT ALIGN 交还后开启 1.5s 短禁抢窗且重置累计/保留路线；窗口内 Combat 无法反向抢回；"
-        "过期恢复打怪优先；累计达 limit-guard 前提前进入防抖窗，不触发 preempt_starved"
+        "TELEPORT ALIGN 交还后开启 1.5s 短禁抢窗且仅清单轮计时/保留路线；窗口内 Combat 无法反向抢回；"
+        "软上限只清单轮计时、步骤累计总时长保留并在硬上限触发 preempt_starved"
     )
+
+
+def runtime_down_jump_failure_ban() -> str:
+    """DOWN_JUMP 对齐/超时连续失败：同边第 2 次失败临时禁边 + 开启对齐禁抢防抖窗。"""
+    from types import SimpleNamespace
+
+    from motion.navigator import ALIGN, NavResult
+
+    step = RouteStep(
+        action="DOWN_JUMP",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=200.0,
+        src_y=300.0,
+        dst_x=200.0,
+        dst_y=420.0,
+        takeoff_range=(180.0, 220.0),
+        land_x_range=(180.0, 220.0),
+        launch_span=0.0,
+        rope_id=None,
+        is_static=True,
+        cost=0.0,
+    )
+    runtime = BotRuntime(
+        _FakeEngine(),
+        InputService(_RecorderTransport()),
+        patrol=Patrol(
+            [Waypoint(x=200.0, plat_id=1)],
+            params=_params(down_jump_fail_edge_ban_sec=3.0, route_preempt_guard_sec=1.5),
+        ),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+    )
+    runtime._engine_map_id = 1  # noqa: SLF001
+    disabled_calls: list[tuple] = []
+    runtime._planner = SimpleNamespace(  # noqa: SLF001
+        map_id=1,
+        set_runtime_disabled_edges=lambda keys: disabled_calls.append(tuple(keys)),
+        set_runtime_teleport_blocked=lambda blocked: None,
+    )
+    world = _world(200.0, y=300.0, plat_id=0)
+    runtime._record_down_jump_failure(step, world, 10.0, "step_timeout")  # noqa: SLF001
+    if runtime._down_jump_edge_ban_until:  # noqa: SLF001
+        raise AssertionError("首次 DOWN_JUMP 失败不应立即禁边，仅开启防抖窗")
+    if runtime._down_align_guard_until < 10.0 + 1.5 - 1e-6:  # noqa: SLF001
+        raise AssertionError("DOWN_JUMP 失败后应写入对齐禁抢防抖窗")
+    runtime._record_down_jump_failure(  # noqa: SLF001
+        step, _world(205.0, y=300.0, plat_id=0), 10.5, "step_timeout"
+    )
+    key = edge_key(step)
+    if key not in runtime._down_jump_edge_ban_until:  # noqa: SLF001
+        raise AssertionError("同一 DOWN_JUMP 边连续 2 次失败应写入临时禁边")
+    runtime._sync_teleport_edge_bans(10.8)  # noqa: SLF001
+    if key not in runtime._teleport_banned_keys:  # noqa: SLF001
+        raise AssertionError("DOWN_JUMP 禁边应同步到 planner 的 runtime_disabled_edges")
+    if not disabled_calls or key not in disabled_calls[-1]:
+        raise AssertionError(f"planner 未收到 DOWN_JUMP 禁边集合: {disabled_calls}")
+    if runtime._teleport_global_blocked:  # noqa: SLF001
+        raise AssertionError("DOWN_JUMP 失败不得触发全局 TELEPORT 熔断")
+    runtime._sync_teleport_edge_bans(14.0)  # noqa: SLF001
+    if key in runtime._teleport_banned_keys or runtime._down_jump_edge_ban_until:  # noqa: SLF001
+        raise AssertionError("DOWN_JUMP 禁边到期后应自动解除")
+    return "DOWN_JUMP 连续 2 次失败→临时禁边+防抖窗；planner 同步禁用并到期自动解除；不误触发全局瞬移熔断"
+
+
+def memory_oracle_isolation_scan() -> str:
+    """静态扫描：生产代码零 ReadProcessMemory/内存真值引用；tools 探针不 import 生产模块。"""
+    root = Path(__file__).resolve().parent.parent
+    forbidden_tokens = ("ReadProcessMemory", "beidou_memory_offsets", "qa_mem_probe")
+    problems: list[str] = []
+    scanned = 0
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root)
+        parts = set(rel.parts)
+        if parts & {".venv", "__pycache__", "tools", "logs", "data", "assets"}:
+            continue
+        if path.name.endswith("self_test.py"):
+            continue
+        scanned += 1
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for token in forbidden_tokens:
+            if token in text:
+                problems.append(f"{rel}: 含 {token}")
+    if problems:
+        raise AssertionError("; ".join(problems))
+    probe = root / "tools" / "qa_mem_probe.py"
+    if not probe.is_file():
+        raise AssertionError("缺少隔离的 tools/qa_mem_probe.py 诊断探针")
+    probe_text = probe.read_text(encoding="utf-8")
+    if "ReadProcessMemory" not in probe_text:
+        raise AssertionError("tools/qa_mem_probe.py 应保留内存只读真值探针实现")
+    production_roots = {
+        "brain",
+        "motion",
+        "planner",
+        "perception",
+        "world",
+        "input",
+        "runtime",
+        "engine",
+        "contracts",
+        "teleport_policy",
+        "mobility_profile",
+        "mode_profile",
+        "logbus",
+        "ui_tools",
+        "tools",
+    }
+    tree = ast.parse(probe_text, filename=str(probe))
+    for node in ast.walk(tree):
+        names: list[str] = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                raise AssertionError("tools/qa_mem_probe.py 不得使用相对导入")
+            names = [node.module or ""]
+        for name in names:
+            top = name.split(".")[0]
+            if top in production_roots:
+                raise AssertionError(f"tools/qa_mem_probe.py 不得 import 生产模块: {name}")
+    return f"扫描 {scanned} 个生产 py：零 ReadProcessMemory/内存真值引用；tools 探针零生产模块 import"
 
 
 _TESTS = (
@@ -4405,6 +4629,8 @@ _TESTS = (
     ("runtime_tp_failed_fallback", runtime_teleport_failed_burst_fallback),
     ("runtime_state_not_ready_resume", runtime_state_not_ready_auto_resume),
     ("runtime_grab_not_launched_exempt", runtime_grab_not_launched_knockback_exempt),
+    ("runtime_down_jump_ban", runtime_down_jump_failure_ban),
+    ("memory_isolation", memory_oracle_isolation_scan),
     ("hotkey", hotkey_dry_run),
     ("purity", module_purity),
 )

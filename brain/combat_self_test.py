@@ -2328,6 +2328,35 @@ def real_config_baseline() -> str:
     )
 
 
+def teleport_landing_requires_hit_gain() -> str:
+    """打怪瞬移收益：落点必须比当前站位多命中至少 1 个有效目标，命中数不增则拒绝。"""
+    from world.monster_fusion import MonsterTarget
+
+    profile = _profile()
+    aoe = next(item for item in profile["combat"]["skills"] if item["name"] == "aoe")
+    aoe["reach_x_px"] = 150.0
+    aoe["behind_x_px"] = 150.0
+    aoe["aoe_min_targets"] = 1
+    combat = _combat(profile=profile)
+
+    def mt(dx: float, track_id: int = 1) -> MonsterTarget:
+        return MonsterTarget.from_dict(_monster(dx, track_id=track_id))
+
+    # 当前 1 只在框内，瞬移 130px 后仍只有 1 只：命中数没有增加 → 拒绝白耗冷却/MP。
+    no_gain = [mt(100.0)]
+    if combat._teleport_landing_worthwhile(  # noqa: SLF001
+        1, 130.0, skill_name="aoe", targets=no_gain, min_targets=1
+    ):
+        raise AssertionError("命中数未增加的落点不应发起瞬移")
+    # 当前 0 只在框内，瞬移后命中 1 只：命中数 +1 → 允许发起。
+    gain = [mt(250.0)]
+    if not combat._teleport_landing_worthwhile(  # noqa: SLF001
+        1, 130.0, skill_name="aoe", targets=gain, min_targets=1
+    ):
+        raise AssertionError("命中数增加的有效落点应允许发起瞬移")
+    return "打怪瞬移仅在落点有效命中数至少 +1 时发起；持平落点拒绝"
+
+
 def cluster_landing_low_value_boundary() -> str:
     """聚怪/瞬移落点收益：conservative margin 边界不再误拒 chase_range 内目标。"""
     import json
@@ -2737,6 +2766,44 @@ def pure_aoe_chases_out_of_box() -> str:
     return "纯群攻 aoe_min_targets=1 可追框外近怪；超 chase_range 或 aoe_min_targets>1 仍不追"
 
 
+def pure_aoe_single_target_clustering_disabled() -> str:
+    """纯群攻 aoe_min_targets=1：即使配置误开 clustering，也不产生 max_walk 空循环。"""
+    section = {
+        "enabled": True,
+        "min_cluster_size": 1,
+        "window_half_width_px": 100.0,
+        "dy_min_px": -40.0,
+        "dy_max_px": 80.0,
+        "edge_margin_px": 36.0,
+        "switch_hysteresis_px": 35.0,
+        "min_gain_targets": 1,
+        "settle_hold_sec": 0.1,
+        "lure_budget_sec": 1.2,
+        "lure_cooldown_sec": 1.8,
+        "max_walk_cooldown_sec": 1.2,
+        "prefer_over_single": True,
+        "use_teleport": False,
+        "target_names": [],
+    }
+    combat = _combat(profile=_pure_aoe_profile(1))
+    combat.set_platform_bounds(lambda plat_id: (0.0, 5000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(section)
+    if combat.clustering_params.enabled:
+        raise AssertionError("纯群攻 aoe_min_targets=1 应强制禁用聚怪")
+    far = [_monster(250.0, track_id=1), _monster(300.0, track_id=2), _monster(350.0, track_id=3)]
+    combat.update(_world(far), 1.0)
+    state = combat.runtime_state(1.0)
+    if state.get("clustering_diag") == "max_walk" or state.get("clustering_diag_extra"):
+        raise AssertionError(f"纯群攻 aoe_min_targets=1 不应进入 max_walk 聚怪空循环: {state}")
+    # 有单攻或 aoe_min_targets>=2 时聚怪仍按配置启用。
+    need2 = _combat(profile=_pure_aoe_profile(2))
+    need2.set_platform_bounds(lambda plat_id: (0.0, 5000.0) if plat_id == 1 else None)
+    need2.set_clustering_params(section)
+    if not need2.clustering_params.enabled:
+        raise AssertionError("aoe_min_targets>=2 时聚怪不应被误禁用")
+    return "纯群攻 aoe_min_targets=1 聚怪自动禁用且零 max_walk 空循环；多目标群攻保留聚怪"
+
+
 def traveling_chase_after_cluster_none() -> str:
     """移动途中聚怪返回 None 后：允许单目标策略下短追，而不是立刻 out_of_range。"""
     section = {
@@ -2754,6 +2821,13 @@ def traveling_chase_after_cluster_none() -> str:
         "use_teleport": False,
     }
     profile = _pure_aoe_profile(1)
+    # 追加一个低优先级单攻：技能组合不再是「纯群攻 aoe_min_targets=1」，
+    # 聚怪保持有效以覆盖「聚怪返回 None 后短追」路径（纯群攻单目标聚怪会被自动禁用）。
+    single = dict(
+        next(item for item in _profile()["combat"]["skills"] if item["name"] == "normal")
+    )
+    single["enabled"] = True
+    profile["combat"]["skills"].append(single)
     profile["combat"]["travel_allow_single_attack"] = True
     one = [_monster(230.0, track_id=1)]
 
@@ -2914,9 +2988,11 @@ _OFFLINE_TESTS = (
     ("hold_empty_release", hold_attack_empty_early_release),
     ("real_baseline", real_config_baseline),
     ("pure_aoe_chase", pure_aoe_chases_out_of_box),
+    ("pure_aoe_no_cluster", pure_aoe_single_target_clustering_disabled),
     ("traveling_chase", traveling_chase_after_cluster_none),
     ("cluster_tp_cooldown", cluster_max_walk_tp_cooldown_short),
     ("cluster_landing_boundary", cluster_landing_low_value_boundary),
+    ("teleport_landing_gain", teleport_landing_requires_hit_gain),
     ("flash_hold_no_damage", flash_hold_missing_damage_warning),
     ("cluster_teleport_min", cluster_teleport_min_targets_relaxed),
     ("cluster_diag", cluster_diag_and_short_cooldown),

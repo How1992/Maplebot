@@ -197,6 +197,15 @@ def load_patrol_params(path: Path | str | None = None) -> dict:
     params["route_preempt_guard_sec"] = max(
         0.0, float(section.get("route_preempt_guard_sec", 1.5))
     )
+    # 运行期熔断：同一条 TELEPORT 边连续失败 / 短时连败全局熔断的禁用时长，
+    # 以及同一条 DOWN_JUMP 边重复对齐超时/失败时的临时禁用时长。显式配置化，
+    # 不再依赖 runtime 内部隐藏默认值。
+    params["teleport_fail_edge_ban_sec"] = max(
+        0.0, float(section.get("teleport_fail_edge_ban_sec", 3.0))
+    )
+    params["down_jump_fail_edge_ban_sec"] = max(
+        0.0, float(section.get("down_jump_fail_edge_ban_sec", 3.0))
+    )
     # Navigator 报 IDLE/done 后的短到点确认宽限：平台归属/坐标滞后几十毫秒时
     # 仍按当前航点已到达处理，禁止立即重规划同航点 1 步空 WALK。
     params["route_finish_grace_sec"] = max(

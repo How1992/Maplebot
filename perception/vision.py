@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 
 from contracts import ObservationPacket, VisionView
+from perception.guard_recognition import GuardRecognizer
 from perception.interframe_bridge import InterframeBridge
 from perception.minimap_geometry import half_up
 from perception.timing import PerceptionTimings
@@ -77,12 +78,23 @@ class VisionAdapter:
         timings: PerceptionTimings | None = None,
         detector=None,
         bridge=None,
+        guard_recognizer=None,
         minimap_box_provider=None,
         clock=None,
     ) -> None:
         self._profile = dict(profile) if profile is not None else load_vision_profile(profile_path)
         self._timings = timings if timings is not None else PerceptionTimings()
         self._detector = detector if detector is not None else YoloDetector(self._profile)
+        self._guard_recognizer = guard_recognizer
+        self.guard_error = ""
+        if self._guard_recognizer is None:
+            try:
+                self._guard_recognizer = GuardRecognizer(
+                    clock=clock if clock is not None else time.perf_counter
+                )
+            except Exception as exc:
+                self._guard_recognizer = None
+                self.guard_error = f"{type(exc).__name__}: {exc}"
         self._bridge = (
             bridge
             if bridge is not None
@@ -147,6 +159,27 @@ class VisionAdapter:
         """实际生效的推理执行器（含回退说明），供启动日志与 HUD 显示。"""
         return str(getattr(self._detector, "provider_note", ""))
 
+    @property
+    def guard_recognizer(self) -> GuardRecognizer | None:
+        return self._guard_recognizer
+
+    def reload_guard_profile(
+        self,
+        profile: dict | None = None,
+        profile_path: Path | str | None = None,
+    ) -> dict | None:
+        """热重载守卫识别配置；识别器缺失时尝试补建。"""
+        if self._guard_recognizer is None:
+            try:
+                self._guard_recognizer = GuardRecognizer(
+                    profile=profile, profile_path=profile_path
+                )
+            except Exception as exc:
+                self.guard_error = f"{type(exc).__name__}: {exc}"
+                return None
+            return self._guard_recognizer.profile
+        return self._guard_recognizer.reload(profile=profile, profile_path=profile_path)
+
     # ---- 生命周期 -------------------------------------------------------
 
     def start(self) -> None:
@@ -209,8 +242,10 @@ class VisionAdapter:
                 # 桥接不可信：框位不位移、只供 HUD 显示，本帧不可用于攻击判定。
                 view.reset_reason = step.reason
                 self._attach(packet, view, False, exclusions)
+                self._append_template_guards(packet, frame)
                 return
             self._attach(packet, view, True, exclusions)
+            self._append_template_guards(packet, frame)
         except Exception as exc:
             # 感知异常不得杀死 60Hz 取帧泵：记录后本帧不产出任何框。
             self.last_error = f"{type(exc).__name__}: {exc}"
@@ -323,6 +358,16 @@ class VisionAdapter:
                 # 五-2：死亡怪物单独标 state=dying，供渲染与追踪；融合层门禁禁止对其出招。
                 monsters.append(dict(item, state="dying"))
                 continue
+            guard_meta = (
+                self._guard_recognizer.match_item(item, batch.class_names)
+                if self._guard_recognizer is not None
+                else None
+            )
+            if guard_meta is not None:
+                # 守卫独立类别：打上只读元数据后仍进入世界层怪物框集合。
+                item.update(guard_meta)
+                monsters.append(item)
+                continue
             if box.cls in self._monster_ids:
                 monsters.append(item)
                 continue
@@ -337,6 +382,23 @@ class VisionAdapter:
         packet.monsters = monsters
         packet.drops = drops
         packet.yolo_player = self._pick_player(players, float(batch.ts))
+
+    def _append_template_guards(self, packet: ObservationPacket, frame: np.ndarray) -> None:
+        """可选轻量 CV 模板守卫钩子：无模板/未启用时 O(1) 返回不扫描画面。"""
+        recognizer = self._guard_recognizer
+        if recognizer is None or frame is None or frame.size == 0:
+            return
+        view = packet.vision
+        if view is not None and view.reset_reason:
+            return
+        matches = recognizer.template_matches(
+            frame,
+            ts=float(packet.ts),
+            frame_id=int(self._frame_id),
+            now=float(self._clock()),
+        )
+        if matches:
+            packet.monsters = list(packet.monsters or []) + matches
 
     def _pick_player(self, players: list[dict], ts: float) -> dict | None:
         """主角色候选的选择：**就近优先**，离上一帧太远的一律不认。

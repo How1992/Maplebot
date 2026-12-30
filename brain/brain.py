@@ -23,11 +23,13 @@ from pathlib import Path
 from contracts import KeyRequest, WorldState
 from brain.buff import BuffCast, BuffManager
 from brain.combat import Combat, CombatDecision
+from brain.guard_handler import GuardDecision, GuardState
 
 DEFAULT_COMBAT_PROFILE = Path(__file__).resolve().parent.parent / "config" / "combat_profile.json"
 
 OWNER_SAFETY = "Safety"
 OWNER_EVENT = "Event"
+OWNER_GUARD = "Guard"
 OWNER_COMBAT = "Combat"
 OWNER_PATROL = "Patrol"
 
@@ -68,10 +70,16 @@ class BrainDecision:
     # T6.3 不掌权的 Buff 动作：由 runtime 按 NAV 优先级执行，
     # 只有真正走完 cast_lock 才回写 BuffManager.complete()。
     buff: BuffCast | None = None
+    # 守卫决策（即使非活跃也透传确认态/诊断，便于日志与 UI 查看）。
+    guard: GuardDecision | None = None
 
     @property
     def is_combat(self) -> bool:
         return self.owner == OWNER_COMBAT
+
+    @property
+    def is_guard(self) -> bool:
+        return self.owner == OWNER_GUARD
 
 
 class Brain:
@@ -86,6 +94,7 @@ class Brain:
         safety=None,
         event=None,
         buff: BuffManager | None = None,
+        guard=None,
     ) -> None:
         self._config = load_brain_profile(profile_path, profile=profile)
         self._combat = combat if combat is not None else Combat(profile_path=profile_path)
@@ -94,9 +103,12 @@ class Brain:
         self._event = event
         # T6.3 Buff：非掌权动作，只在 Patrol 结果里附带。
         self._buff = buff
+        # 防挂机守卫：Safety/Event 之后、Combat 之前仲裁；enabled=false 时零开销直通。
+        self._guard = guard
         self._owner = OWNER_PATROL
         self.last_owner = OWNER_PATROL
         self.handover_count = 0
+        self._last_now = 0.0
 
     # ---- 只读 -----------------------------------------------------------
 
@@ -113,12 +125,41 @@ class Brain:
         return self._buff
 
     @property
+    def guard(self):
+        return self._guard
+
+    @property
     def handover_resets_nav(self) -> bool:
         return bool(self._config["handover_reset_nav"])
 
     def set_buff(self, buff: BuffManager | None) -> None:
         """T6.3 热重载：替换 BuffManager，下一帧按新配置调度。"""
         self._buff = buff
+
+    def set_guard(self, guard) -> None:
+        """注入/热重载守卫处理器；None 表示关闭守卫仲裁。"""
+        self._guard = guard
+        self._clear_combat_guard_focus()
+
+    def _clear_combat_guard_focus(self) -> None:
+        setter = getattr(self._combat, "set_guard_focus", None)
+        if callable(setter):
+            setter(None)
+
+    def _apply_combat_guard_focus(self, guard: GuardDecision) -> None:
+        setter = getattr(self._combat, "set_guard_focus", None)
+        if not callable(setter):
+            return
+        target = guard.target or {}
+        setter(
+            {
+                "guard_key": guard.guard_key,
+                "track_id": int(target.get("track_id", 0) or 0),
+                "prefer_skill_mode": guard.prefer_skill_mode,
+                "display_name": guard.display_name,
+                "bbox": target.get("bbox"),
+            }
+        )
 
     def set_safety(self, safety) -> None:
         """T6.1 热重载：替换 Safety 实例，下一帧按新配置调度。"""
@@ -132,6 +173,10 @@ class Brain:
         """急停 / 人工接管：强制回到 Patrol 并清空下层状态。"""
         self._owner = OWNER_PATROL
         self._combat.reset()
+        self._clear_combat_guard_focus()
+        guard = self._guard
+        if guard is not None and hasattr(guard, "reset_transient_state_on_resume"):
+            guard.reset_transient_state_on_resume(self._last_now)
         safety = self._safety
         if safety is not None and hasattr(safety, "reset"):
             safety.reset()
@@ -151,7 +196,8 @@ class Brain:
         nav_busy: bool = False,
     ) -> BrainDecision:
         previous = self._owner
-        owner, request, reason, combat, safety_request, buff = self._dispatch(
+        self._last_now = float(now)
+        owner, request, reason, combat, safety_request, buff, guard = self._dispatch(
             world, now, dt, nav_state, nav_busy=nav_busy
         )
         self._owner = owner
@@ -170,6 +216,7 @@ class Brain:
                         release()
                     else:
                         self._combat.reset()
+                    self._clear_combat_guard_focus()
         return BrainDecision(
             owner=owner,
             request=request,
@@ -178,6 +225,7 @@ class Brain:
             combat=combat,
             safety_request=safety_request,
             buff=buff,
+            guard=guard,
         )
 
     def _dispatch(
@@ -195,6 +243,7 @@ class Brain:
         CombatDecision | None,
         KeyRequest | None,
         BuffCast | None,
+        GuardDecision | None,
     ]:
         safety_action: KeyRequest | None = None
         # 1) Safety（T5.1 注入后生效）
@@ -205,15 +254,58 @@ class Brain:
                 busy_setter(bool(locked_fn(now)) if callable(locked_fn) else False)
             active, request, reason = self._safety.update(world, now, dt)
             if active:
-                return OWNER_SAFETY, request, f"safety:{reason}", None, None, None
+                if self._guard is not None and self._guard.enabled:
+                    self._guard.reset_transient_state_on_resume(now)
+                self._clear_combat_guard_focus()
+                return OWNER_SAFETY, request, f"safety:{reason}", None, None, None, None
             # active=False 的请求是「吃药」这类不掌权动作，随任意掌权者一起提交。
             safety_action = request
         # 2) Event（T5.3 注入后生效）
         if self._config["event_enabled"] and self._event is not None:
             active, request, reason = self._event.update(world, now, dt)
             if active:
-                return OWNER_EVENT, request, f"event:{reason}", None, safety_action, None
-        # 3) Combat：寻路跳跃/爬绳执行中（nav_busy）绝不让 Combat 插队（蓝图 T4.5），
+                if self._guard is not None and self._guard.enabled:
+                    self._guard.reset_transient_state_on_resume(now)
+                self._clear_combat_guard_focus()
+                return OWNER_EVENT, request, f"event:{reason}", None, safety_action, None, None
+        # 3) Guard：优先级高于常规打怪/巡逻；低血低蓝吃药时立即让位释放按键。
+        guard_decision: GuardDecision | None = None
+        guard = self._guard
+        if guard is not None and getattr(guard, "enabled", False):
+            if safety_action is not None:
+                if guard.state != GuardState.IDLE:
+                    guard.reset_transient_state_on_resume(now)
+                self._clear_combat_guard_focus()
+            else:
+                guard_decision = guard.update(world, now, dt)
+                if guard_decision.active:
+                    if guard_decision.state == GuardState.ENGAGING_KILL:
+                        self._apply_combat_guard_focus(guard_decision)
+                        hold_setter = getattr(self._combat, "set_potion_hold", None)
+                        if callable(hold_setter):
+                            hold_setter(False)
+                        combat_decision = self._combat.update(world, now, dt)
+                        return (
+                            OWNER_GUARD,
+                            combat_decision.request,
+                            f"guard:{guard_decision.state.value.lower()}:{combat_decision.reason}",
+                            combat_decision,
+                            safety_action,
+                            None,
+                            guard_decision,
+                        )
+                    self._clear_combat_guard_focus()
+                    return (
+                        OWNER_GUARD,
+                        None,
+                        f"guard:{guard_decision.state.value.lower()}:{guard_decision.reason}",
+                        None,
+                        safety_action,
+                        None,
+                        guard_decision,
+                    )
+                self._clear_combat_guard_focus()
+        # 4) Combat：寻路跳跃/爬绳执行中（nav_busy）绝不让 Combat 插队（蓝图 T4.5），
         #    避免起跳瞬间被技能打断；Combat 掌权时绝不补 Buff。
         if self._config["combat_enabled"] and not nav_busy:
             hold_setter = getattr(self._combat, "set_potion_hold", None)
@@ -228,6 +320,7 @@ class Brain:
                     decision,
                     safety_action,
                     None,
+                    guard_decision,
                 )
             buff_cast = self._buff.update(world, now, nav_state) if self._buff is not None else None
             return (
@@ -237,10 +330,11 @@ class Brain:
                 decision,
                 safety_action,
                 buff_cast,
+                guard_decision,
             )
-        # 4) Patrol（由组合根驱动，这里只表达「掌权者是 Patrol」）
+        # 5) Patrol（由组合根驱动，这里只表达「掌权者是 Patrol」）
         buff_cast = self._buff.update(world, now, nav_state) if self._buff is not None else None
-        return OWNER_PATROL, None, "patrol", None, safety_action, buff_cast
+        return OWNER_PATROL, None, "patrol", None, safety_action, buff_cast, guard_decision
 
 
 def load_brain(

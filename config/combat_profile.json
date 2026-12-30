@@ -56,6 +56,7 @@
     "hold_attack_sec": 0.7,
     "hold_attack_post_lock_sec": 0.4,
     "teleport_landing_margin_px": 12.0,
+    "teleport_min_gain_targets": 1,
     "departure_quiet_sec": 0.6,
     "flash_assist_enabled": true,
     "flash_assist_max_obs_age_sec": 0.75,
@@ -93,7 +94,7 @@
     "turn_max_sec": 0.45,
     "turn_block_sec": 0.35,
     "clustering": {
-      "enabled": true,
+      "enabled": false,
       "min_cluster_size": 1,
       "window_half_width_px": 180.0,
       "dy_min_px": -40.0,

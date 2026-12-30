@@ -369,6 +369,76 @@ def map_name_banner_noise_filter() -> str:
     return "纯英文噪声过滤；复合串提取本地正式名；正式名首帧直切；噪声不清候选；_recognize 兜底切图"
 
 
+def map_name_ocr_log_dedup() -> str:
+    """OCR 地图日志：1x 漏字与 3x 救回交替复识别不再刷原文，只在真正切图时写一条汇总。"""
+    import contextlib
+    import io
+    import json
+    import tempfile
+
+    from logbus import get_bus
+    from perception.map_name import MapNameAdapter
+
+    entries = [
+        {"map_id": 103000105, "name_cn": "地铁一号线<第4地区>", "name_en": "",
+         "street": "废弃都市", "ocr_aliases": [], "mob_ids": []},
+    ]
+    bus = get_bus()
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "local_maps.json"
+        path.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        adapter = MapNameAdapter(local_maps_file=str(path))
+
+        def fake_1x(frame):
+            adapter._on_ocr_pass_log(  # noqa: SLF001
+                ["庞弃都市地铁", "地铁一号线<第地区>"], "地铁一号线<第地区>", "1"
+            )
+            return "地铁一号线<第地区>"
+
+        def fake_3x(frame, high_precision=False, pass_name=""):
+            adapter._on_ocr_pass_log(  # noqa: SLF001
+                ["废弃都市地铁", "地铁一号线<第4地区>"], "地铁一号线<第4地区>", "切图3x"
+            )
+            return "地铁一号线<第4地区>"
+
+        adapter._resolver.extract_map_name_from_frame = fake_1x  # noqa: SLF001
+        adapter._resolver._extract_map_name_timed = fake_3x  # noqa: SLF001
+        before = len([e for e in bus.entries() if e.source == "map_ocr"])
+        frame = np.zeros((10, 10, 3), dtype=np.uint8)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            for _ in range(15):
+                adapter._precision_at = 0.0  # noqa: SLF001 强制每轮都走 1x→3x 交替
+                adapter._recognize(frame, epoch=adapter._title_epoch)  # noqa: SLF001
+        stdout_text = buf.getvalue()
+        if "OCR地图原文" in stdout_text or "OCR地图选用" in stdout_text:
+            raise AssertionError(f"默认不应逐趟打印 OCR 原文到 stdout: {stdout_text!r}")
+        if adapter.map_id != 103000105:
+            raise AssertionError(f"3x 救回应确认正确地图: {adapter.map_id}")
+        added = [e for e in bus.entries() if e.source == "map_ocr"][before:]
+        # 仅首趟切图 1 条 + 未命中限频日志至多 1 条；绝不随 15 趟循环线性增长
+        if len(added) > 2:
+            raise AssertionError(f"复识别日志未去重: {[e.message for e in added]}")
+
+        # 未识别前持续乱码：未命中日志也受 60s 限频约束
+        adapter2 = MapNameAdapter(local_maps_file=str(path))
+
+        def fake_garbage(frame):
+            adapter2._on_ocr_pass_log(["???"], "???", "1")  # noqa: SLF001
+            return "???"
+
+        adapter2._resolver.extract_map_name_from_frame = fake_garbage  # noqa: SLF001
+        before2 = len([e for e in bus.entries() if e.source == "map_ocr"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            for i in range(20):
+                adapter2._commit("???", None)  # noqa: SLF001
+                adapter2._next_at = 0.0  # noqa: SLF001 绕过退避连调
+        added2 = [e for e in bus.entries() if e.source == "map_ocr"][before2:]
+        if len(added2) > 1:
+            raise AssertionError(f"持续未命中应限频为 60s 最多一条: {len(added2)} 条")
+    return "1x漏字/3x救回交替复识别 15 趟不再刷原文，仅首趟 1 条；持续未命中 60s 限频"
+
+
 def capture_geometry_retry_helper() -> str:
     """GPU 捕获启动窗口几何有限次重试：前两次 None，第三次返回尺寸；始终失败有界退出。"""
     from perception.capture_source import wait_for_window_geometry
@@ -407,6 +477,7 @@ _OFFLINE_TESTS = (
     ("layering", layer_boundary),
     ("map_name_fuzzy", map_name_fuzzy_fallback),
     ("map_name_noise", map_name_banner_noise_filter),
+    ("map_name_log_dedup", map_name_ocr_log_dedup),
     ("capture_geometry_retry", capture_geometry_retry_helper),
 )
 _LIVE_TEST = ("live_60hz", live_capture)

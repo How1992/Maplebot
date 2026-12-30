@@ -759,7 +759,11 @@ class PerceptionEngine:
         if world is None:
             world = WorldState(0.0, 0.0, 0.0, 0.0, 0.0, None, None)
         # 快照必须与引擎内部状态彻底解耦：WorldState 可变，这里做浅拷贝并复制列表。
-        frozen_world = replace(world, monsters=list(world.monsters))
+        frozen_world = replace(
+            world,
+            monsters=list(world.monsters),
+            active_guards=[dict(item) for item in (world.active_guards or ())],
+        )
         owner, nav_state = "Idle", "IDLE"
         extra: dict = {}
         if self._state_provider is not None:

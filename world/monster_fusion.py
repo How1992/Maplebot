@@ -106,6 +106,9 @@ class MonsterTarget:
     is_fresh: bool = False
     extrapolated: bool = False
     state: str = "live"
+    is_guard: bool = False
+    guard_key: str = ""
+    guard_priority: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """写入 ``WorldState.monsters`` 的字典形态（契约要求 list[dict]）。"""
@@ -134,6 +137,9 @@ class MonsterTarget:
             "gate_reason": self.gate_reason,
             "player_source": self.player_source,
             "facing": self.facing,
+            "is_guard": self.is_guard,
+            "guard_key": self.guard_key,
+            "guard_priority": self.guard_priority,
         }
 
     @classmethod
@@ -164,6 +170,9 @@ class MonsterTarget:
             is_fresh=bool(item.get("is_fresh", False)),
             extrapolated=bool(item.get("extrapolated", False)),
             state=str(item.get("state", "live") or "live").strip().lower(),
+            is_guard=bool(item.get("is_guard", False)),
+            guard_key=str(item.get("guard_key", "") or ""),
+            guard_priority=int(item.get("guard_priority", 0) or 0),
         )
 
 
@@ -217,10 +226,51 @@ class MonsterFusion:
         不传时退化为直接用当帧原始检测（无 MOT，fresh 仅看时效）。
         """
         anchor = self._anchor_for_world(world, packet)
+        targets = self._targets(packet, tracked, anchor)
         return replace(
             world,
-            monsters=[item.to_dict() for item in self._targets(packet, tracked, anchor)],
+            monsters=[item.to_dict() for item in targets],
+            active_guards=self.active_guards(targets, world),
         )
+
+    @staticmethod
+    def active_guards(targets: list[MonsterTarget], world: WorldState) -> list[dict[str, Any]]:
+        """稳定的守卫只读快照：含元数据、屏幕坐标/相对位移、世界坐标与置信度。"""
+        snapshots: list[dict[str, Any]] = []
+        for target in targets:
+            if not target.is_guard:
+                continue
+            state = str(target.state or "live").strip().lower()
+            if state in ("dying", "dead"):
+                continue
+            snapshots.append(
+                {
+                    "track_id": target.track_id,
+                    "guard_key": target.guard_key,
+                    "guard_priority": int(target.guard_priority),
+                    "name": target.name,
+                    "cls": target.cls,
+                    "score": float(target.score),
+                    "bbox": target.bbox,
+                    "screen_x": float(target.cx),
+                    "screen_y": float(target.cy),
+                    "dx": float(target.dx),
+                    "dy": float(target.dy),
+                    "distance": float(target.distance),
+                    "world_x": float(world.wx) + float(target.dx),
+                    "world_y": float(world.wy) - float(target.dy),
+                    "facing": target.facing,
+                    "side": target.side,
+                    "height": target.height,
+                    "is_fresh": bool(target.is_fresh),
+                    "attackable": bool(target.attackable),
+                    "gate_reason": target.gate_reason,
+                    "obs_age": float(target.obs_age),
+                    "state": state,
+                }
+            )
+        snapshots.sort(key=lambda item: (-int(item["guard_priority"]), float(item["distance"])))
+        return snapshots
 
     def targets(
         self,
@@ -381,6 +431,9 @@ class MonsterFusion:
             and obs_age <= self._max_age
             and misses <= self._max_misses
         )
+        is_guard = bool(item.get("is_guard", False))
+        guard_key = str(item.get("guard_key", "") or "")
+        guard_priority = int(item.get("guard_priority", 0) or 0)
 
         if anchor is None:
             # 没有角色锚点：用画面坐标占位，dx/dy 记为 0 并显式标记不可攻击。
@@ -409,6 +462,9 @@ class MonsterFusion:
                 is_fresh=False,
                 extrapolated=extrapolated,
                 state=state,
+                is_guard=is_guard,
+                guard_key=guard_key,
+                guard_priority=guard_priority,
             )
             return target
 
@@ -451,6 +507,9 @@ class MonsterFusion:
             is_fresh=is_fresh,
             extrapolated=extrapolated,
             state=state,
+            is_guard=is_guard,
+            guard_key=guard_key,
+            guard_priority=guard_priority,
         )
 
     def _side(self, dx: float, facing: str) -> str:

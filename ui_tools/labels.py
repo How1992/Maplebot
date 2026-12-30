@@ -5,6 +5,7 @@ from __future__ import annotations
 OWNER_TEXT = {
     "Safety": "安全锁",
     "Event": "地图事件",
+    "Guard": "守卫处置",
     "Combat": "打怪",
     "Patrol": "巡逻",
     "Override": "外部接管",

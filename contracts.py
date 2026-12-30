@@ -144,6 +144,8 @@ class WorldState:
     drops: tuple[dict[str, Any], ...] = ()
     yolo_player: dict[str, Any] | None = None
     cv_player: dict[str, Any] | None = None
+    # 第 2 层守卫只读快照：由 MonsterFusion 生成，含守卫元数据与屏幕/世界坐标。
+    active_guards: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

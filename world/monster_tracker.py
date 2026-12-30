@@ -87,6 +87,9 @@ class MobTrack:
     last_ts: float = 0.0
     bridged: bool = False
     state: str = "live"
+    is_guard: bool = False
+    guard_key: str = ""
+    guard_priority: int = 0
 
     @property
     def time_since_update(self) -> float:
@@ -115,6 +118,9 @@ class MobTrack:
             "bridged": self.bridged,
             "extrapolated": self.misses > 0,
             "state": self.state,
+            "is_guard": self.is_guard,
+            "guard_key": self.guard_key,
+            "guard_priority": self.guard_priority,
         }
 
 
@@ -263,6 +269,12 @@ class MonsterTracker:
         track.h = float(item.get("h", track.h))
         track.score = float(item.get("score", track.score))
         track.bridged = bool(item.get("bridged", False))
+        if bool(item.get("is_guard", False)):
+            track.is_guard = True
+            track.guard_key = str(item.get("guard_key", track.guard_key) or track.guard_key)
+            track.guard_priority = int(
+                item.get("guard_priority", track.guard_priority) or track.guard_priority
+            )
         track._now = ts
 
     def _remember_batch(self, packet: ObservationPacket) -> None:
@@ -322,6 +334,12 @@ class MonsterTracker:
             track.cls = incoming_cls
             track.name = str(item.get("name", track.name))
         track.bridged = bool(item.get("bridged", False))
+        if bool(item.get("is_guard", False)) or track.is_guard:
+            track.is_guard = True
+            track.guard_key = str(item.get("guard_key", track.guard_key) or track.guard_key)
+            track.guard_priority = int(
+                item.get("guard_priority", track.guard_priority) or track.guard_priority
+            )
         # 死亡态单向收敛：已经 dying/dead 的轨迹不得因闪帧/误检 live 复活。
         rank = {"live": 0, "dying": 1, "dead": 2}
         if rank.get(incoming_state, 0) > rank.get(track.state, 0):
@@ -355,6 +373,9 @@ class MonsterTracker:
             last_ts=ts,
             bridged=bool(item.get("bridged", False)),
             state=self._item_state(item),
+            is_guard=bool(item.get("is_guard", False)),
+            guard_key=str(item.get("guard_key", "") or ""),
+            guard_priority=int(item.get("guard_priority", 0) or 0),
             _now=ts,
         )
         self._next_id += 1
@@ -381,6 +402,11 @@ class MonsterTracker:
             for det_index, item in enumerate(detections):
                 item_cls = int(item["cls"])
                 same_cls = track.cls == item_cls
+                item_is_guard = bool(item.get("is_guard", False))
+                if item_is_guard != bool(track.is_guard):
+                    continue
+                if item_is_guard and str(item.get("guard_key", "") or "") != track.guard_key:
+                    continue
                 item_state = self._item_state(item)
                 cross_dying = (
                     not same_cls

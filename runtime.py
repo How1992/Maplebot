@@ -41,6 +41,7 @@ from brain.brain import Brain, load_brain, load_brain_profile
 from brain.buff import BuffCast, BuffManager, load_buff_profile
 from brain.combat import CombatDecision
 from brain.event import EventManager
+from brain.guard_handler import GuardHandler, GuardState
 from brain.override_guard import OverrideGuard
 from brain.patrol import DEFAULT_WAYPOINT_PATH, Patrol, Waypoint, load_waypoints
 from brain.safety import Safety
@@ -89,6 +90,7 @@ DEFAULT_EVENT_PROFILE = Path(__file__).resolve().parent / "config" / "event_prof
 DEFAULT_WATCHDOG_PROFILE = Path(__file__).resolve().parent / "config" / "watchdog_profile.json"
 DEFAULT_CALIBRATION_PROFILE = Path(__file__).resolve().parent / "config" / "calibration_profile.json"
 DEFAULT_BUFF_PROFILE = Path(__file__).resolve().parent / "config" / "buff_profile.json"
+DEFAULT_GUARD_PROFILE = Path(__file__).resolve().parent / "config" / "guard_profile.json"
 DEFAULT_EDGE_BLACKLIST = DEFAULT_EDGE_BLACKLIST_PATH
 _MAX_DT = 0.05          # 单帧 dt 上限（防止卡顿后一步跳太远）
 _READY_TIMEOUT_SEC = 5.0
@@ -382,6 +384,9 @@ class BotRuntime:
         buff_profile_path: Path | str | None = None,
         enable_buff: bool = True,
         buff: BuffManager | None = None,
+        guard_profile_path: Path | str | None = None,
+        enable_guard: bool = True,
+        guard_handler: GuardHandler | None = None,
         knockback: KnockbackGuard | None = None,
         clock=None,
         auto_start: bool = True,
@@ -571,6 +576,29 @@ class BotRuntime:
                 event=self._event,
                 buff=self._buff,
             )
+        # 防挂机怪物守卫：独立配置与状态机，Brain 在 Safety/Event 后、Combat 前仲裁。
+        self._guard_profile_path = (
+            Path(guard_profile_path)
+            if guard_profile_path is not None
+            else DEFAULT_GUARD_PROFILE
+        )
+        self._guard_handler = guard_handler
+        self.guard_error = ""
+        if self._guard_handler is None and enable_guard:
+            try:
+                self._guard_handler = GuardHandler(
+                    profile_path=self._guard_profile_path,
+                    platform_bounds_provider=self._guard_platform_bounds,
+                )
+            except Exception as exc:
+                self.guard_error = f"{type(exc).__name__}: {exc}"
+        if self._brain is not None and self._guard_handler is not None:
+            setter = getattr(self._brain, "set_guard", None)
+            if callable(setter):
+                setter(self._guard_handler)
+        self._guard_route_active = False
+        self._guard_route_kind = ""
+        self._guard_escape_retry_until = 0.0
         # T5.1 OverrideGuard：只经 CommandArbiter 的 OVERRIDE 租约透传，不碰 InputService。
         self._override_guard = override_guard
         self.override_error = ""
@@ -595,6 +623,10 @@ class BotRuntime:
         self._planner: PathPlanner | None = None
         # 时钟可注入：单测里用假时钟推进，才能验证「0.4s 超时→重规划」这类时序逻辑。
         self._clock = clock if clock is not None else time.perf_counter
+        if self._guard_handler is not None:
+            clock_setter = getattr(self._guard_handler, "set_clock", None)
+            if callable(clock_setter):
+                clock_setter(self._clock)
         self._last_ts: float | None = None
         self._running = False
         self._paused = False
@@ -614,6 +646,12 @@ class BotRuntime:
         self._teleport_recent_fail_times: list[float] = []
         self._teleport_global_ban_until = 0.0
         self._teleport_global_blocked = False
+        # 同一条 DOWN_JUMP 边重复对齐超时/失败（含 step_timeout）的计数与临时禁用：
+        # 连续失败后短期内绕行其它边，收口「重规划又回到同一下跳边」的循环。
+        self._down_jump_fail_streak: dict[tuple, dict] = {}
+        self._down_jump_edge_ban_until: dict[tuple, float] = {}
+        # 最近一次可用状态栏 MP 百分比：热重载瞬移配置时用于同步/复位 MP 迟滞状态。
+        self._last_mp_pct: float | None = None
         # 航点级连续重规划计数（不因中途单步成功而清零，只有航点推进才清零）：
         # 防止跨层多步路线反复「走两步→失败→重规划」在同一航点无限死循环。
         self._waypoint_replans = 0
@@ -647,8 +685,12 @@ class BotRuntime:
         # 未落地前延长豁免的最大兜底截止时刻（防止无限豁免）。
         self._knockback_exempt_cap_until = 0.0
         # 当前关键寻路步骤被 Combat 持续抢占的累计时长与步骤标识。
+        # _step_preempt_elapsed：单轮防抖/软上限计时（进入短禁抢窗后清零）；
+        # _step_preempt_total：当前步骤累计被抢占总时长（只随步骤切换/重规划清零），
+        # 用作 route_preempt_starved 硬超时判据，防止软上限反复清零使硬超时永远不触发。
         self._step_preempt_key: tuple | None = None
         self._step_preempt_elapsed = 0.0
+        self._step_preempt_total = 0.0
         # DOWN_JUMP ALIGN 抢断超时后的禁抢防抖截止时刻。
         self._down_align_guard_until = 0.0
         # TELEPORT ALIGN 抢断/交还后的短禁抢防抖截止时刻与当前步骤键。
@@ -816,6 +858,16 @@ class BotRuntime:
     @property
     def override_guard(self) -> OverrideGuard | None:
         return self._override_guard
+
+    @property
+    def guard_handler(self) -> GuardHandler | None:
+        return self._guard_handler
+
+    def guard_state(self) -> dict:
+        handler = self._guard_handler
+        if handler is None:
+            return {"enabled": False, "state": "IDLE", "error": self.guard_error}
+        return handler.state_dict()
 
     def capture_geometry(self) -> dict | None:
         """当前采集几何（窗口自动定位后 frame_origin 动态变化），采集源不支持时为 None。"""
@@ -1031,6 +1083,7 @@ class BotRuntime:
                 "hold": self._knockback_hold,
             },
             "watchdog": self.watchdog_state(),
+            "guard": self.guard_state(),
             "capture": self.capture_geometry(),
         }
 
@@ -1055,6 +1108,8 @@ class BotRuntime:
             owner = self._brain.owner
             if owner == "Combat":
                 return "Combat", "COMBAT"
+            if owner == "Guard":
+                return "Guard", "GUARD"
             return owner, self._navigator.state
         return "Patrol", self._navigator.state
 
@@ -1545,13 +1600,14 @@ class BotRuntime:
             pass
 
     def _can_preserve_route_on_handover(self, world: WorldState, decision) -> bool:
-        """Combat 轻微交还（够不到/无目标/转身失败）且角色仍在原路线平台时保留 RoutePlan。"""
-        if decision is None or decision.handover_from != "Combat":
+        """Combat 轻微交还或 Guard 结束且仍在原路线平台时保留 RoutePlan，避免重规划风暴。"""
+        if decision is None or decision.handover_from not in ("Combat", "Guard"):
             return False
-        combat_decision = getattr(decision, "combat", None)
-        exit_reason = str(getattr(combat_decision, "reason", "") or "")
-        if exit_reason not in ("out_of_range", "no_target", "turn_blocked"):
-            return False
+        if decision.handover_from == "Combat":
+            combat_decision = getattr(decision, "combat", None)
+            exit_reason = str(getattr(combat_decision, "reason", "") or "")
+            if exit_reason not in ("out_of_range", "no_target", "turn_blocked"):
+                return False
         nav = self._navigator
         plan = getattr(nav, "plan", None)
         if plan is None:
@@ -1768,6 +1824,8 @@ class BotRuntime:
             self._reload_cv()
         elif kind == "reload_buff":
             self._reload_buff()
+        elif kind == "reload_guard":
+            self._reload_guard()
         else:
             raise ValueError(f"未知指令: {kind}")
 
@@ -1850,10 +1908,48 @@ class BotRuntime:
             raise
         self._brain = brain
         self.brain_error = ""
+        if self._guard_handler is not None:
+            setter = getattr(self._brain, "set_guard", None)
+            if callable(setter):
+                setter(self._guard_handler)
         self._install_combat_bounds()
         self._navigator.reset_transient_state_on_resume(self._clock())
         self._last_patrol_index = -1
         self._route_failures = 0
+
+    def _reload_guard(self) -> None:
+        """热重载 guard_profile.json：更新状态机与视觉守卫识别适配层。"""
+        try:
+            if self._guard_handler is None:
+                self._guard_handler = GuardHandler(
+                    profile_path=self._guard_profile_path,
+                    platform_bounds_provider=self._guard_platform_bounds,
+                )
+            else:
+                self._guard_handler.reload(profile_path=self._guard_profile_path)
+                self._guard_handler.set_platform_bounds_provider(
+                    self._guard_platform_bounds
+                )
+            self.guard_error = ""
+        except Exception as exc:
+            self.guard_error = f"{type(exc).__name__}: {exc}"
+            raise
+        self._guard_route_active = False
+        self._guard_route_kind = ""
+        self._guard_escape_retry_until = 0.0
+        if self._brain is not None:
+            setter = getattr(self._brain, "set_guard", None)
+            if callable(setter):
+                setter(self._guard_handler)
+        vision = getattr(self._engine, "vision", None)
+        reload_fn = getattr(vision, "reload_guard_profile", None)
+        if callable(reload_fn):
+            try:
+                reload_fn(profile_path=self._guard_profile_path)
+            except Exception as exc:
+                self.guard_error = f"{type(exc).__name__}: {exc}"
+        self._navigator.reset_transient_state_on_resume(self._clock())
+        self.command_log.append("reload_guard")
 
     def _reload_safety(self) -> None:
         try:
@@ -2158,6 +2254,60 @@ class BotRuntime:
             params["key"] = canonical
         return params
 
+    def _mp_potion_threshold(self) -> float | None:
+        """安全层 MP 喝药阈值（%）；无安全层/未配置时返回 None。"""
+        safety = getattr(self, "_safety", None)
+        if safety is None:
+            return None
+        try:
+            thresholds = getattr(safety, "_thresholds", None)
+            if not isinstance(thresholds, dict):
+                return None
+            value = thresholds.get("MP")
+            return None if value is None else float(value)
+        except (TypeError, ValueError):
+            return None
+
+    def _teleport_resume_margin(self, params: dict) -> tuple[float, bool]:
+        """瞬移 MP 迟滞回差；若喝药阈值低于 min_mp+margin，收紧到喝药线并告警。
+
+        否则 MP 跌破 min_mp 关闭瞬移后，喝药只在更低的 mp_potion_pct 触发，
+        可能出现「喝蓝始终拉不回恢复阈值」的迟滞死区。返回 (生效余量, 是否收紧)。
+        """
+        min_mp = float(params.get("min_mp_pct", 0.0) or 0.0)
+        margin = max(0.0, float(params.get("mp_resume_margin_pct", 4.0) or 0.0))
+        potion = BotRuntime._mp_potion_threshold(self)
+        if potion is None or potion <= 0.0:
+            return margin, False
+        safe_margin = max(0.0, float(potion) - min_mp)
+        if margin <= safe_margin + 1e-9:
+            return margin, False
+        BotRuntime._warn_mp_hysteresis(self, min_mp, margin, float(potion), safe_margin)
+        return safe_margin, True
+
+    def _warn_mp_hysteresis(
+        self, min_mp: float, margin: float, potion: float, safe_margin: float
+    ) -> None:
+        message = (
+            f"MP 喝药阈值倒挂：min_mp_pct={min_mp:.1f}% + mp_resume_margin_pct={margin:.1f}% "
+            f"> mp_potion_pct={potion:.1f}%，瞬移恢复余量已按安全默认收紧到 {safe_margin:.1f}%"
+        )
+        log_once = getattr(self, "_log_once", None)
+        if callable(log_once):
+            log_once(
+                "teleport_mp_hysteresis",
+                f"{min_mp:.1f}:{margin:.1f}:{potion:.1f}",
+                WARN,
+                "teleport",
+                message,
+                min_mp_pct=round(min_mp, 1),
+                resume_margin_pct=round(margin, 1),
+                mp_potion_pct=round(potion, 1),
+                safe_margin_pct=round(safe_margin, 1),
+            )
+        else:
+            _LOG.warn("teleport", message)
+
     def _update_teleport_availability(self, world: WorldState) -> None:
         """按总开关与状态栏 MP 每帧更新 planner/navigator 的瞬移可用开关。
 
@@ -2176,10 +2326,11 @@ class BotRuntime:
             )
             mp = getattr(bar, "mp_pct", None) if usable_bar else None
             if mp is not None:
-                min_mp = float(params.get("min_mp_pct", 0.0))
-                resume_margin = max(0.0, float(params.get("mp_resume_margin_pct", 4.0)))
-                resume_mp = min_mp + resume_margin
+                min_mp = float(params.get("min_mp_pct", 0.0) or 0.0)
                 mp_value = float(mp)
+                self._last_mp_pct = mp_value
+                resume_margin, _ = BotRuntime._teleport_resume_margin(self, params)
+                resume_mp = min_mp + resume_margin
                 if blocked:
                     if mp_value >= resume_mp - 1e-9:
                         blocked = False
@@ -2289,7 +2440,23 @@ class BotRuntime:
             except ValueError as exc:
                 self.teleport_error = str(exc)
         kind = mobility_kind(self._teleport_params)
-        available = mobility_available(self._teleport_params) and not self.teleport_error
+        base_available = mobility_available(self._teleport_params) and not self.teleport_error
+        # 热重载后按最近一次可用 MP 同步/复位迟滞状态：
+        # 低蓝仍锁定时不能因重载瞬间绕过；配置改到恢复阈值以下/以上立即生效；
+        # 位移能力关闭或职业不支持时清掉旧的 MP 阻塞标记，避免再次启用时被残留状态卡住。
+        prev_blocked = bool(getattr(self, "_teleport_mp_blocked", False))
+        blocked = False
+        last_mp = getattr(self, "_last_mp_pct", None)
+        if base_available and last_mp is not None:
+            min_mp = float(self._teleport_params.get("min_mp_pct", 0.0) or 0.0)
+            resume_margin, _ = BotRuntime._teleport_resume_margin(self, self._teleport_params)
+            resume_mp = min_mp + resume_margin
+            if prev_blocked:
+                blocked = float(last_mp) < resume_mp - 1e-9
+            else:
+                blocked = float(last_mp) < min_mp - 1e-9
+        self._teleport_mp_blocked = blocked
+        available = base_available and not blocked
         self._teleport_available = available
         nav_setter = getattr(self._navigator, "set_teleport_available", None)
         if callable(nav_setter):
@@ -2535,21 +2702,46 @@ class BotRuntime:
         except (TypeError, ValueError):
             return 3.0
 
+    def _down_jump_edge_ban_sec(self) -> float:
+        patrol = self._patrol
+        params = getattr(patrol, "_params", {}) or {}
+        try:
+            return max(0.0, float(params.get("down_jump_fail_edge_ban_sec", 3.0)))
+        except (TypeError, ValueError):
+            return 3.0
+
     def _sync_teleport_edge_bans(self, now: float) -> None:
-        """把仍生效的临时禁用瞬移边/全局瞬移熔断同步给当前规划器（过期自动解除）。"""
+        """把仍生效的临时禁用瞬移边/DOWN_JUMP 边/全局瞬移熔断同步给当前规划器（过期自动解除）。"""
         blocked = float(now) < float(self._teleport_global_ban_until)
-        active = frozenset(
+        active_tp = {
             key
             for key, until in self._teleport_edge_ban_until.items()
             if float(until) > float(now)
-        )
-        if not active and not blocked and not self._teleport_banned_keys and not self._teleport_global_blocked:
+        }
+        active_dj = {
+            key
+            for key, until in self._down_jump_edge_ban_until.items()
+            if float(until) > float(now)
+        }
+        active = frozenset(active_tp | active_dj)
+        if (
+            not active
+            and not blocked
+            and not self._teleport_banned_keys
+            and not self._teleport_global_blocked
+        ):
             return
-        if len(active) != len(self._teleport_edge_ban_until):
+        if len(active_tp) != len(self._teleport_edge_ban_until):
             self._teleport_edge_ban_until = {
                 key: until
                 for key, until in self._teleport_edge_ban_until.items()
-                if key in active
+                if key in active_tp
+            }
+        if len(active_dj) != len(self._down_jump_edge_ban_until):
+            self._down_jump_edge_ban_until = {
+                key: until
+                for key, until in self._down_jump_edge_ban_until.items()
+                if key in active_dj
             }
         changed = active != self._teleport_banned_keys or blocked != self._teleport_global_blocked
         self._teleport_banned_keys = active
@@ -2618,9 +2810,58 @@ class BotRuntime:
             cooldown_sec=round(ban_sec, 2),
         )
 
+    def _record_down_jump_failure(self, step, world: WorldState, now: float, reason: str) -> None:
+        """DOWN_JUMP 对齐超时/失败收口：连续两次同边失败则临时禁边并开启对齐禁抢窗。
+
+        典型场景：Combat 在 ``down_align_walk`` 阶段反复抢占 → 累计抢占总时长到达上限
+        后 Navigator 仍报 ``step_timeout`` / ``down_jump_stalled``。只靠 planner 的失败
+        加权仍可能再次选回同一条边；这里按边短时禁用以外的重规划，并给下一次尝试留
+        出禁抢防抖窗，避免「重规划 → 立刻又被抢占 → 再超时」的原地循环。
+        """
+        if step is None or str(getattr(step, "action", "") or "") != "DOWN_JUMP":
+            return
+        try:
+            key = edge_key(step)
+        except (TypeError, ValueError):
+            return
+        wx = float(world.wx)
+        prev = self._down_jump_fail_streak.get(key)
+        if prev is None or abs(wx - float(prev.get("wx", wx))) > 32.0:
+            count = 1
+        else:
+            count = int(prev.get("count", 0)) + 1
+        self._down_jump_fail_streak[key] = {"count": count, "wx": wx}
+        ban_sec = self._down_jump_edge_ban_sec()
+        guard_sec = self._route_preempt_guard_sec()
+        if guard_sec > 0.0:
+            self._down_align_guard_until = max(
+                self._down_align_guard_until, float(now) + guard_sec
+            )
+        if count < 2 or ban_sec <= 0.0:
+            return
+        self._down_jump_edge_ban_until[key] = max(
+            float(self._down_jump_edge_ban_until.get(key, 0.0)),
+            float(now) + ban_sec,
+        )
+        self._log_once(
+            "down_jump_edge_ban",
+            f"{key[1]}->{key[2]}",
+            WARN,
+            "nav",
+            "同一下跳边连续对齐超时/失败，临时禁用并收口重规划",
+            action=key[0],
+            src_plat=key[1],
+            dst_plat=key[2],
+            failures=count,
+            reason=reason,
+            cooldown_sec=round(ban_sec, 2),
+        )
+
     def _clear_teleport_fail_guards(self, *, clear_planner: bool = True) -> None:
         self._teleport_fail_streak.clear()
         self._teleport_edge_ban_until.clear()
+        self._down_jump_fail_streak.clear()
+        self._down_jump_edge_ban_until.clear()
         self._teleport_recent_fail_times.clear()
         self._teleport_global_ban_until = 0.0
         need_clear = bool(self._teleport_banned_keys) or bool(self._teleport_global_blocked)
@@ -2661,7 +2902,7 @@ class BotRuntime:
         if token is None or token != self._step_preempt_key:
             return False
         limit = self._route_preempt_max_sec()
-        if limit <= 0.0 or self._step_preempt_elapsed < limit - 1e-9:
+        if limit <= 0.0 or self._step_preempt_total < limit - 1e-9:
             return False
         state = (
             str(getattr(navigator, "state", "") or "")
@@ -2987,6 +3228,7 @@ class BotRuntime:
         self._last_obs_wy = None
         self._step_preempt_key = None
         self._step_preempt_elapsed = 0.0
+        self._step_preempt_total = 0.0
         self._down_align_guard_until = 0.0
         self._teleport_align_guard_until = 0.0
         self._teleport_align_guard_key = None
@@ -3198,6 +3440,10 @@ class BotRuntime:
                 self._sync_teleport_cooldown(now)
                 if self._brain is not None:
                     self._brain.reset()
+                if self._guard_handler is not None:
+                    self._guard_handler.reset_transient_state_on_resume(now)
+                self._guard_route_active = False
+                self._guard_route_kind = ""
                 self._sync_teleport_cooldown(now)
                 self._last_patrol_index = -1
                 self._route_failures = 0
@@ -3210,6 +3456,10 @@ class BotRuntime:
             self._navigator.reset_transient_state_on_resume(now)
             if self._brain is not None:
                 self._brain.reset()
+            if self._guard_handler is not None:
+                self._guard_handler.reset_transient_state_on_resume(now)
+            self._guard_route_active = False
+            self._guard_route_kind = ""
             self._sync_teleport_cooldown(now)
             self._last_patrol_index = -1
             self._route_failures = 0
@@ -3253,6 +3503,7 @@ class BotRuntime:
         if preempt_token != self._step_preempt_key:
             self._step_preempt_key = preempt_token
             self._step_preempt_elapsed = 0.0
+            self._step_preempt_total = 0.0
         preempt_phase = bool(
             preempt_token is not None
             and nav_state_text in ("ALIGN", "EXEC")
@@ -3296,7 +3547,9 @@ class BotRuntime:
         preempt_starved = bool(
             preempt_phase
             and preempt_limit > 0.0
-            and self._step_preempt_elapsed >= preempt_limit - 1e-9
+            # 硬超时用当前步骤累计抢占总时长（软上限只清单轮 _step_preempt_elapsed）：
+            # 否则反复进入短防抖窗会把计时永远清零，route_preempt_starved 永远不触发。
+            and self._step_preempt_total >= preempt_limit - 1e-9
             # Combat 正处于瞬移按键/确认保护窗时先让该短序列结束，避免强行抢回
             # 打断瞬移导致紧接着的 TELEPORT 步骤直接 teleport_failed。
             and not combat_teleport_guard
@@ -3324,7 +3577,7 @@ class BotRuntime:
                 "nav",
                 "关键寻路步骤被战斗抢占超时，临时禁止 Combat 抢占",
                 action=step_action,
-                elapsed=round(float(self._step_preempt_elapsed), 2),
+                elapsed=round(float(self._step_preempt_total), 2),
                 limit=round(float(preempt_limit), 2),
                 nav_state=nav_state_text or "-",
                 nav_reason=nav_result_reason or "-",
@@ -3429,7 +3682,9 @@ class BotRuntime:
             and preempt_phase
             and not preempt_starved
         ):
-            self._step_preempt_elapsed += max(0.0, float(dt))
+            delta_preempt = max(0.0, float(dt))
+            self._step_preempt_elapsed += delta_preempt
+            self._step_preempt_total += delta_preempt
         if decision is not None and decision.is_combat:
             self._refresh_finished_route_grace(world, now)
         if decision is not None and self._brain is not None:
@@ -3491,6 +3746,8 @@ class BotRuntime:
             # 前摇/瞬移锁结束：清掉兜底的 COMBAT 优先级请求，避免残留空键再压住 NAV 0.2s。
             self._arbiter.clear_priority(COMBAT)
             self._combat_action_lock_hold = False
+        if decision is not None and decision.handover_from == "Guard":
+            self._clear_guard_route()
         if decision is not None and decision.handover_from and self._brain.handover_resets_nav:
             # 任何非 Patrol 层交还控制权默认清瞬态并重新规划；
             # 但 Combat 因够不到/无目标/转身失败轻微交还、角色仍在原路线平台时保留 RoutePlan，
@@ -3556,10 +3813,18 @@ class BotRuntime:
         if (
             self._buff_active
             and decision is not None
-            and (decision.is_combat or decision.owner in ("Safety", "Event"))
+            and (
+                decision.is_combat
+                or decision.is_guard
+                or decision.owner in ("Safety", "Event")
+            )
         ):
             # 被打断不算续杯：短冷却后回安全窗口重试。
             self._cancel_buff(now, f"preempted_by_{decision.owner}")
+        if decision is not None and decision.is_guard:
+            self._combat_handover_walk_hold = False
+            self._tick_guard(packet, world, decision, now, dt)
+            return
         if decision is not None and decision.is_combat:
             self._combat_handover_walk_hold = False
             self._tick_combat(packet, world, decision, now)
@@ -3712,6 +3977,19 @@ class BotRuntime:
                 self._planner.note_failure(step)
             if result.reason == "teleport_failed":
                 self._record_teleport_failure(step, world, now)
+            if (
+                step is not None
+                and str(getattr(step, "action", "") or "") == "DOWN_JUMP"
+                and result.reason
+                in (
+                    "step_timeout",
+                    "down_jump_failed",
+                    "down_jump_stalled",
+                    "down_jump_missed",
+                    "down_jump_off_platform",
+                )
+            ):
+                self._record_down_jump_failure(step, world, now, result.reason)
             if self._safety is not None:
                 self._safety.note_replan(now)
             if result.reason in _KNOCKBACK_REPLAN_EXEMPT_REASONS:
@@ -3826,6 +4104,230 @@ class BotRuntime:
             self.alarms.append(self.last_alarm)
             self.alarms = self.alarms[-20:]
             print("[warn] lie_detector autoclick: max clicks reached")
+
+    def _guard_platform_bounds(self, plat_id: int):
+        """守卫规避查询当前平台横向边界；无拓扑/无图时返回 None（按无边界处理）。"""
+        engine = self._engine
+        topology = getattr(engine, "topology", None)
+        if not callable(topology):
+            return None
+        map_id = getattr(self, "_engine_map_id", None)
+        if map_id is None:
+            map_id = getattr(engine, "map_id", None)
+        platform_map = topology(map_id) if map_id is not None else None
+        if platform_map is None:
+            return None
+        platform = platform_map.platform(int(plat_id))
+        if platform is None:
+            return None
+        return (platform.x_min, platform.x_max)
+
+    def _clear_guard_route(self) -> None:
+        if self._guard_route_active or self._guard_route_kind:
+            self._guard_route_active = False
+            self._guard_route_kind = ""
+            self._navigator.set_plan(None)
+
+    def _tick_guard(
+        self, packet, world: WorldState, decision, now: float, dt: float
+    ) -> None:
+        """Guard 掌权：高优击杀复用 Combat 请求，规避/暂停/清场由守卫状态机出键。
+
+        守卫不读写导航 `_step_preempt_elapsed` 预算；安全吃药请求仍以 SAFETY
+        优先级同时提交，Override 租约则在本函数之前已整段短路。
+        """
+        guard = getattr(decision, "guard", None)
+        if guard is None:
+            self._arbiter.submit(KeyRequest((), COMBAT, self._navigator_ttl()))
+            self._arbiter.tick()
+            return
+        state_name = getattr(guard.state, "value", str(guard.state))
+        combat_decision = decision.combat
+        keep_evade_route = bool(
+            guard.state == GuardState.EVADING and guard.need_reposition
+        )
+        keep_chase_route = bool(
+            guard.state == GuardState.ENGAGING_KILL
+            and combat_decision is not None
+            and not combat_decision.active
+            and guard.target is not None
+        )
+        if not (keep_evade_route or keep_chase_route):
+            self._clear_guard_route()
+        if (
+            keep_evade_route
+            and self._tick_guard_reposition(packet, world, guard, now, dt, kind="evade")
+        ):
+            return
+        if (
+            keep_chase_route
+            and self._tick_guard_reposition(packet, world, guard, now, dt, kind="chase")
+        ):
+            return
+        request = decision.request
+        if guard.state == GuardState.ENGAGING_KILL and combat_decision is not None:
+            if request is None:
+                request = KeyRequest(
+                    keys=(), priority=COMBAT, ttl=self._navigator_ttl()
+                )
+            self._arbiter.submit(request)
+            self._arbiter.tick()
+            if combat_decision.skill and self._safety is not None:
+                self._safety.note_combat(now)
+            if combat_decision.skill and self._navigator is not None:
+                brain_combat = getattr(
+                    getattr(self._brain, "combat", None), "attack_recovery_sec", 0.0
+                )
+                try:
+                    recovery = float(brain_combat or 0.0)
+                except (TypeError, ValueError):
+                    recovery = 0.0
+                if recovery > 0.0:
+                    self._navigator.block_jumps_for(recovery)
+            result = NavResult(
+                "GUARD", tuple(request.keys), 0, 0, reason=decision.reason
+            )
+            self.last_combat_reason = decision.reason
+            self._trace_combat(decision, world, now)
+            priority = (
+                decision.safety_request.priority
+                if decision.safety_request is not None
+                else COMBAT
+            )
+            self._record(packet, world, result, priority=priority)
+            return
+        keys = tuple(getattr(guard, "keys", ()) or ())
+        request = KeyRequest(keys=keys, priority=COMBAT, ttl=self._navigator_ttl())
+        self._arbiter.submit(request)
+        self._arbiter.tick()
+        result = NavResult("GUARD", keys, 0, 0, reason=decision.reason)
+        priority = (
+            decision.safety_request.priority
+            if decision.safety_request is not None
+            else COMBAT
+        )
+        self._record(packet, world, result, priority=priority)
+        self._log_once(
+            "guard_state",
+            f"{state_name}:{guard.guard_key}:{guard.reason}",
+            INFO,
+            "guard",
+            "守卫处置状态",
+            state=state_name,
+            guard_key=guard.guard_key or "-",
+            display_name=guard.display_name or "-",
+            strategy=guard.strategy or "-",
+            prefer_skill_mode=guard.prefer_skill_mode or "-",
+            keys=",".join(keys) or "-",
+            need_reposition=bool(guard.need_reposition),
+            timed_out=bool(guard.timed_out),
+            elapsed=round(float(guard.elapsed_sec or 0.0), 2),
+        )
+
+    def _tick_guard_reposition(
+        self,
+        packet,
+        world: WorldState,
+        guard,
+        now: float,
+        dt: float,
+        *,
+        kind: str = "evade",
+    ) -> bool:
+        """守卫规避换平台 / 跨平台追击：请求 planner 生成临时路线并由 Navigator 执行。"""
+        nav = self._navigator
+        if not self._guard_route_active or self._guard_route_kind != kind:
+            if float(now) < float(self._guard_escape_retry_until):
+                return False
+            if self._guard_route_active:
+                self._clear_guard_route()
+            if kind == "chase":
+                plan = self._plan_guard_chase_route(world, guard)
+                event_text = "守卫跨平台追击请求临时路线"
+            else:
+                plan = self._plan_guard_escape_route(world, guard)
+                event_text = "守卫规避请求临时换平台"
+            if plan is None or not getattr(plan, "steps", None):
+                self._guard_escape_retry_until = float(now) + 1.0
+                return False
+            nav.set_plan(plan)
+            self._guard_route_active = True
+            self._guard_route_kind = kind
+            _LOG.log_event(
+                INFO,
+                "guard",
+                event_text,
+                guard_key=guard.guard_key or "-",
+                steps=len(plan.steps),
+                first_action=str(plan.steps[0].action),
+            )
+        if getattr(nav, "plan", None) is None:
+            self._guard_route_active = False
+            self._guard_route_kind = ""
+            return False
+        if self._nav_update_accepts_now():
+            result = nav.update(world, dt, now=now)
+        else:
+            result = nav.update(world, dt)
+        self._arbiter.tick()
+        self._record(packet, world, result, priority=NAV)
+        if getattr(result, "replan", False) or getattr(result, "finished", False):
+            self._guard_route_active = False
+            self._guard_route_kind = ""
+            nav.set_plan(None)
+        return True
+
+    def _plan_guard_chase_route(self, world: WorldState, guard):
+        """高优击杀但 Combat 够不到（异层/被阻挡）：用 planner 临时路线走跳爬/瞬移追击。"""
+        planner = self._planner or self._planner_for(self._engine_map_id or 0)
+        target = getattr(guard, "target", None)
+        if planner is None or not isinstance(target, dict):
+            return None
+        try:
+            tx = float(target["world_x"])
+            ty = float(target["world_y"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        try:
+            plan = planner.plan(world, (tx, ty))
+        except Exception:
+            return None
+        return plan if plan is not None and getattr(plan, "steps", None) else None
+
+    def _plan_guard_escape_route(self, world: WorldState, guard):
+        """选择离守卫较远/易到达的其它主平台，交给 PathPlanner 出临时路线。"""
+        planner = self._planner or self._planner_for(self._engine_map_id or 0)
+        if planner is None or world.plat_id is None:
+            return None
+        compiled = getattr(planner, "compiled", None)
+        platforms = getattr(compiled, "platforms", ()) if compiled is not None else ()
+        try:
+            guard_wx = float((guard.target or {}).get("world_x", world.wx))
+        except (TypeError, ValueError):
+            guard_wx = float(world.wx)
+        candidates = []
+        for platform in platforms:
+            if not getattr(platform, "is_main", False):
+                continue
+            if int(platform.plat_id) == int(world.plat_id):
+                continue
+            center_x = (float(platform.x_min) + float(platform.x_max)) * 0.5
+            center_y = (float(platform.y_min) + float(platform.y_max)) * 0.5
+            score = (
+                abs(center_x - guard_wx) * 0.5
+                + abs(center_y - float(world.wy))
+                + abs(center_x - float(world.wx)) * 0.2
+            )
+            candidates.append((score, platform))
+        candidates.sort(key=lambda item: (item[0], int(item[1].plat_id)))
+        for _score, platform in candidates[:6]:
+            try:
+                plan = planner.plan_to_plat(world, int(platform.plat_id))
+            except Exception:
+                continue
+            if plan is not None and getattr(plan, "steps", None):
+                return plan
+        return None
 
     def _tick_combat(self, packet, world: WorldState, decision, now: float) -> None:
         """Combat 掌权：只提交 COMBAT 优先级的 KeyRequest，不驱动 Navigator。
@@ -4752,10 +5254,25 @@ class BotRuntime:
         if step is None:
             return False
         action = str(getattr(step, "action", "") or "")
-        if action != "WALK":
-            return False
-        dst = getattr(step, "dst_plat_id", None)
-        if dst is not None and int(dst) != int(world.plat_id):
+        if action == "WALK":
+            dst = getattr(step, "dst_plat_id", None)
+            if dst is not None and int(dst) != int(world.plat_id):
+                return False
+        elif action == "TELEPORT":
+            # TELEPORT 步骤远距 align_walk 的水平瞬移加速与 Combat 共用同一冷却：
+            # 刚出招且附近有怪时让 Combat 保留冷却用于聚怪/追击，避免 Nav 先耗掉
+            # 冷却后 Combat 立刻 max_walk(tp_skip=cooldown) 空等。
+            state = str(getattr(self._navigator, "state", "") or "")
+            result_fn = getattr(self._navigator, "result", None)
+            reason = ""
+            if callable(result_fn):
+                try:
+                    reason = str(getattr(result_fn(), "reason", "") or "")
+                except Exception:
+                    reason = ""
+            if state != "ALIGN" or reason != "align_walk":
+                return False
+        else:
             return False
         if not self._has_nearby_live_monster(world):
             return False

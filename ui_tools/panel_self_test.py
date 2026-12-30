@@ -1847,94 +1847,204 @@ def log_dedup_and_filters() -> str:
 
 
 def exp_panel_ui() -> str:
-    """经验统计面板：1Hz 节流、隐藏时仍累计、等待态、暂停/恢复与重置确认。"""
+    """经验统计面板：分段收益为「最近 N 分钟获得的 EXP」、曲线缩放/滚动条/7 天持久化。"""
     from contracts import StatusBar
     from types import SimpleNamespace
 
     from ui_tools.exp_panel import ExpPanel
+    from world.exp_history import ExpHistory
 
     app = _app()
     now = [0.0]
-    panel = ExpPanel(clock=lambda: now[0])
-    try:
-        empty = SimpleNamespace(status_bar=None)
-        panel.update_from_snapshot(empty, 0.0, paused=True, render=True)
-        if "等待" not in panel._status_label.text() and "冻结" not in panel._status_label.text():
-            raise AssertionError(f"无经验源应显示等待/冻结: {panel._status_label.text()}")
-        # 隐藏时 render=False：只累计不刷新标签，但恢复可见后应看到累计值
-        snap0 = SimpleNamespace(
-            status_bar=StatusBar(ts=0.0, exp_pct=10.0, exp_int=1000, available=True)
+    base = 1_700_000_040.0  # 整分钟对齐（epoch 秒 % 60 == 0）
+    wall = [base]
+
+    def snap(pct: float, exp: int):
+        return SimpleNamespace(
+            status_bar=StatusBar(ts=0.0, exp_pct=pct, exp_int=exp, available=True)
         )
-        panel.update_from_snapshot(snap0, 1.0, render=False)
-        now[0] = 1.0
-        before_hidden_text = panel._metric_labels["current"].text()
-        snap1 = SimpleNamespace(
-            status_bar=StatusBar(ts=1.0, exp_pct=30.0, exp_int=3000, available=True)
+
+    with tempfile.TemporaryDirectory() as name:
+        history_path = Path(name) / "exp_history.json"
+        panel = ExpPanel(
+            clock=lambda: now[0],
+            wall_clock=lambda: wall[0],
+            history_path=history_path,
         )
-        now[0] = 2.0
-        panel.update_from_snapshot(snap1, 2.0, render=False)
-        if panel._metric_labels["current"].text() != before_hidden_text:
-            raise AssertionError("隐藏 Tab 的 render=False 不应刷新文字")
-        panel.render_now(2.0)
-        if "3,000 EXP" not in panel._metric_labels["current"].text():
-            raise AssertionError(f"恢复可见后应刷新当前经验: {panel._metric_labels['current'].text()}")
-        if "+2,000 EXP" != panel._metric_labels["total"].text():
-            raise AssertionError(f"累计获得应显示精确 EXP 数字: {panel._metric_labels['total'].text()}")
-        if "kills" in panel._metric_labels:
-            raise AssertionError("经验面板不应再显示击杀统计等复杂次要指标")
-        if "eta" not in panel._metric_labels or "约" not in panel._metric_labels["eta"].text():
-            raise AssertionError(
-                f"顶部卡片应显示预计升级: {panel._metric_labels.get('eta') and panel._metric_labels['eta'].text()}"
-            )
-        if panel._progress.value() != 300:
-            raise AssertionError(f"当前经验进度条未同步: {panel._progress.value()}")
-        for key in ("rate_10m", "rate_30m", "rate_1h", "avg", "total"):
-            text = panel._metric_labels[key].text()
-            if "%" in text:
-                raise AssertionError(f"{key} 不应显示百分比: {text}")
-        if not panel._trend._values:
-            raise AssertionError("经验曲线应已有每分钟样本点")
-        if abs(panel._trend._values[-1] - 2000.0) > 1e-6:
-            raise AssertionError(
-                f"经验曲线纵轴应为每分钟获得的经验（EXP）: {panel._trend._values[-1]}"
-            )
-        if "近60m均" not in panel._trend_avg_label.text():
-            raise AssertionError(f"曲线右上角应显示近60m均值: {panel._trend_avg_label.text()}")
-        # 暂停统计：切换按钮并冻结收益
-        panel.toggle_suspended()
-        if panel._pause_button.text() != "恢复统计":
-            raise AssertionError("暂停统计后按钮文案应切换")
-        now[0] = 3.0
-        panel.update_from_snapshot(
-            SimpleNamespace(
-                status_bar=StatusBar(ts=3.0, exp_pct=60.0, exp_int=6000, available=True)
-            ),
-            3.0,
-            render=True,
+        try:
+            empty = SimpleNamespace(status_bar=None)
+            panel.update_from_snapshot(empty, 0.0, paused=True, render=True)
+            if "等待" not in panel._status_label.text() and "冻结" not in panel._status_label.text():
+                raise AssertionError(f"无经验源应显示等待/冻结: {panel._status_label.text()}")
+            if panel._trend.has_history:
+                raise AssertionError("首次启动无历史时曲线不应有数据")
+            # 隐藏时 render=False：只累计不刷新标签，但恢复可见后应看到累计值
+            now[0] = 1.0
+            wall[0] = base + 1.0
+            panel.update_from_snapshot(snap(10.0, 1000), 1.0, render=False)
+            before_hidden_text = panel._metric_labels["current"].text()
+            now[0] = 2.0
+            wall[0] = base + 2.0
+            panel.update_from_snapshot(snap(30.0, 3000), 2.0, render=False)
+            if panel._metric_labels["current"].text() != before_hidden_text:
+                raise AssertionError("隐藏 Tab 的 render=False 不应刷新文字")
+            panel.render_now(2.0)
+            if "3,000 EXP" not in panel._metric_labels["current"].text():
+                raise AssertionError(
+                    f"恢复可见后应刷新当前经验: {panel._metric_labels['current'].text()}"
+                )
+            if "+2,000 EXP" != panel._metric_labels["total"].text():
+                raise AssertionError(
+                    f"累计获得应显示精确 EXP 数字: {panel._metric_labels['total'].text()}"
+                )
+            if "kills" in panel._metric_labels:
+                raise AssertionError("经验面板不应再显示击杀统计等复杂次要指标")
+            if "eta" not in panel._metric_labels or "约" not in panel._metric_labels["eta"].text():
+                raise AssertionError(
+                    "顶部卡片应显示预计升级: "
+                    f"{panel._metric_labels.get('eta') and panel._metric_labels['eta'].text()}"
+                )
+            if panel._progress.value() != 300:
+                raise AssertionError(f"当前经验进度条未同步: {panel._progress.value()}")
+            # 分段收益：最近 10 分钟/30 分钟/1 小时必须是「获得的经验」，不再显示 EXP/h
+            for key in ("rate_10m", "rate_30m", "rate_1h"):
+                text = panel._metric_labels[key].text()
+                if text != "+2,000 EXP" or "EXP/h" in text or "%" in text:
+                    raise AssertionError(f"{key} 应显示最近窗口获得的 EXP 而非速率: {text}")
+                if "折合" not in panel._metric_labels[key].toolTip():
+                    raise AssertionError(f"{key} Tooltip 应给出折合速率: {panel._metric_labels[key].toolTip()}")
+            avg_text = panel._metric_labels["avg"].text()
+            if "EXP/h" not in avg_text or "%" in avg_text:
+                raise AssertionError(f"本次平均应显示 EXP/h: {avg_text}")
+            if "%" in panel._metric_labels["total"].text():
+                raise AssertionError("累计获得不应显示百分比")
+            # 经验曲线：默认分钟制，纵轴为该分钟获得的 EXP
+            trend = panel._trend
+            if trend.bucket_minutes != 1 or "每分钟" not in trend.scale_text():
+                raise AssertionError(f"默认应为分钟制: {trend.scale_text()}")
+            if trend.values != [2000.0]:
+                raise AssertionError(f"曲线纵轴应为每分钟获得的 EXP: {trend.values}")
+            if "视图均" not in panel._trend_avg_label.text():
+                raise AssertionError(f"曲线右上角应显示视图均值: {panel._trend_avg_label.text()}")
+            # 缩小到小时制：每个点 = 1 小时获得的 EXP
+            for _ in range(3):
+                trend.zoom_out()
+            if trend.bucket_minutes != 60 or "每小时" not in panel._trend_scale_label.text():
+                raise AssertionError(
+                    f"缩小应切到小时制: {trend.bucket_minutes} {panel._trend_scale_label.text()}"
+                )
+            if trend.values != [2000.0]:
+                raise AssertionError(f"小时制应聚合 60 个分钟桶: {trend.values}")
+            for _ in range(3):
+                trend.zoom_in()
+            if trend.bucket_minutes != 1:
+                raise AssertionError("放大应回到分钟制")
+            trend.set_zoom_index(0)
+            if trend.can_zoom_in or panel._trend_zoom_in_btn.isEnabled():
+                raise AssertionError("最大放大档应禁用放大按钮")
+            trend.set_zoom_index(2)
+            # 暂停统计：切换按钮并冻结收益
+            panel.toggle_suspended()
+            if panel._pause_button.text() != "恢复统计":
+                raise AssertionError("暂停统计后按钮文案应切换")
+            now[0] = 3.0
+            wall[0] = base + 3.0
+            panel.update_from_snapshot(snap(60.0, 6000), 3.0, render=True)
+            before = panel._metric_labels["total"].text()
+            panel.toggle_suspended()
+            now[0] = 4.0
+            wall[0] = base + 4.0
+            panel.update_from_snapshot(snap(61.0, 6100), 4.0, render=True)
+            if panel._metric_labels["total"].text() != before:
+                raise AssertionError("暂停/恢复不应丢失既有累计")
+        finally:
+            panel.close()
+        if not history_path.exists():
+            raise AssertionError("关闭面板后经验历史应已落盘")
+        # 预置历史：4 小时前 15000、50 分钟前 9000、20 分钟前 6000、5 分钟前 4000
+        hist = ExpHistory(history_path, clock=lambda: base + 120.0)
+        hist.add(15000.0, when=base - 4 * 3600.0)
+        hist.add(9000.0, when=base - 3000.0)
+        hist.add(6000.0, when=base - 1200.0)
+        hist.add(4000.0, when=base - 300.0)
+        hist.flush(force=True)
+
+        # 重新打开面板：历史数据应显示出来，近 N 分钟获得包含历史
+        now[0] = 10.0
+        wall[0] = base + 120.0
+        reopened = ExpPanel(
+            clock=lambda: now[0],
+            wall_clock=lambda: wall[0],
+            history_path=history_path,
         )
-        before = panel._metric_labels["total"].text()
-        panel.toggle_suspended()
-        now[0] = 4.0
-        panel.update_from_snapshot(
-            SimpleNamespace(
-                status_bar=StatusBar(ts=4.0, exp_pct=61.0, exp_int=6100, available=True)
-            ),
-            4.0,
-            render=True,
-        )
-        if panel._metric_labels["total"].text() != before:
-            raise AssertionError("暂停/恢复不应丢失既有累计")
-        # 重置需二次确认
-        panel._on_reset_clicked()
-        if panel._reset_button.text() != "确认重置？":
-            raise AssertionError("首次点击重置应进入确认态")
-        panel._on_reset_clicked()
-        if "+2,000 EXP" in panel._metric_labels["total"].text():
-            raise AssertionError("二次确认后应清空累计")
-    finally:
-        panel.close()
+        try:
+            reopened.render_now(10.0)
+            if not reopened._trend.has_history:
+                raise AssertionError("重新打开应加载最近一周的历史曲线")
+            labels = reopened._metric_labels
+            if labels["rate_10m"].text() != "+6,000 EXP":
+                raise AssertionError(f"近 10 分钟获得应含历史: {labels['rate_10m'].text()}")
+            if labels["rate_30m"].text() != "+12,000 EXP":
+                raise AssertionError(f"近 30 分钟获得应含历史: {labels['rate_30m'].text()}")
+            if labels["rate_1h"].text() != "+21,000 EXP":
+                raise AssertionError(f"近 1 小时获得应含历史: {labels['rate_1h'].text()}")
+            chart = reopened._trend
+            bar = chart.scroll_bar
+            if bar.maximum() <= 0:
+                raise AssertionError("历史跨度超过一屏时底部滚动条应可拖动")
+            if bar.value() != bar.maximum():
+                raise AssertionError("默认应跟随最右端（现在）")
+            if len(chart.values) != 60 or chart.bucket_minutes != 1:
+                raise AssertionError(f"默认视图应为 60 个分钟点: {len(chart.values)}")
+            # 视图 [现在-59m, 现在]：M0-50→9000、M0-20→6000、M0-5→4000、M0→2000，其余补 0
+            expected_tail = [9000.0, 6000.0, 4000.0, 2000.0]
+            got_tail = [chart.values[7], chart.values[37], chart.values[52], chart.values[57]]
+            if got_tail != expected_tail:
+                raise AssertionError(f"最近 60 分钟曲线数据/补 0 错误: {got_tail}")
+            if chart.values[58:] != [0.0, 0.0]:
+                raise AssertionError(f"尚未到达的分钟应补 0: {chart.values[55:]}")
+            # 拖动滚动条到最左端：显示最早的历史，且无数据的时间为 0
+            bar.setValue(0)
+            if chart.values[0] != 15000.0:
+                raise AssertionError(f"拖到最左应显示最早一小时的数据: {chart.values[:3]}")
+            if any(value != 0.0 for value in chart.values[1:]):
+                raise AssertionError(f"无数据的分钟应补 0: {chart.values[:5]}")
+            app.processEvents()
+            # 查看历史时不跟随现在：时间前移后起点保持
+            started = chart.view_start_minute
+            reopened.render_now(10.0)
+            if chart.view_start_minute != started:
+                raise AssertionError("拖到历史区间后刷新不应跳回现在")
+            bar.setValue(bar.maximum())
+            # 小时制聚合：全部历史分钟桶求和
+            for _ in range(3):
+                chart.zoom_out()
+            if chart.bucket_minutes != 60:
+                raise AssertionError("缩小后应为小时制")
+            if abs(sum(chart.values) - 36000.0) > 1e-6:
+                raise AssertionError(f"小时制应聚合全部历史收益: {sum(chart.values)}")
+            # 重置需二次确认，并清空历史与落盘文件
+            reopened._on_reset_clicked()
+            if reopened._reset_button.text() != "确认重置？":
+                raise AssertionError("首次点击重置应进入确认态")
+            reopened._on_reset_clicked()
+            if "+2,000 EXP" in reopened._metric_labels["total"].text():
+                raise AssertionError("二次确认后应清空累计")
+            if reopened._trend.has_history:
+                raise AssertionError("确认重置后应清空历史曲线")
+            if reopened._metric_labels["rate_10m"].text() != "0 EXP":
+                raise AssertionError(
+                    f"重置后分段收益应归零: {reopened._metric_labels['rate_10m'].text()}"
+                )
+            if ExpHistory(history_path, clock=lambda: wall[0]).total() != 0.0:
+                raise AssertionError("确认重置后落盘历史应清空")
+        finally:
+            reopened.close()
     app.processEvents()
-    return "经验页等待态、1Hz 节流/隐藏不渲染、精确 EXP 累计与无百分比效率、暂停与二次确认重置正确"
+    return (
+        "经验页等待态/1Hz 节流、分段收益显示最近窗口 EXP、曲线分钟↔小时缩放、"
+        "滚动条拖动与补 0、7 天历史持久化/重开恢复与二次确认重置全部正确"
+    )
 
 
 def job_skill_loading() -> str:

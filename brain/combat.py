@@ -105,6 +105,7 @@ def load_combat_params(path: Path | str | None = None) -> dict:
         "departure_quiet_sec",
         "hold_attack_post_lock_sec",
         "teleport_landing_margin_px",
+        "teleport_min_gain_targets",
         "teleport_eval_flash_window_sec",
     ):
         value = section.get(key)
@@ -276,6 +277,7 @@ class Combat:
             self._cluster_params = ClusterParams.from_section(custom_cluster)
         else:
             self._cluster_params = load_clustering_params(profile_path)
+        self._apply_cluster_effectiveness()
         self._cluster_world_x: float | None = None
         self._cluster_until = 0.0
         self._cluster_settle_until = 0.0
@@ -331,6 +333,8 @@ class Combat:
         # 仅当配置显式关闭时回退为“至少怪簇达标才停步”。
         self._travel_allow_single = bool(self._params.get("travel_allow_single_attack", True))
         self._travel_stop_min = max(1, int(self._params.get("travel_stop_min_targets", 1)))
+        # 防挂机守卫高优目标焦点：由 Brain/GuardHandler 每帧注入；None=常规打怪。
+        self._guard_focus: dict | None = None
 
     # ---- 只读状态 -------------------------------------------------------
 
@@ -388,6 +392,38 @@ class Combat:
         """寻路关键动作（爬绳/跳跃/瞬移/下跳/走边）进行中：允许原地出招清怪，
         但禁止战斗位移（追击/AoE 走位/瞬移）把角色带离路线，避免抓绳助跑被打断。"""
         self._nav_rooted = bool(active)
+
+    def set_guard_focus(self, focus: dict | None) -> None:
+        """注入/清除守卫高优目标焦点（None=恢复常规打怪）。
+
+        焦点只含只读选择条件（guard_key/track_id/prefer_skill_mode），不产生按键；
+        切换焦点时清掉常规目标锁定，避免旧怪锁残留导致守卫打不到。
+        """
+        if not isinstance(focus, dict):
+            if self._guard_focus is not None:
+                self._clear_target()
+                self._chase_track_id = 0
+                self._chase_hold_until = 0.0
+            self._guard_focus = None
+            return
+        new_key = (
+            str(focus.get("guard_key") or ""),
+            int(focus.get("track_id", 0) or 0),
+        )
+        old_key = None
+        if self._guard_focus is not None:
+            old_key = (
+                str(self._guard_focus.get("guard_key") or ""),
+                int(self._guard_focus.get("track_id", 0) or 0),
+            )
+        self._guard_focus = dict(focus)
+        if new_key != old_key:
+            self._clear_target()
+            self._chase_track_id = 0
+            self._chase_hold_until = 0.0
+            self._aoe_until = 0.0
+            self._turn_started_at = 0.0
+            self._aoe_turn_started_at = 0.0
 
     def set_traveling(self, active: bool) -> None:
         """寻路移动途中（Navigator 正在执行路线）：是否愿意停步出招由配置决定。
@@ -472,6 +508,26 @@ class Combat:
     def clustering_params(self) -> ClusterParams:
         return self._cluster_params
 
+    def _clustering_useful(self) -> bool:
+        """当前技能组合是否能从聚怪走位获益。
+
+        纯群攻且 ``aoe_min_targets<=1`` 时框内遇 1 只即可出手，聚怪只会产生
+        「走到怪堆中心 → 仍无更优出手 → max_walk 冷却」的空循环；此时强制禁用
+        聚怪（配置即使误开也不执行），仅保留按技能框/追怪正常推进。
+        """
+        skills = tuple(self._skills.skills)
+        if not skills:
+            return False
+        return any(
+            skill.mode in (MODE_SINGLE, MODE_COEXIST)
+            or int(skill.aoe_min_targets) >= 2
+            for skill in skills
+        )
+
+    def _apply_cluster_effectiveness(self) -> None:
+        if self._cluster_params.enabled and not self._clustering_useful():
+            self._cluster_params = ClusterParams.disabled()
+
     def set_clustering_params(self, params) -> None:
         """注入聚怪参数（ClusterParams / 完整 profile / clustering 段）；便于热重载与单测。"""
         if isinstance(params, ClusterParams):
@@ -489,6 +545,7 @@ class Combat:
                 self._cluster_params = ClusterParams.from_section(params)
         else:
             self._cluster_params = ClusterParams.disabled()
+        self._apply_cluster_effectiveness()
         self._clear_cluster_transient()
         self._cluster_abort_until = 0.0
         self._cluster_diag_reason = ""
@@ -742,6 +799,7 @@ class Combat:
         self._damage.clear()
         self._damage_at.clear()
         self._clear_blind()
+        self._guard_focus = None
         self.last_reason = ""
 
     def _clear_blind(self) -> None:
@@ -777,6 +835,7 @@ class Combat:
         self._clear_cluster_transient()
         # 交还 Patrol 后不再跨掌权周期盲续放（伤害记忆保留，短时重新接战仍可累计）。
         self._clear_blind()
+        self._guard_focus = None
         self._last_target_seen_at = float("-inf")
 
     # ---- 每帧决策 -------------------------------------------------------
@@ -842,9 +901,9 @@ class Combat:
         #    （上方只到 reach_y_up=120，上方相邻层的 dy≈155 不入框；下方相邻层
         #    dy≈-95 可命中），因此不再用「同层目标存在」粗筛，避免被远处同层怪
         #    误导而对不可命中的上层怪反复空放。
-        choice = self._skills.select(targets, now, self._cooldowns)
+        choice = self._select_skill(targets, now)
         aoe_stand: AoeStand | None = None
-        if choice is not None and not choice.acts_as_aoe:
+        if choice is not None and not choice.acts_as_aoe and self._guard_focus is None:
             # 闪白漏检辅助：框内其实有 ≥aoe_min_targets 只（其中部分刚受击闪白不可攻击）时
             # 直接改选群攻，避免被漏检误导切单体/漏怪。
             if self._flash_assist_enabled:
@@ -855,7 +914,8 @@ class Combat:
             # 单群配合（可控开关）：单体(SINGLE_ONLY, 如 reach=280 魔法双击)可出招，
             # 但附近存在有效怪簇且 AoE 可用/未达门槛时，允许优先走位聚怪；AoE 不可用/
             # 冷却/无簇/冷却期则由 _cluster_lure 返回 None，继续回退原单体/站位流程。
-            if self._cluster_params.enabled and not self._nav_rooted:
+            # 守卫高优击杀时不做常规聚怪，直接围绕守卫目标选技/走位。
+            if self._cluster_params.enabled and not self._nav_rooted and self._guard_focus is None:
                 if self._cluster_params.prefer_over_single:
                     cluster_override = self._cluster_lure(world, targets, now)
                     if cluster_override is not None:
@@ -877,6 +937,7 @@ class Combat:
                 and choice is not None
                 and not self._travel_allows(choice)
                 and not self._in_teleport_eval(now)
+                and self._guard_focus is None
             ):
                 # 移动途中配置为不停步时：交还 Patrol 继续沿路线推进。
                 return self._decision(False, None, "out_of_range")
@@ -887,8 +948,12 @@ class Combat:
             if self._flash_hold_active(world, now):
                 return self._decision(True, None, "hold_attack")
             # 瞬移落地后的短期评估窗内继续走常规评估（追怪/微调/出招），不提前交还；
-            # 窗口结束后仍移动途中才按 traveling 策略退出。
-            traveling_exit = self._traveling and not self._in_teleport_eval(now)
+            # 窗口结束后仍移动途中才按 traveling 策略退出；守卫焦点期间永不早退。
+            traveling_exit = (
+                self._traveling
+                and not self._in_teleport_eval(now)
+                and self._guard_focus is None
+            )
             if traveling_exit and self._in_hold_attack(now):
                 # 移动途中刚出招后的 hold-attack 宽限/补刀窗口同样不得被截断（保留原地续打）。
                 return self._decision(True, None, "hold_attack")
@@ -1003,6 +1068,21 @@ class Combat:
         return self._decision(
             True, request, f"cast:{skill.name}", target=target, skill=skill.name
         )
+
+    def _select_skill(
+        self, targets: list[MonsterTarget], now: float
+    ) -> SkillChoice | None:
+        """常规按 SkillBook.select 选技；守卫焦点存在时优先匹配 prefer_skill_mode。"""
+        candidates = self._skills.candidates(targets, now, self._cooldowns)
+        if not candidates:
+            return None
+        if self._guard_focus is not None:
+            preferred = str(self._guard_focus.get("prefer_skill_mode") or "").strip()
+            if preferred in (MODE_SINGLE, MODE_AOE, MODE_COEXIST):
+                for choice in candidates:
+                    if choice.skill.mode == preferred:
+                        return choice
+        return candidates[0]
 
     # ---- 闪白漏检辅助选技 -----------------------------------------------
 
@@ -1218,7 +1298,10 @@ class Combat:
     def _targets(self, world: WorldState) -> list[MonsterTarget]:
         """索敌不按当前平台横向边界过滤：隔壁/上下层小平台（P13/P14/P15 等）的怪
         只要落在技能判定框（reach_x / behind_x / reach_y_up / reach_y_down）内就允许出招。
-        是否真的在框内由 ``SkillBook.select`` 的 ``in_skill_box`` 判定。"""
+        是否真的在框内由 ``SkillBook.select`` 的 ``in_skill_box`` 判定。
+
+        守卫焦点激活时只保留匹配的守卫目标，避免常规怪抢技能/切换锁定。
+        """
         result: list[MonsterTarget] = []
         bounds = self._current_platform_bounds(world)
         for item in world.monsters or ():
@@ -1226,7 +1309,12 @@ class Combat:
                 target = MonsterTarget.from_dict(item)
             except (KeyError, TypeError, ValueError):
                 continue
-            if bounds is not None and self.edge_knockback_margin_px > 0.0 and abs(target.dx) > 12.0:
+            if (
+                bounds is not None
+                and self._guard_focus is None
+                and self.edge_knockback_margin_px > 0.0
+                and abs(target.dx) > 12.0
+            ):
                 lo, hi = bounds
                 margin = self.edge_knockback_margin_px
                 # 目标在左 → 受击被推向右，需要右侧平台余量；目标在右同理。
@@ -1244,6 +1332,24 @@ class Combat:
                     if target.dx > 0.0 and (float(world.wx) - lo) < margin:
                         continue
             result.append(target)
+        focus = self._guard_focus
+        if focus is not None:
+            key = str(focus.get("guard_key") or "")
+            track_id = int(focus.get("track_id", 0) or 0)
+            focused: list[MonsterTarget] = []
+            for target in result:
+                if not target.is_guard:
+                    continue
+                if key and target.guard_key and target.guard_key != key:
+                    continue
+                if (
+                    track_id > 0
+                    and target.track_id > 0
+                    and target.track_id != track_id
+                ):
+                    continue
+                focused.append(target)
+            return focused
         return result
 
     def _current_platform_bounds(self, world: WorldState) -> tuple[float, float] | None:
@@ -1406,14 +1512,19 @@ class Combat:
         2. **方向粘滞**：默认每帧重选最近怪，左右两边各有一只时会左右抽。这里对同一只
            目标保持 ``chase_hold_sec``，期间不换目标、不翻方向。
         """
-        if self._nav_rooted:
+        if self._nav_rooted and self._guard_focus is None:
             return None
         # 没有可用单体/共存回退技能时（纯群攻流派）默认不追击零散单怪：追过去也只能原地站桩/
         # 空耗时间，交给 Patrol 继续移动到下一个 ≥aoe_min_targets 的怪簇更高效。
-        # 例外：群攻 aoe_min_targets==1 且冷却就绪时单怪也能一击命中，框外几十像素值得短追。
-        if not any(
-            skill.mode in (MODE_SINGLE, MODE_COEXIST) for skill in self._skills.skills
-        ) and not self._has_ready_single_target_aoe(now):
+        # 例外：群攻 aoe_min_targets==1 且冷却就绪时单怪也能一击命中，框外几十像素值得短追；
+        # 守卫焦点必须追击，不能被流派限制拦下。
+        if (
+            self._guard_focus is None
+            and not any(
+                skill.mode in (MODE_SINGLE, MODE_COEXIST) for skill in self._skills.skills
+            )
+            and not self._has_ready_single_target_aoe(now)
+        ):
             return None
         if now < self._chase_abort_until:
             return None
@@ -1880,7 +1991,6 @@ class Combat:
         player_cx = _player_cx(targets)
         if player_cx is None:
             return True
-        landing_x = float(player_cx) + float(direction) * advance
         required = int(min_targets)
         if required <= 0:
             required = (
@@ -1888,37 +1998,49 @@ class Combat:
                 if spec.mode in (MODE_AOE, MODE_COEXIST)
                 else 1
             )
+        # 收益门槛：落点必须比当前站位多命中至少 min_gain 个有效目标（默认 +1），
+        # 避免「瞬移到落点后命中数不增反降/持平」白耗蓝量与冷却。
+        min_gain = max(1, int(self._p.get("teleport_min_gain_targets", 1)))
         box = spec.box
-        count = 0
-        for item in targets:
-            if not item.attackable or not spec.allows(item):
-                continue
-            dy = float(item.dy)
-            if dy > box.reach_y_up or dy < -box.reach_y_down:
-                continue
-            dx = float(item.cx) - landing_x
-            right_ok = dx <= box.reach_x and dx >= -box.behind_x
-            left_ok = (-dx) <= box.reach_x and (-dx) >= -box.behind_x
-            if right_ok or left_ok:
-                count += 1
-                if count >= required:
-                    return True
-        if count >= required:
-            return True
-        # 边界：保守落点先扣了 margin，目标可能刚好被挤出技能框；但按实际落点
-        # （cur_x + direction * distance）仍有可作用目标处于 chase_range 内时，
-        # 瞬移确实在向怪堆靠近，不应仅因保守 margin 判 landing_low_value 放弃。
-        chase_range = float(self._p.get("chase_range_px", 0.0) or 0.0)
-        if cluster_lure and chase_range > 0.0:
-            actual_landing_x = float(player_cx) + float(direction) * float(distance)
+
+        def _count_at(center_x: float) -> int:
+            total = 0
             for item in targets:
                 if not item.attackable or not spec.allows(item):
                     continue
                 dy = float(item.dy)
                 if dy > box.reach_y_up or dy < -box.reach_y_down:
                     continue
-                if abs(float(item.cx) - actual_landing_x) <= chase_range + 1e-6:
-                    return True
+                dx = float(item.cx) - center_x
+                right_ok = dx <= box.reach_x and dx >= -box.behind_x
+                left_ok = (-dx) <= box.reach_x and (-dx) >= -box.behind_x
+                if right_ok or left_ok:
+                    total += 1
+            return total
+
+        current_count = _count_at(float(player_cx))
+        landing_x = float(player_cx) + float(direction) * advance
+        count = _count_at(landing_x)
+        if count >= required and count >= current_count + min_gain:
+            return True
+        # 边界：保守落点先扣了 margin，目标可能刚好被挤出技能框；但按实际落点
+        # （cur_x + direction * distance）仍有可作用目标处于 chase_range 内时，
+        # 瞬移确实在向怪堆靠近且有效命中数有增加，不应仅因保守 margin 放弃。
+        chase_range = float(self._p.get("chase_range_px", 0.0) or 0.0)
+        if cluster_lure and chase_range > 0.0:
+            actual_landing_x = float(player_cx) + float(direction) * float(distance)
+            actual_count = _count_at(actual_landing_x)
+            if actual_count >= required and actual_count >= current_count + min_gain:
+                return True
+            if required <= 1 and actual_count > current_count:
+                for item in targets:
+                    if not item.attackable or not spec.allows(item):
+                        continue
+                    dy = float(item.dy)
+                    if dy > box.reach_y_up or dy < -box.reach_y_down:
+                        continue
+                    if abs(float(item.cx) - actual_landing_x) <= chase_range + 1e-6:
+                        return True
         return False
 
     def _tick_teleport_confirm(

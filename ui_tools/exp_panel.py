@@ -1,39 +1,283 @@
-"""经验统计面板（独立 Tab）：当前经验进度 + 累计收益 + 分时效率 + 趋势图。
+"""经验统计面板（独立 Tab）：当前经验进度 + 累计收益 + 分段收益 + 可缩放历史曲线。
 
-参考 Maple_xfeat 的极简经验统计思路（当前 EXP / 每小时效率 / 累计收益），
-把原先 9 张指标卡精简为「当前进度 / 累计获得 / 会话时长 / 4 项效率」，
-去掉击杀统计、预计升级等不直观且暂无稳定数据源的复杂指标。
-
+- 顶部卡片：当前经验进度 / 累计获得（本次会话）/ 预计升级 / 会话时长；
+- 效率卡片：本次平均（EXP/h）+ 最近 10 分钟 / 30 分钟 / 1 小时「获得的经验」
+  （来自持久化分钟历史，跨重启生效；不再把这三项显示成 EXP/h）；
+- 经验曲线：分钟制 ↔ 小时制缩放（按钮 / 滚轮），底部横向滚动条拖动查看最近 7 天，
+  数据持久化到 ``config/exp_history.json``（缺失时间段补 0），关闭重开仍在；
 - 刷新节流 1Hz；只在当前 Tab 可见时刷新文字/重绘趋势，切走时仅按 1Hz 喂数据；
 - 数据源为 UIStateSnapshot.status_bar 的 exp_pct / exp_int，缺失时显示等待识别；
-- 无 Qt 绘制依赖的统计逻辑全部在 world/exp_tracker.py。
+- 无 Qt 绘制依赖的统计逻辑在 world/exp_tracker.py，持久化历史在 world/exp_history.py。
 """
 
 from __future__ import annotations
 
 import math
 import time
+import weakref
+
+from pathlib import Path
+from typing import Callable
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ui_tools import theme as T
+from world.exp_history import DEFAULT_EXP_HISTORY_PATH, ExpHistory
 from world.exp_tracker import ExpState, ExpTracker
+
+# 缩放档位：(每个数据点的分钟跨度, 一屏显示的总秒数)。
+# 前面是分钟制（每点 1 分钟），缩小越过 4 小时屏宽后切到小时制（每点 1 小时）。
+_ZOOM_LEVELS: tuple[tuple[int, int], ...] = (
+    (1, 15 * 60),
+    (1, 30 * 60),
+    (1, 60 * 60),
+    (1, 2 * 3600),
+    (1, 4 * 3600),
+    (60, 6 * 3600),
+    (60, 12 * 3600),
+    (60, 24 * 3600),
+    (60, 48 * 3600),
+    (60, 72 * 3600),
+    (60, 168 * 3600),
+)
+_DEFAULT_ZOOM_INDEX = 2
+
+
+def _flush_history(history: ExpHistory) -> None:
+    try:
+        history.flush(force=True)
+    except Exception:  # noqa: BLE001 - 退出兜底不应抛异常
+        pass
+
+
+def _level_span_minutes(index: int) -> tuple[int, int]:
+    bucket_min, span_sec = _ZOOM_LEVELS[index]
+    return bucket_min, max(bucket_min, int(round(span_sec / 60.0)))
+
+
+class _TrendCanvas(QtWidgets.QWidget):
+    """曲线画布：把绘制交给 ExpTrendChart，滚轮转发缩放。"""
+
+    def __init__(self, chart: "ExpTrendChart") -> None:
+        super().__init__(chart)
+        self._chart = chart
+        self.setMinimumHeight(150)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        del event
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        try:
+            self._chart.paint_trend(painter, self.rect())
+        finally:
+            painter.end()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        delta = event.angleDelta().y()
+        if delta > 0:
+            self._chart.zoom_in()
+        elif delta < 0:
+            self._chart.zoom_out()
+        event.accept()
 
 
 class ExpTrendChart(QtWidgets.QWidget):
-    """经验曲线（每分钟·左右滚动）：横轴时间，纵轴每分钟获得的经验（EXP/m）。"""
+    """经验曲线：分钟制 ↔ 小时制缩放 + 底部滚动条拖动查看最近 7 天历史。
 
-    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+    - 分钟制每个点 = 1 分钟获得的 EXP；小时制每个点 = 60 个分钟桶求和（每小时 EXP）；
+    - 无数据的时间段补 0；
+    - 滚动条拖到最右端时自动跟随「现在」，拖到左侧查看历史时位置固定。
+    """
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        *,
+        history: ExpHistory | None = None,
+    ) -> None:
         super().__init__(parent)
-        self._values: list[float] = []
-        self._end_wall = time.time()
-        self.setMinimumHeight(160)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        self.history = history
+        self._now = time.time()
+        self._zoom_index = _DEFAULT_ZOOM_INDEX
+        self._follow = True
+        self._syncing = False
+        self._view_start_min: int | None = None
+        self._range_start_min = 0
+        self._range_end_min = 0
+        self._view_span_min = 60
+        self._bucket_min = 1
+        self._values: list[float] = [0.0]
+        self.on_view_changed: Callable[[], None] | None = None
 
-    def set_values(self, values: list[float], end_wall: float | None = None) -> None:
-        self._values = [float(value) for value in values][-60:]
-        self._end_wall = time.time() if end_wall is None else float(end_wall)
-        self.update()
+        self._canvas = _TrendCanvas(self)
+        self._scroll = QtWidgets.QScrollBar(QtCore.Qt.Horizontal)
+        self._scroll.setFixedHeight(12)
+        self._scroll.setToolTip("拖动查看整段经验历史（保留最近 7 天）；拖到最右端自动跟随现在")
+        self._scroll.valueChanged.connect(self._on_scroll)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        layout.addWidget(self._canvas, 1)
+        bar_row = QtWidgets.QHBoxLayout()
+        bar_row.setContentsMargins(14, 0, 14, 0)
+        bar_row.addWidget(self._scroll, 1)
+        layout.addLayout(bar_row, 0)
+        self.setMinimumHeight(178)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        self._apply_view()
+
+    # ---- 数据与视图 -----------------------------------------------------
+
+    def set_history(self, history: ExpHistory | None) -> None:
+        self.history = history
+        self.refresh()
+
+    def refresh(self, now_wall: float | None = None) -> None:
+        if now_wall is not None:
+            self._now = float(now_wall)
+        if self.history is not None:
+            self.history.prune(self._now)
+        self._apply_view()
+        self._canvas.update()
+        self._notify()
+
+    def _apply_view(self) -> None:
+        g, span_min = _level_span_minutes(self._zoom_index)
+        now_min = int(self._now // 60.0)
+        # 右边界按整桶对齐：分钟制为当前分钟 +1，小时制为当前小时结束
+        end_min = ((now_min // g) + 1) * g
+        rng = self.history.minute_range() if self.history is not None else None
+        if rng is None:
+            first_min = end_min - span_min
+        else:
+            first_min = (min(rng[0], end_min - 1) // g) * g
+        full_minutes = max(g, end_min - first_min)
+        view_span = min(span_min, max(g, full_minutes))
+        max_start = end_min - view_span
+        if self._follow or self._view_start_min is None:
+            start = max_start
+        else:
+            start = min(max(self._view_start_min, first_min), max_start)
+            start = (start // g) * g
+            start = min(max(start, first_min), max_start)
+        self._bucket_min = g
+        self._range_start_min = first_min
+        self._range_end_min = end_min
+        self._view_span_min = view_span
+        self._view_start_min = start
+        if self.history is not None and rng is not None:
+            self._values = self.history.series(start, g, max(1, view_span // g))
+        else:
+            self._values = [0.0]
+        self._syncing = True
+        try:
+            self._scroll.setRange(0, max(0, full_minutes - view_span))
+            self._scroll.setPageStep(view_span)
+            self._scroll.setSingleStep(g)
+            self._scroll.setValue(start - first_min)
+        finally:
+            self._syncing = False
+
+    def _notify(self) -> None:
+        callback = self.on_view_changed
+        if callable(callback):
+            callback()
+
+    def _on_scroll(self, value: int) -> None:
+        if self._syncing:
+            return
+        self._follow = int(value) >= self._scroll.maximum()
+        self._view_start_min = self._range_start_min + int(value)
+        self._apply_view()
+        self._canvas.update()
+        self._notify()
+
+    # ---- 缩放 -----------------------------------------------------------
+
+    @property
+    def zoom_index(self) -> int:
+        return self._zoom_index
+
+    @property
+    def can_zoom_in(self) -> bool:
+        return self._zoom_index > 0
+
+    @property
+    def can_zoom_out(self) -> bool:
+        return self._zoom_index < len(_ZOOM_LEVELS) - 1
+
+    def set_zoom_index(self, index: int) -> bool:
+        index = max(0, min(len(_ZOOM_LEVELS) - 1, int(index)))
+        if index == self._zoom_index:
+            return False
+        centre_min: float | None = None
+        if not self._follow and self._view_start_min is not None:
+            centre_min = self._view_start_min + self._view_span_min / 2.0
+        self._zoom_index = index
+        if centre_min is not None:
+            g, span_min = _level_span_minutes(index)
+            self._view_start_min = int(round((centre_min - span_min / 2.0) / g)) * g
+        self.refresh()
+        return True
+
+    def zoom_in(self) -> bool:
+        return self.set_zoom_index(self._zoom_index - 1)
+
+    def zoom_out(self) -> bool:
+        return self.set_zoom_index(self._zoom_index + 1)
+
+    # ---- 只读状态（供面板标签与自检） -----------------------------------
+
+    @property
+    def scroll_bar(self) -> QtWidgets.QScrollBar:
+        return self._scroll
+
+    @property
+    def bucket_minutes(self) -> int:
+        return self._bucket_min
+
+    @property
+    def view_span_minutes(self) -> int:
+        return self._view_span_min
+
+    @property
+    def view_start_minute(self) -> int:
+        return self._view_start_min or 0
+
+    @property
+    def values(self) -> list[float]:
+        return list(self._values)
+
+    @property
+    def has_history(self) -> bool:
+        return self.history is not None and self.history.minute_range() is not None
+
+    @property
+    def mean_value(self) -> float:
+        values = self._values
+        return sum(values) / len(values) if values else 0.0
+
+    def scale_text(self) -> str:
+        unit = "每分钟" if self._bucket_min == 1 else "每小时"
+        span = self._view_span_min
+        if span >= 1440:
+            days = span / 1440.0
+            span_text = f"{days:.1f} 天".replace(".0 天", " 天")
+        elif self._bucket_min == 60 and span % 60 == 0:
+            span_text = f"{span // 60} 小时"
+        else:
+            span_text = f"{span} 分钟"
+        return f"{unit} · 最近 {span_text}"
+
+    def mean_text(self) -> str:
+        if not self.has_history:
+            return "视图均 —"
+        unit = "/m" if self._bucket_min == 1 else "/h"
+        return f"视图均 {self.mean_value:,.0f}{unit}"
+
+    # ---- 绘制 -----------------------------------------------------------
 
     @staticmethod
     def _nice_step(raw: float) -> float:
@@ -57,46 +301,24 @@ class ExpTrendChart(QtWidgets.QWidget):
             text = f"{value:.0f}"
         return text.replace(".0M", "M").replace(".0k", "k")
 
-    def _time_ticks(self, span: int, plot_width: int) -> list[float]:
-        """按整分钟刻度返回横轴时间点，避免标签随数据起点杂乱偏移。"""
-        if span <= 0:
-            return []
-        max_labels = max(2, int(plot_width // 70))
-        interval_min = 60
-        for candidate in (1, 2, 5, 10, 15, 20, 30, 60):
-            if span / candidate + 1 <= max_labels:
-                interval_min = candidate
-                break
-        interval_sec = interval_min * 60.0
-        first_epoch = self._end_wall - span * 60.0
-        tick = math.ceil(first_epoch / interval_sec) * interval_sec
-        ticks: list[float] = []
-        while tick < self._end_wall - interval_sec * 0.35:
-            ticks.append(tick)
-            tick += interval_sec
-        return ticks
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        del event
-        painter = QtGui.QPainter(self)
-        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
-        rect = self.rect().adjusted(2, 2, -2, -2)
+    def paint_trend(self, painter: QtGui.QPainter, rect: QtCore.QRect) -> None:
+        rect = rect.adjusted(2, 2, -2, -2)
         painter.setBrush(QtGui.QColor(T.CARD))
         painter.setPen(QtGui.QPen(QtGui.QColor(T.BORDER_SUBTLE), 1))
         painter.drawRoundedRect(rect, T.RADIUS_MD, T.RADIUS_MD)
         inner = rect.adjusted(14, 12, -14, -10)
         values = self._values
-        if not values:
+        if not self.has_history or not values:
             painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
             painter.drawText(
                 inner,
                 QtCore.Qt.AlignCenter,
-                "暂无经验曲线数据，开始获得经验后自动绘制",
+                "暂无经验数据，开始获得经验后自动绘制",
             )
             return
         label_font = QtGui.QFont(T.FONT_FAMILY_UI, 9)
         metrics = QtGui.QFontMetrics(label_font)
-        max_value = max(values)
+        max_value = max(values) if values else 0.0
         step = self._nice_step(max(1.0, max_value / 3.0))
         upper = step * 3.0
         tick_labels = [self._fmt_exp_axis(step * i) for i in range(4)]
@@ -119,6 +341,13 @@ class ExpTrendChart(QtWidgets.QWidget):
                 int(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter),
                 tick_text,
             )
+        # 纵轴单位角标（每分钟 / 每小时获得的经验）
+        painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
+        painter.drawText(
+            QtCore.QRectF(plot.right() - 64, inner.top(), 64, 12),
+            int(QtCore.Qt.AlignRight | QtCore.Qt.AlignTop),
+            "EXP/m" if self._bucket_min == 1 else "EXP/h",
+        )
         count = len(values)
         span = max(1, count - 1)
         points: list[QtCore.QPointF] = []
@@ -186,18 +415,54 @@ class ExpTrendChart(QtWidgets.QWidget):
             painter.setBrush(QtGui.QBrush(QtGui.QColor(T.WARNING)))
             painter.setPen(QtCore.Qt.NoPen)
             painter.drawEllipse(points[0], 3.5, 3.5)
-        # 横轴时间刻度（整分钟 + 现在）
+        self._paint_time_axis(painter, plot)
+
+    def _paint_time_axis(self, painter: QtGui.QPainter, plot: QtCore.QRectF) -> None:
+        count = len(self._values)
+        if count <= 0:
+            return
+        start = self._view_start_min or 0
+        unit_min = self._bucket_min
+        span_min = count * unit_min
+        max_labels = max(2, int(plot.width() // 78))
         painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
-        for tick_epoch in self._time_ticks(count - 1, plot.width()):
-            offset_min = (tick_epoch - (self._end_wall - (count - 1) * 60.0)) / 60.0
-            x = plot.left() + plot.width() * offset_min / span
-            if x > plot.right() - 44:
-                break
-            painter.drawText(
-                QtCore.QRectF(x - 35, plot.bottom() + 3, 70, 14),
-                int(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop),
-                time.strftime("%H:%M", time.localtime(tick_epoch)),
-            )
+        if unit_min == 1:
+            interval = 240
+            for candidate in (1, 2, 5, 10, 15, 20, 30, 60, 120, 240):
+                if span_min / candidate + 1 <= max_labels:
+                    interval = candidate
+                    break
+            tick = ((start + interval - 1) // interval) * interval
+            while tick < start + span_min:
+                x = plot.left() + plot.width() * (tick - start) / span_min
+                if x > plot.right() - 44:
+                    break
+                painter.drawText(
+                    QtCore.QRectF(x - 32, plot.bottom() + 3, 64, 14),
+                    int(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop),
+                    time.strftime("%H:%M", time.localtime(tick * 60)),
+                )
+                tick += interval
+        else:
+            start_hour = start // 60
+            count_hour = count
+            interval_h = 48
+            for candidate in (1, 2, 3, 6, 12, 24, 48):
+                if count_hour / candidate + 1 <= max_labels:
+                    interval_h = candidate
+                    break
+            tick_hour = ((start_hour + interval_h - 1) // interval_h) * interval_h
+            fmt = "%H:00" if count_hour <= 24 else "%m-%d %H时"
+            while tick_hour < start_hour + count_hour:
+                x = plot.left() + plot.width() * (tick_hour - start_hour) / count_hour
+                if x > plot.right() - 44:
+                    break
+                painter.drawText(
+                    QtCore.QRectF(x - 38, plot.bottom() + 3, 76, 14),
+                    int(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop),
+                    time.strftime(fmt, time.localtime(tick_hour * 3600)),
+                )
+                tick_hour += interval_h
         painter.drawText(
             QtCore.QRectF(plot.right() - 48, plot.bottom() + 3, 48, 14),
             int(QtCore.Qt.AlignRight | QtCore.Qt.AlignTop),
@@ -206,20 +471,37 @@ class ExpTrendChart(QtWidgets.QWidget):
 
 
 class ExpPanel(QtWidgets.QWidget):
-    """经验统计页：当前经验进度 / 累计获得 / 会话时长 / 分时效率 / 趋势图。"""
+    """经验统计页：当前经验进度 / 累计获得 / 分段收益 / 可缩放持久化历史曲线。"""
 
     _MIN_REFRESH_SEC = 1.0
 
-    def __init__(self, clock=time.perf_counter, parent: QtWidgets.QWidget | None = None) -> None:
+    def __init__(
+        self,
+        clock=time.perf_counter,
+        parent: QtWidgets.QWidget | None = None,
+        *,
+        wall_clock=time.time,
+        history_path: Path | str | None = DEFAULT_EXP_HISTORY_PATH,
+        history: ExpHistory | None = None,
+    ) -> None:
         super().__init__(parent)
         self._clock = clock
+        self._wall_clock = wall_clock
         self.tracker = ExpTracker()
+        self.history = (
+            history if history is not None else ExpHistory(history_path, clock=wall_clock)
+        )
+        self._last_total_exp: float | None = None
         self._last_feed = -1e9
         self._last_state: ExpState = self.tracker.snapshot(0.0)
         self._paused = False
         self._reset_confirm_until = 0.0
         self._metric_labels: dict[str, QtWidgets.QLabel] = {}
         self._build_ui()
+        self._trend.refresh(float(self._wall_clock()))
+        self._update_trend_labels()
+        # 进程退出时兜底落盘（关闭面板时 closeEvent 也会刷一次并解绑）。
+        self._history_finalizer = weakref.finalize(self, _flush_history, self.history)
 
     # ---- UI 构建 --------------------------------------------------------
 
@@ -283,7 +565,7 @@ class ExpPanel(QtWidgets.QWidget):
         header.addWidget(self._pause_button)
         self._reset_button = QtWidgets.QPushButton("重置统计")
         self._reset_button.setObjectName("ghost")
-        self._reset_button.setToolTip("清空本次会话累计、分时效率与经验曲线（需再次点击确认）")
+        self._reset_button.setToolTip("清空本次会话累计、分时效率与最近一周经验历史（需再次点击确认）")
         self._reset_button.clicked.connect(self._on_reset_clicked)
         header.addWidget(self._reset_button)
         root.addLayout(header)
@@ -296,7 +578,7 @@ class ExpPanel(QtWidgets.QWidget):
         hero_layout.setSpacing(T.SPACE_XL)
         current_block = self._stat_block("当前经验进度", "current", hero=True)
         hero_layout.addWidget(current_block, 3)
-        hero_layout.addWidget(self._stat_block("累计获得", "total"), 1)
+        hero_layout.addWidget(self._stat_block("累计获得（本次会话）", "total"), 1)
         hero_layout.addWidget(self._stat_block("预计升级", "eta"), 1)
         hero_layout.addWidget(self._stat_block("会话时长", "session"), 1)
         root.addWidget(hero)
@@ -309,40 +591,57 @@ class ExpPanel(QtWidgets.QWidget):
         self._progress.setToolTip("当前等级经验进度（按状态栏百分比显示）")
         root.addWidget(self._progress)
 
-        # 分时效率卡片：本次平均 + 10 分钟 / 30 分钟 / 1 小时（全部精确 EXP 数字）
+        # 分段收益卡片：本次平均 EXP/h + 最近 10 分钟 / 30 分钟 / 1 小时「获得的经验」
         efficiency = QtWidgets.QFrame()
         efficiency.setObjectName("expMetricCard")
         eff_layout = QtWidgets.QVBoxLayout(efficiency)
         eff_layout.setContentsMargins(T.SPACE_LG, T.SPACE_MD, T.SPACE_LG, T.SPACE_MD)
         eff_layout.setSpacing(T.SPACE_SM)
-        eff_title = QtWidgets.QLabel("效率（精确 EXP / 小时）")
+        eff_title = QtWidgets.QLabel("效率与分段收益")
         eff_title.setProperty("muted", True)
         eff_layout.addWidget(eff_title)
         eff_row = QtWidgets.QHBoxLayout()
         eff_row.setSpacing(T.SPACE_XL)
         for label, key in (
-            ("本次平均", "avg"),
-            ("近 10 分钟", "rate_10m"),
-            ("近 30 分钟", "rate_30m"),
-            ("近 1 小时", "rate_1h"),
+            ("本次平均（EXP/h）", "avg"),
+            ("近 10 分钟获得", "rate_10m"),
+            ("近 30 分钟获得", "rate_30m"),
+            ("近 1 小时获得", "rate_1h"),
         ):
             eff_row.addWidget(self._stat_block(label, key), 1)
         eff_layout.addLayout(eff_row)
         root.addWidget(efficiency)
 
+        self._trend = ExpTrendChart(history=self.history)
+        self._trend.setToolTip(
+            "横轴为最近 7 天的实际时间（右端为现在，无数据的时间段显示 0），"
+            "纵轴为每分钟/每小时获得的经验；滚轮或 放大/缩小 切换分钟制/小时制，"
+            "拖动底部滚动条查看整段历史。"
+        )
+        self._trend.on_view_changed = self._update_trend_labels
         trend_header = QtWidgets.QHBoxLayout()
-        trend_title = QtWidgets.QLabel("经验曲线（每分钟·左右滚动）")
+        trend_header.setSpacing(T.SPACE_SM)
+        trend_title = QtWidgets.QLabel("经验曲线")
         trend_title.setProperty("muted", True)
         trend_header.addWidget(trend_title)
         trend_header.addStretch(1)
-        self._trend_avg_label = QtWidgets.QLabel("近60m均 —/m")
-        self._trend_avg_label.setToolTip("最近 60 分钟平均每分钟获得的经验")
+        self._trend_avg_label = QtWidgets.QLabel("视图均 —")
+        self._trend_avg_label.setProperty("muted", True)
         trend_header.addWidget(self._trend_avg_label)
+        self._trend_scale_label = QtWidgets.QLabel("每分钟 · 最近 60 分钟")
+        self._trend_scale_label.setProperty("muted", True)
+        trend_header.addWidget(self._trend_scale_label)
+        self._trend_zoom_out_btn = QtWidgets.QPushButton("缩小")
+        self._trend_zoom_out_btn.setObjectName("miniGhost")
+        self._trend_zoom_out_btn.setToolTip("缩小：切到小时制并查看更长时间段")
+        self._trend_zoom_out_btn.clicked.connect(lambda: self._trend.zoom_out())
+        trend_header.addWidget(self._trend_zoom_out_btn)
+        self._trend_zoom_in_btn = QtWidgets.QPushButton("放大")
+        self._trend_zoom_in_btn.setObjectName("miniGhost")
+        self._trend_zoom_in_btn.setToolTip("放大：切回分钟制查看更细粒度")
+        self._trend_zoom_in_btn.clicked.connect(lambda: self._trend.zoom_in())
+        trend_header.addWidget(self._trend_zoom_in_btn)
         root.addLayout(trend_header)
-        self._trend = ExpTrendChart()
-        self._trend.setToolTip(
-            "横轴为最近 60 分钟的实际时间（右端为现在），纵轴为每分钟获得的经验（EXP/m）；虚线为区间均值"
-        )
         root.addWidget(self._trend, 1)
 
     # ---- 数据接入 -------------------------------------------------------
@@ -375,8 +674,21 @@ class ExpPanel(QtWidgets.QWidget):
             paused=effective_paused,
         )
         self._last_state = self.tracker.snapshot(now)
+        self._record_history(self._last_state)
         if render:
             self._render(self._last_state)
+
+    def _record_history(self, state: ExpState) -> None:
+        """把本次会话新增的精确 EXP 收益按真实时间记入持久化分钟历史。"""
+        total = state.total_gain_exp
+        if total is None:
+            self._last_total_exp = None
+            return
+        last = self._last_total_exp
+        if last is not None and total > last + 1e-9:
+            self.history.add(total - last, when=float(self._wall_clock()))
+            self.history.flush(force=False)
+        self._last_total_exp = total
 
     def render_now(self, now: float | None = None) -> None:
         """Tab 重新可见时立即用最新统计状态刷一次显示。"""
@@ -386,6 +698,8 @@ class ExpPanel(QtWidgets.QWidget):
 
     def reset_stats(self) -> None:
         self.tracker.reset()
+        self.history.clear(save=True)
+        self._last_total_exp = None
         self._last_feed = -1e9
         self._last_state = self.tracker.snapshot(self._clock())
         self._render(self._last_state)
@@ -409,7 +723,7 @@ class ExpPanel(QtWidgets.QWidget):
             return
         self._reset_confirm_until = now + 3.0
         self._reset_button.setText("确认重置？")
-        self._status_label.setText("再次点击「确认重置？」清空本次统计；3 秒后自动取消")
+        self._status_label.setText("再次点击「确认重置？」清空本次统计与最近一周历史；3 秒后自动取消")
         QtCore.QTimer.singleShot(3200, self._restore_reset_button)
 
     def _restore_reset_button(self) -> None:
@@ -419,6 +733,14 @@ class ExpPanel(QtWidgets.QWidget):
                 self._reset_button.setText("重置统计")
             except RuntimeError:
                 pass
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        _flush_history(self.history)
+        try:
+            self._history_finalizer.detach()
+        except Exception:  # noqa: BLE001
+            pass
+        super().closeEvent(event)
 
     @staticmethod
     def _fmt_duration(seconds: float | None) -> str:
@@ -433,10 +755,19 @@ class ExpPanel(QtWidgets.QWidget):
 
     @staticmethod
     def _fmt_exp_rate(value: float | None) -> str:
-        """效率统一显示精确 EXP 数字（EXP/h），不显示百分比。"""
+        """效率显示精确 EXP 数字（EXP/h）。"""
         if value is None:
             return "—"
         return f"{value:,.0f} EXP/h"
+
+    @staticmethod
+    def _fmt_exp_gain(value: float | None) -> str:
+        """分段收益显示「最近 N 分钟获得的经验」而不是速率。"""
+        if value is None:
+            return "—"
+        if value <= 0.0:
+            return "0 EXP"
+        return f"+{value:,.0f} EXP"
 
     @staticmethod
     def _fmt_eta(seconds: float | None) -> str:
@@ -451,6 +782,12 @@ class ExpPanel(QtWidgets.QWidget):
         if hours < 24:
             return f"约 {hours:.1f} 小时"
         return f"约 {hours / 24.0:.1f} 天"
+
+    def _update_trend_labels(self) -> None:
+        self._trend_scale_label.setText(self._trend.scale_text())
+        self._trend_avg_label.setText(self._trend.mean_text())
+        self._trend_zoom_in_btn.setEnabled(self._trend.can_zoom_in)
+        self._trend_zoom_out_btn.setEnabled(self._trend.can_zoom_out)
 
     def _render(self, state: ExpState, *, paused_override: bool | None = None) -> None:
         if self.tracker.suspended:
@@ -488,7 +825,7 @@ class ExpPanel(QtWidgets.QWidget):
         else:
             value = 0
         self._progress.setValue(value)
-        # 累计获得 / 分时效率 / 本次平均：只显示精确 EXP 数字，不显示百分比。
+        # 累计获得：本次会话累计精确 EXP
         total = (
             "—"
             if state.total_gain_exp is None
@@ -496,15 +833,31 @@ class ExpPanel(QtWidgets.QWidget):
         )
         self._metric_labels["total"].setText(total)
         self._metric_labels["eta"].setText(self._fmt_eta(state.eta_sec))
-        self._metric_labels["rate_10m"].setText(self._fmt_exp_rate(state.rate_exp_10m))
-        self._metric_labels["rate_30m"].setText(self._fmt_exp_rate(state.rate_exp_30m))
-        self._metric_labels["rate_1h"].setText(self._fmt_exp_rate(state.rate_exp_1h))
+        # 分段收益：最近 10 分钟 / 30 分钟 / 1 小时「获得的经验」（含历史，跨重启）
+        wall_now = float(self._wall_clock())
+        gain_10 = self.history.window_gain(600.0, wall_now)
+        gain_30 = self.history.window_gain(1800.0, wall_now)
+        gain_1h = self.history.window_gain(3600.0, wall_now)
+        self._metric_labels["rate_10m"].setText(self._fmt_exp_gain(gain_10))
+        self._metric_labels["rate_30m"].setText(self._fmt_exp_gain(gain_30))
+        self._metric_labels["rate_1h"].setText(self._fmt_exp_gain(gain_1h))
         self._metric_labels["avg"].setText(self._fmt_exp_rate(state.avg_rate_exp))
         for label in self._metric_labels.values():
             label.setToolTip(label.text())
-        values = self.tracker.minute_gains()
-        self._trend.set_values(values, time.time())
-        if values:
-            self._trend_avg_label.setText(f"近60m均 {sum(values) / len(values):,.0f}/m")
-        else:
-            self._trend_avg_label.setText("近60m均 —/m")
+        self._metric_labels["total"].setToolTip("本次会话累计获得的精确 EXP（不含历史会话）")
+        self._metric_labels["rate_10m"].setToolTip(
+            f"最近 10 分钟共获得 {gain_10:,.0f} EXP（折合 {gain_10 * 6:,.0f} EXP/h）"
+        )
+        self._metric_labels["rate_30m"].setToolTip(
+            f"最近 30 分钟共获得 {gain_30:,.0f} EXP（折合 {gain_30 * 2:,.0f} EXP/h）"
+        )
+        self._metric_labels["rate_1h"].setToolTip(
+            f"最近 1 小时共获得 {gain_1h:,.0f} EXP（折合 {gain_1h:,.0f} EXP/h）"
+        )
+        if state.avg_rate_exp is not None:
+            self._metric_labels["avg"].setToolTip(
+                f"本次会话平均 {state.avg_rate_exp:,.0f} EXP/h"
+                f"（会话时长 {self._fmt_duration(state.session_sec)}）"
+            )
+        self._trend.refresh(wall_now)
+        self._update_trend_labels()

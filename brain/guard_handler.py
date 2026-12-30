@@ -1,0 +1,882 @@
+"""第 4 层防挂机怪物守卫状态机（Guard Mob）。
+
+优先级边界（由 Brain 调度保证）：
+    Safety / Event > Guard > Combat / Patrol
+外部 ``OverrideGuard`` 租约在 runtime 层直接冻结一切，并在接管/恢复时调用
+``reset_transient_state_on_resume(now)`` 清空残留锁与计时器。
+
+状态流转::
+
+    IDLE -> CONFIRMING -> ENGAGING_KILL / EVADING / ALERT_PAUSED -> CLEARING -> IDLE
+
+- 守卫列表、阈值、策略全部来自 ``config/guard_profile.json``，本模块不写死怪物名；
+- 只消费 ``WorldState``（融合后的 ``monsters`` 或 ``active_guards``），产出
+  ``GuardDecision``；不直接碰 ``InputService`` / 硬件 / 画面；
+- 处置预算使用独立 ``max_engage_sec`` 计时器，不读写导航的
+  ``_step_preempt_elapsed`` 硬超时；超时按规则 ``on_timeout`` 降级并进入
+  同目标短冷却，避免死磕；
+- 纯 Python 无 IO（仅读配置 + 写结构化日志），可离线单测。
+"""
+
+from __future__ import annotations
+
+import math
+import time
+
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from types import SimpleNamespace
+
+from contracts import WorldState
+from guard_profile import load_guard_profile
+from logbus import INFO, WARN, get_bus
+
+_LOG = get_bus()
+SOURCE = "guard"
+
+
+class GuardState(str, Enum):
+    IDLE = "IDLE"
+    CONFIRMING = "CONFIRMING"
+    ENGAGING_KILL = "ENGAGING_KILL"
+    EVADING = "EVADING"
+    ALERT_PAUSED = "ALERT_PAUSED"
+    CLEARING = "CLEARING"
+
+
+@dataclass(frozen=True)
+class GuardRule:
+    key: str
+    display_name: str
+    yolo_classes: tuple[str, ...]
+    match_keywords: tuple[str, ...]
+    priority: int
+    strategy: str
+    prefer_skill_mode: str
+    safe_dist_px: float
+    on_timeout: str
+    template_paths: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class GuardDecision:
+    """一帧守卫决策（供 Brain/runtime 消费，不直接发键）。"""
+
+    active: bool
+    state: GuardState
+    reason: str
+    guard_key: str = ""
+    display_name: str = ""
+    strategy: str = ""
+    prefer_skill_mode: str = ""
+    target: dict | None = None
+    keys: tuple[str, ...] = ()
+    need_reposition: bool = False
+    timed_out: bool = False
+    cleared: bool = False
+    elapsed_sec: float = 0.0
+    remaining_sec: float = 0.0
+
+
+def _rule_from_dict(item: dict) -> GuardRule:
+    return GuardRule(
+        key=str(item["key"]),
+        display_name=str(item.get("display_name") or item["key"]),
+        yolo_classes=tuple(str(v) for v in (item.get("yolo_classes") or ())),
+        match_keywords=tuple(str(v) for v in (item.get("match_keywords") or ())),
+        priority=int(item.get("priority", 0) or 0),
+        strategy=str(item.get("strategy") or "alert_pause"),
+        prefer_skill_mode=str(item.get("prefer_skill_mode") or "coexist"),
+        safe_dist_px=float(item.get("safe_dist_px", 160.0)),
+        on_timeout=str(item.get("on_timeout") or "evade"),
+        template_paths=tuple(str(v) for v in (item.get("template_paths") or ())),
+    )
+
+
+class GuardHandler:
+    """配置驱动的守卫状态机；``enabled=false`` 时每帧 O(1) 返回非活跃。"""
+
+    def __init__(
+        self,
+        profile: dict | None = None,
+        profile_path: Path | str | None = None,
+        *,
+        platform_bounds_provider=None,
+        clock=time.perf_counter,
+    ) -> None:
+        self._clock = clock
+        self._platform_bounds_provider = platform_bounds_provider
+        self._profile = load_guard_profile(profile_path, profile=profile)
+        self._rules: dict[str, GuardRule] = {
+            rule["key"]: _rule_from_dict(rule) for rule in self._profile["guards"]
+        }
+        self._enabled = bool(self._profile["enabled"])
+        self._confirm_frames = max(1, int(self._profile["confirm_frames"]))
+        self._clear_grace_sec = max(0.0, float(self._profile["clear_grace_sec"]))
+        self._max_engage_sec = max(0.001, float(self._profile["max_engage_sec"]))
+        self._cooldown_after_timeout_sec = max(
+            0.0, float(self._profile["cooldown_after_timeout_sec"])
+        )
+        self._state = GuardState.IDLE
+        self._confirm_identity: tuple[str, int] | None = None
+        self._confirm_count = 0
+        self._locked_identity: tuple[str, int] | None = None
+        self._target: dict | None = None
+        self._engaged_at = 0.0
+        self._budget_until = 0.0
+        self._clear_started_at = 0.0
+        self._clearing_from: GuardState | None = None
+        self._timed_out = False
+        self._cooldown_until: dict[tuple[str, int], float] = {}
+        self._last_decision = GuardDecision(False, GuardState.IDLE, "init")
+        self.last_timeout_action = ""
+        self.cleared_count = 0
+        self.timeout_count = 0
+        self.last_clear_elapsed: float | None = None
+        self.last_clear_key = ""
+        self._last_update_at = 0.0
+
+    # ---- 只读状态 -------------------------------------------------------
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def profile(self) -> dict:
+        return self._profile
+
+    @property
+    def rules(self) -> tuple[GuardRule, ...]:
+        return tuple(self._rules.values())
+
+    def rule(self, key: str) -> GuardRule | None:
+        return self._rules.get(str(key or ""))
+
+    @property
+    def state(self) -> GuardState:
+        return self._state
+
+    @property
+    def locked_key(self) -> str:
+        return "" if self._locked_identity is None else self._locked_identity[0]
+
+    @property
+    def locked_track_id(self) -> int:
+        return 0 if self._locked_identity is None else int(self._locked_identity[1])
+
+    @property
+    def last_decision(self) -> GuardDecision:
+        return self._last_decision
+
+    def set_clock(self, clock) -> None:
+        self._clock = clock if callable(clock) else time.perf_counter
+
+    def state_dict(self) -> dict:
+        now = float(self._last_update_at or 0.0)
+        return {
+            "enabled": self._enabled,
+            "state": self._state.value,
+            "guard_key": self.locked_key,
+            "display_name": self._target["display_name"] if self._target else "",
+            "track_id": self.locked_track_id,
+            "timed_out": self._timed_out,
+            "elapsed_sec": round(self._elapsed(now), 2),
+            "remaining_sec": round(self._remaining(now), 2),
+            "cleared_count": self.cleared_count,
+            "timeout_count": self.timeout_count,
+            "last_timeout_action": self.last_timeout_action,
+            "last_reason": self._last_decision.reason,
+        }
+
+    def set_platform_bounds_provider(self, provider) -> None:
+        self._platform_bounds_provider = provider if callable(provider) else None
+
+    # ---- 热重载 / 复位 --------------------------------------------------
+
+    def reload(
+        self,
+        profile: dict | None = None,
+        profile_path: Path | str | None = None,
+    ) -> dict:
+        """热重载配置；任何非法配置抛 ValueError，旧状态由调用方决定是否复位。"""
+        normalized = load_guard_profile(profile_path, profile=profile)
+        self._profile = normalized
+        self._rules = {
+            rule["key"]: _rule_from_dict(rule) for rule in normalized["guards"]
+        }
+        self._enabled = bool(normalized["enabled"])
+        self._confirm_frames = max(1, int(normalized["confirm_frames"]))
+        self._clear_grace_sec = max(0.0, float(normalized["clear_grace_sec"]))
+        self._max_engage_sec = max(0.001, float(normalized["max_engage_sec"]))
+        self._cooldown_after_timeout_sec = max(
+            0.0, float(normalized["cooldown_after_timeout_sec"])
+        )
+        self.reset_transient_state_on_resume(self._clock())
+        return self._profile
+
+    def reset(self, now: float | None = None) -> None:
+        self.reset_transient_state_on_resume(now)
+
+    def reset_transient_state_on_resume(self, now: float | None = None) -> None:
+        """Override 接管/恢复、急停、换图：清空残留锁、确认计数与全部旧计时。"""
+        moment = self._clock() if now is None else float(now)
+        self._state = GuardState.IDLE
+        self._confirm_identity = None
+        self._confirm_count = 0
+        self._locked_identity = None
+        self._target = None
+        self._engaged_at = 0.0
+        self._budget_until = 0.0
+        self._clear_started_at = 0.0
+        self._clearing_from = None
+        self._timed_out = False
+        self._cooldown_until.clear()
+        self._last_decision = GuardDecision(False, GuardState.IDLE, "reset", elapsed_sec=0.0)
+        self._last_update_at = moment
+        self._reset_at = moment
+
+    # ---- 每帧更新 -------------------------------------------------------
+
+    def update(
+        self, world: WorldState | None, now: float, dt: float = 0.0
+    ) -> GuardDecision:
+        del dt
+        moment = float(now)
+        self._last_update_at = moment
+        if not self._enabled:
+            decision = GuardDecision(False, GuardState.IDLE, "disabled")
+            self._last_decision = decision
+            return decision
+        if world is None:
+            decision = GuardDecision(False, GuardState.IDLE, "no_world")
+            self._last_decision = decision
+            return decision
+        if isinstance(world, dict):
+            world = SimpleNamespace(**world)
+        elif isinstance(world, (list, tuple)):
+            world = SimpleNamespace(monsters=list(world))
+        candidates = self._extract_candidates(world)
+        self._prune_cooldowns(moment)
+
+        if self._state in (GuardState.IDLE, GuardState.CONFIRMING):
+            return self._update_confirming(candidates, world, moment)
+        if self._state == GuardState.CLEARING:
+            return self._update_clearing(candidates, moment)
+        return self._update_active(candidates, world, moment)
+
+    # ---- 候选提取 -------------------------------------------------------
+
+    def _extract_candidates(self, world: WorldState) -> list[dict]:
+        monsters = getattr(world, "monsters", None) or ()
+        source = [
+            item
+            for item in monsters
+            if isinstance(item, dict)
+            and (
+                bool(item.get("is_guard", False))
+                or str(item.get("guard_key", "") or "") in self._rules
+            )
+        ]
+        if not source:
+            source = [
+                item
+                for item in (getattr(world, "active_guards", None) or ())
+                if isinstance(item, dict)
+            ]
+        result: list[dict] = []
+        for item in source:
+            state = str(item.get("state", "live") or "live").strip().lower()
+            if state in ("dying", "dead"):
+                continue
+            key = str(item.get("guard_key") or "")
+            rule = self._rules.get(key)
+            if rule is None:
+                continue
+            try:
+                dx = float(item.get("dx", 0.0) or 0.0)
+                dy = float(item.get("dy", 0.0) or 0.0)
+                track_id = int(item.get("track_id", 0) or 0)
+                score = float(item.get("score", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                continue
+            distance_raw = item.get("distance")
+            try:
+                distance = (
+                    float(distance_raw)
+                    if distance_raw is not None
+                    else math.hypot(dx, dy)
+                )
+            except (TypeError, ValueError):
+                distance = math.hypot(dx, dy)
+            item_priority = int(
+                item.get("guard_priority", item.get("priority", 0)) or 0
+            )
+            priority = rule.priority if rule.priority != 0 else item_priority
+            world_x_raw = item.get("world_x")
+            world_y_raw = item.get("world_y")
+            try:
+                base_wx = float(getattr(world, "wx", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                base_wx = 0.0
+            try:
+                base_wy = float(getattr(world, "wy", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                base_wy = 0.0
+            try:
+                world_x = float(world_x_raw) if world_x_raw is not None else base_wx + dx
+            except (TypeError, ValueError):
+                world_x = base_wx + dx
+            try:
+                world_y = float(world_y_raw) if world_y_raw is not None else base_wy - dy
+            except (TypeError, ValueError):
+                world_y = base_wy - dy
+            result.append(
+                {
+                    "identity": (key, track_id if track_id > 0 else 0),
+                    "guard_key": key,
+                    "track_id": track_id,
+                    "display_name": rule.display_name,
+                    "name": str(item.get("name") or rule.display_name),
+                    "cls": int(item.get("cls", -1) or -1),
+                    "score": score,
+                    "bbox": item.get("bbox"),
+                    "screen_x": float(item.get("screen_x", item.get("cx", 0.0)) or 0.0),
+                    "screen_y": float(item.get("screen_y", item.get("cy", 0.0)) or 0.0),
+                    "dx": dx,
+                    "dy": dy,
+                    "distance": max(0.0, distance),
+                    "world_x": world_x,
+                    "world_y": world_y,
+                    "priority": priority,
+                    "rule": rule,
+                    "obs_ts": item.get("obs_ts"),
+                }
+            )
+        result.sort(key=self._candidate_sort_key)
+        return result
+
+    @staticmethod
+    def _candidate_sort_key(item: dict) -> tuple:
+        return (
+            -int(item["priority"]),
+            float(item["distance"]),
+            -float(item["score"]),
+            str(item["guard_key"]),
+            int(item["track_id"]),
+        )
+
+    def _prune_cooldowns(self, now: float) -> None:
+        expired = [key for key, until in self._cooldown_until.items() if now >= until]
+        for key in expired:
+            self._cooldown_until.pop(key, None)
+
+    def _in_cooldown(self, candidate: dict, now: float) -> bool:
+        until = self._cooldown_until.get(candidate["identity"], 0.0)
+        return now < until - 1e-9
+
+    def _best_candidate(self, candidates: list[dict], now: float) -> dict | None:
+        available = [c for c in candidates if not self._in_cooldown(c, now)]
+        if not available:
+            return None
+        available.sort(key=self._candidate_sort_key)
+        return available[0]
+
+    def _find_identity(self, candidates: list[dict], identity: tuple[str, int]) -> dict | None:
+        key, track_id = identity
+        exact = next((c for c in candidates if c["identity"] == identity), None)
+        if exact is not None:
+            return exact
+        if track_id > 0:
+            # 同一只守卫暂时丢失 MOT id 时仍按 guard_key 续上，避免误判消除。
+            fallback = [c for c in candidates if c["guard_key"] == key and c["track_id"] <= 0]
+            if fallback:
+                fallback.sort(key=self._candidate_sort_key)
+                return fallback[0]
+        return None
+
+    # ---- 状态机 ---------------------------------------------------------
+
+    def _update_confirming(
+        self, candidates: list[dict], world: WorldState, now: float
+    ) -> GuardDecision:
+        chosen: dict | None = None
+        if self._confirm_identity is not None:
+            current = self._find_identity(candidates, self._confirm_identity)
+            best = self._best_candidate(candidates, now)
+            if current is not None and not self._in_cooldown(current, now):
+                if best is not None and int(best["priority"]) > int(current["priority"]):
+                    chosen = best
+                else:
+                    chosen = current
+            else:
+                chosen = best
+        else:
+            chosen = self._best_candidate(candidates, now)
+        if chosen is None:
+            self._state = GuardState.IDLE
+            self._confirm_identity = None
+            self._confirm_count = 0
+            decision = GuardDecision(False, GuardState.IDLE, "no_guard")
+            self._last_decision = decision
+            return decision
+        identity = chosen["identity"]
+        if identity == self._confirm_identity:
+            self._confirm_count += 1
+        else:
+            self._confirm_identity = identity
+            self._confirm_count = 1
+        if self._confirm_count < self._confirm_frames:
+            self._state = GuardState.CONFIRMING
+            decision = GuardDecision(
+                False,
+                GuardState.CONFIRMING,
+                "confirming",
+                guard_key=chosen["guard_key"],
+                display_name=chosen["display_name"],
+                strategy=chosen["rule"].strategy,
+                prefer_skill_mode=chosen["rule"].prefer_skill_mode,
+                target=self._snapshot_target(chosen, now, chosen["rule"].strategy),
+            )
+            self._last_decision = decision
+            return decision
+        return self._engage(chosen, world, now)
+
+    def _engage(self, candidate: dict, world: WorldState, now: float) -> GuardDecision:
+        rule: GuardRule = candidate["rule"]
+        self._locked_identity = candidate["identity"]
+        self._target = candidate
+        self._confirm_identity = None
+        self._confirm_count = 0
+        self._engaged_at = now
+        self._budget_until = now + self._max_engage_sec
+        self._clear_started_at = 0.0
+        self._clearing_from = None
+        self._timed_out = False
+        if rule.strategy == "kill_priority":
+            self._state = GuardState.ENGAGING_KILL
+        elif rule.strategy == "evade":
+            self._state = GuardState.EVADING
+        else:
+            self._state = GuardState.ALERT_PAUSED
+        _LOG.log_event(
+            INFO,
+            SOURCE,
+            "守卫确认触发处置",
+            guard_key=rule.key,
+            display_name=rule.display_name,
+            state=self._state.value,
+            strategy=rule.strategy,
+            priority=rule.priority,
+            track_id=candidate["track_id"],
+            dx=round(candidate["dx"], 1),
+            dy=round(candidate["dy"], 1),
+            distance=round(candidate["distance"], 1),
+        )
+        return self._active_decision(candidate, world, now, reason=f"engage:{rule.strategy}")
+
+    def _update_active(
+        self, candidates: list[dict], world: WorldState, now: float
+    ) -> GuardDecision:
+        identity = self._locked_identity
+        if identity is None:
+            self._state = GuardState.IDLE
+            decision = GuardDecision(False, GuardState.IDLE, "no_lock")
+            self._last_decision = decision
+            return decision
+        found = self._find_identity(candidates, identity)
+        if found is None:
+            previous_state = self._state
+            self._state = GuardState.CLEARING
+            if previous_state in (
+                GuardState.ENGAGING_KILL,
+                GuardState.EVADING,
+                GuardState.ALERT_PAUSED,
+            ):
+                self._clearing_from = previous_state
+            else:
+                self._clearing_from = self._strategy_state_for_rule(
+                    self._rules.get(identity[0])
+                )
+            self._clear_started_at = now
+            decision = GuardDecision(
+                True,
+                GuardState.CLEARING,
+                "clearing",
+                guard_key=self._target["guard_key"] if self._target else identity[0],
+                display_name=self._target["display_name"] if self._target else "",
+                strategy=self._strategy_for_state(self._clearing_from),
+                prefer_skill_mode=(
+                    self._target["rule"].prefer_skill_mode if self._target else ""
+                ),
+                target=(
+                    self._snapshot_target(self._target, now, self._strategy_for_state(self._clearing_from))
+                    if self._target
+                    else None
+                ),
+                elapsed_sec=self._elapsed(now),
+                remaining_sec=0.0,
+                timed_out=self._timed_out,
+            )
+            self._last_decision = decision
+            return decision
+        self._target = found
+        rule: GuardRule = found["rule"]
+        # 目标消失后在宽限期内重新出现：恢复原处置态。
+        if self._state == GuardState.CLEARING:
+            restored = self._clearing_from or self._strategy_state_for_rule(rule)
+            if self._timed_out:
+                restored = self._timeout_state(rule)
+            self._state = restored
+            self._clearing_from = None
+            self._clear_started_at = 0.0
+        # 独立预算计时器：超时只降级一次，绝不反复重置。
+        if (
+            not self._timed_out
+            and self._budget_until > 0.0
+            and now >= self._budget_until - 1e-9
+        ):
+            return self._handle_timeout(found, world, now)
+        if self._state == GuardState.ENGAGING_KILL:
+            return self._active_decision(found, world, now, reason="engage_kill")
+        if self._state == GuardState.EVADING:
+            return self._evade_decision(found, world, now)
+        return self._active_decision(found, world, now, reason="alert_pause")
+
+    def _update_clearing(self, candidates: list[dict], now: float) -> GuardDecision:
+        identity = self._locked_identity
+        found = self._find_identity(candidates, identity) if identity is not None else None
+        if found is not None:
+            # 宽限期内目标回来：恢复原处置状态。
+            rule: GuardRule = found["rule"]
+            self._target = found
+            restored = self._clearing_from or self._strategy_state_for_rule(rule)
+            if self._timed_out:
+                restored = self._timeout_state(rule)
+            self._state = restored
+            self._clearing_from = None
+            self._clear_started_at = 0.0
+            if (
+                not self._timed_out
+                and self._budget_until > 0.0
+                and now >= self._budget_until - 1e-9
+            ):
+                return self._handle_timeout(found, None, now)
+            if self._state == GuardState.ENGAGING_KILL:
+                return self._active_decision(found, None, now, reason="engage_kill")
+            if self._state == GuardState.EVADING:
+                return self._evade_decision(found, None, now)
+            return self._active_decision(found, None, now, reason="alert_pause")
+        elapsed = max(0.0, now - self._clear_started_at)
+        if elapsed >= self._clear_grace_sec - 1e-9:
+            return self._finish_cleared(now)
+        key = identity[0] if identity is not None else (self.locked_key or "")
+        rule = self._rules.get(key)
+        strategy = self._strategy_for_state(self._clearing_from)
+        target = self._target
+        decision = GuardDecision(
+            True,
+            GuardState.CLEARING,
+            "clearing",
+            guard_key=key,
+            display_name=(target["display_name"] if target else (rule.display_name if rule else "")),
+            strategy=strategy,
+            prefer_skill_mode=(rule.prefer_skill_mode if rule else ""),
+            target=(
+                self._snapshot_target(target, now, strategy) if target is not None else None
+            ),
+            elapsed_sec=self._elapsed(now),
+            remaining_sec=0.0,
+            timed_out=self._timed_out,
+        )
+        self._last_decision = decision
+        return decision
+
+    def _handle_timeout(
+        self, candidate: dict, world: WorldState | None, now: float
+    ) -> GuardDecision:
+        rule: GuardRule = candidate["rule"]
+        self._timed_out = True
+        self.timeout_count += 1
+        self.last_timeout_action = rule.on_timeout
+        self._cooldown_until[candidate["identity"]] = (
+            now + self._cooldown_after_timeout_sec
+        )
+        elapsed = self._elapsed(now)
+        _LOG.log_event(
+            WARN,
+            SOURCE,
+            "守卫处置超时降级",
+            guard_key=rule.key,
+            display_name=rule.display_name,
+            state=self._state.value,
+            on_timeout=rule.on_timeout,
+            elapsed_sec=round(elapsed, 2),
+            max_engage_sec=self._max_engage_sec,
+            cooldown_sec=self._cooldown_after_timeout_sec,
+        )
+        if rule.on_timeout == "resume_patrol":
+            key = rule.key
+            strategy = rule.strategy
+            snapshot = self._snapshot_target(candidate, now, "resume_patrol")
+            self._clear_lock()
+            decision = GuardDecision(
+                False,
+                GuardState.IDLE,
+                "timeout_resume_patrol",
+                guard_key=key,
+                display_name=rule.display_name,
+                strategy=strategy,
+                prefer_skill_mode=rule.prefer_skill_mode,
+                target=snapshot,
+                timed_out=True,
+                elapsed_sec=elapsed,
+                remaining_sec=0.0,
+            )
+            self._last_decision = decision
+            return decision
+        if rule.on_timeout == "alert_pause":
+            self._state = GuardState.ALERT_PAUSED
+            return self._active_decision(
+                candidate, world, now, reason="timeout_alert_pause", timed_out=True
+            )
+        self._state = GuardState.EVADING
+        return self._active_decision(
+            candidate, world, now, reason="timeout_evade", timed_out=True
+        )
+
+    def _finish_cleared(self, now: float) -> GuardDecision:
+        elapsed = self._elapsed(now)
+        identity = self._locked_identity
+        key = identity[0] if identity is not None else ""
+        rule = self._rules.get(key)
+        target_snapshot = (
+            self._snapshot_target(self._target, now, self._strategy_for_state(self._clearing_from))
+            if self._target is not None
+            else None
+        )
+        cleared_was_kill = self._strategy_for_state(self._clearing_from) == "kill_priority"
+        if cleared_was_kill:
+            self.cleared_count += 1
+            self.last_clear_elapsed = elapsed
+            self.last_clear_key = key
+            _LOG.log_event(
+                INFO,
+                SOURCE,
+                "守卫已消除",
+                guard_key=key,
+                display_name=rule.display_name if rule else "",
+                elapsed_sec=round(elapsed, 2),
+                timed_out=self._timed_out,
+            )
+        else:
+            _LOG.log_event(
+                INFO,
+                SOURCE,
+                "守卫目标消失",
+                guard_key=key,
+                display_name=rule.display_name if rule else "",
+                strategy=self._strategy_for_state(self._clearing_from),
+                elapsed_sec=round(elapsed, 2),
+            )
+        decision = GuardDecision(
+            False,
+            GuardState.IDLE,
+            "cleared",
+            guard_key=key,
+            display_name=rule.display_name if rule else "",
+            strategy=self._strategy_for_state(self._clearing_from),
+            prefer_skill_mode=rule.prefer_skill_mode if rule else "",
+            target=target_snapshot,
+            cleared=True,
+            timed_out=self._timed_out,
+            elapsed_sec=elapsed,
+            remaining_sec=0.0,
+        )
+        self._clear_lock()
+        self._last_decision = decision
+        return decision
+
+    def _clear_lock(self) -> None:
+        self._state = GuardState.IDLE
+        self._locked_identity = None
+        self._target = None
+        self._engaged_at = 0.0
+        self._budget_until = 0.0
+        self._clear_started_at = 0.0
+        self._clearing_from = None
+        self._timed_out = False
+
+    # ---- 输出构造 -------------------------------------------------------
+
+    @staticmethod
+    def _strategy_state_for_rule(rule: GuardRule | None) -> GuardState:
+        if rule is None:
+            return GuardState.IDLE
+        if rule.strategy == "kill_priority":
+            return GuardState.ENGAGING_KILL
+        if rule.strategy == "evade":
+            return GuardState.EVADING
+        return GuardState.ALERT_PAUSED
+
+    @staticmethod
+    def _timeout_state(rule: GuardRule) -> GuardState:
+        if rule.on_timeout == "alert_pause":
+            return GuardState.ALERT_PAUSED
+        if rule.on_timeout == "evade":
+            return GuardState.EVADING
+        return GuardState.IDLE
+
+    @staticmethod
+    def _strategy_for_state(state: GuardState | None) -> str:
+        if state == GuardState.ENGAGING_KILL:
+            return "kill_priority"
+        if state == GuardState.EVADING:
+            return "evade"
+        if state == GuardState.ALERT_PAUSED:
+            return "alert_pause"
+        return ""
+
+    def _snapshot_target(self, candidate: dict, now: float, strategy: str) -> dict:
+        rule: GuardRule = candidate["rule"]
+        return {
+            "guard_key": candidate["guard_key"],
+            "display_name": candidate["display_name"],
+            "name": candidate["name"],
+            "track_id": int(candidate["track_id"]),
+            "cls": int(candidate["cls"]),
+            "score": float(candidate["score"]),
+            "bbox": candidate["bbox"],
+            "screen_x": float(candidate["screen_x"]),
+            "screen_y": float(candidate["screen_y"]),
+            "dx": float(candidate["dx"]),
+            "dy": float(candidate["dy"]),
+            "distance": float(candidate["distance"]),
+            "world_x": float(candidate["world_x"]),
+            "world_y": float(candidate["world_y"]),
+            "priority": int(candidate["priority"]),
+            "guard_priority": int(candidate["priority"]),
+            "strategy": strategy,
+            "prefer_skill_mode": rule.prefer_skill_mode,
+            "safe_dist_px": float(rule.safe_dist_px),
+            "on_timeout": rule.on_timeout,
+            "elapsed_sec": round(self._elapsed(now), 3),
+        }
+
+    def _active_decision(
+        self,
+        candidate: dict,
+        world: WorldState | None,
+        now: float,
+        *,
+        reason: str,
+        timed_out: bool | None = None,
+        keys: tuple[str, ...] | None = None,
+        need_reposition: bool = False,
+    ) -> GuardDecision:
+        rule: GuardRule = candidate["rule"]
+        strategy = self._strategy_for_state(self._state)
+        if keys is None:
+            if self._state == GuardState.EVADING and world is not None:
+                keys, need_reposition = self._evade_action(candidate, world, rule)
+            else:
+                keys = ()
+        decision = GuardDecision(
+            True,
+            self._state,
+            reason,
+            guard_key=candidate["guard_key"],
+            display_name=candidate["display_name"],
+            strategy=strategy,
+            prefer_skill_mode=rule.prefer_skill_mode,
+            target=self._snapshot_target(candidate, now, strategy),
+            keys=tuple(keys),
+            need_reposition=bool(need_reposition),
+            timed_out=self._timed_out if timed_out is None else bool(timed_out),
+            elapsed_sec=self._elapsed(now),
+            remaining_sec=self._remaining(now),
+        )
+        self._last_decision = decision
+        return decision
+
+    def _evade_decision(
+        self, candidate: dict, world: WorldState | None, now: float
+    ) -> GuardDecision:
+        rule: GuardRule = candidate["rule"]
+        if world is None:
+            return self._active_decision(
+                candidate, world, now, reason="evade", timed_out=None
+            )
+        keys, need_reposition = self._evade_action(candidate, world, rule)
+        reason = "evade"
+        if need_reposition:
+            reason = "evade_reposition"
+        elif not keys:
+            reason = "evade_hold"
+        return self._active_decision(
+            candidate,
+            world,
+            now,
+            reason=reason,
+            keys=keys,
+            need_reposition=need_reposition,
+        )
+
+    def _evade_action(
+        self, candidate: dict, world: WorldState, rule: GuardRule
+    ) -> tuple[tuple[str, ...], bool]:
+        if candidate["distance"] >= rule.safe_dist_px - 1e-9:
+            return (), False
+        dx = float(candidate["dx"])
+        away_dir = -1 if dx >= 0.0 else 1
+        bounds = self._platform_bounds(world)
+        if bounds is not None:
+            lo, hi = bounds
+            try:
+                wx = float(getattr(world, "wx", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                return (), True
+            if lo <= wx <= hi:
+                if abs(dx) < 1e-6:
+                    left_space = wx - lo
+                    right_space = hi - wx
+                    away_dir = 1 if right_space > left_space else -1
+                space = (wx - lo) if away_dir < 0 else (hi - wx)
+                if space <= 24.0:
+                    return (), True
+            else:
+                # 角色坐标尚未与平台对齐时不冒险盲走，交给 planner 重新定位。
+                return (), True
+        key = "left" if away_dir < 0 else "right"
+        return (key,), False
+
+    def _platform_bounds(self, world: WorldState) -> tuple[float, float] | None:
+        provider = self._platform_bounds_provider
+        plat_id = getattr(world, "plat_id", None)
+        if provider is None or plat_id is None:
+            return None
+        try:
+            value = provider(int(plat_id))
+        except Exception:
+            return None
+        if value is None:
+            return None
+        try:
+            lo, hi = value
+            lo_f, hi_f = float(lo), float(hi)
+        except (TypeError, ValueError):
+            return None
+        if hi_f <= lo_f:
+            return None
+        return lo_f, hi_f
+
+    def _elapsed(self, now: float) -> float:
+        if self._engaged_at <= 0.0:
+            return 0.0
+        return max(0.0, float(now) - float(self._engaged_at))
+
+    def _remaining(self, now: float) -> float:
+        if self._budget_until <= 0.0 or self._timed_out:
+            return 0.0
+        return max(0.0, float(self._budget_until) - float(now))
