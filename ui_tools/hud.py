@@ -2833,6 +2833,8 @@ class HudWindow(QtWidgets.QMainWindow):
         super().__init__()
         self._snapshot_provider = snapshot_provider
         self._topology_provider = topology_provider
+        # HUD 与右侧守卫下拉共用同一份只读拓扑缓存：同一 map_id 只向 provider 取一次。
+        self._topology_cache: dict[object, PlatformMap] = {}
         self._on_close = on_close
         self._compiled_provider = compiled_provider
         self._offline_map_id = offline_map_id
@@ -2956,6 +2958,7 @@ class HudWindow(QtWidgets.QMainWindow):
             snapshot_provider=self._snapshot_provider,
             command_sink=self._command_sink,
             penalty_provider=self._penalty_provider,
+            topology_provider=self._lookup_topology,
             on_render_toggle=self.set_render_enabled,
             config_dir=self._config_dir,
             # 标定窗口必须复用引擎这一路帧：自开采集卡会抢设备导致预览断流。
@@ -3462,6 +3465,17 @@ class HudWindow(QtWidgets.QMainWindow):
             detail += "（状态栏未识别）"
         self.vitals_label.setToolTip(detail)
 
+    def _lookup_topology(self, map_id):
+        if map_id is None:
+            return None
+        if map_id in self._topology_cache:
+            return self._topology_cache[map_id]
+        provider = self._topology_provider
+        value = provider(map_id) if callable(provider) else None
+        if value is not None:
+            self._topology_cache[map_id] = value
+        return value
+
     def refresh_once(self) -> None:
         """只做一次快照读取与重绘；不调用引擎计算接口。"""
         snapshot = self._snapshot_provider()
@@ -3529,7 +3543,7 @@ class HudWindow(QtWidgets.QMainWindow):
             self._topology is None and snapshot.map_id is not None
         ):
             self._map_id = snapshot.map_id
-            self._topology = self._topology_provider(snapshot.map_id)
+            self._topology = self._lookup_topology(snapshot.map_id)
             self._compiled = self._load_compiled(snapshot.map_id)
             self._canvas_key = None
         # 拓扑画布只在快照/拓扑对象变化时重设，不再每个 15Hz tick 全量重绘。

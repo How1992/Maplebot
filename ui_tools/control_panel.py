@@ -64,6 +64,7 @@ from ui_tools.labels import (
     RESULT_LABELS,
     SNAPSHOT_STALE_SEC,
     action_label,
+    active_clear_phase_label,
     buff_phase_label,
     calib_phase_label,
     guard_state_label,
@@ -165,6 +166,7 @@ class ControlPanel(QtWidgets.QWidget):
         snapshot_provider: Callable[[], Any] | None = None,
         command_sink: Callable[[str, dict], Any] | None = None,
         penalty_provider: Callable[[], dict] | None = None,
+        topology_provider: Callable[[int | None], Any] | None = None,
         on_render_toggle: Callable[[bool], None] | None = None,
         config_dir: Path | str | None = None,
         frame_provider: Callable[[], Any] | None = None,
@@ -177,6 +179,7 @@ class ControlPanel(QtWidgets.QWidget):
         self._snapshot_provider = snapshot_provider
         self._sink = command_sink
         self._penalty_provider = penalty_provider
+        self._topology_provider = topology_provider
         self._on_render_toggle = on_render_toggle
         self._frame_provider = frame_provider
         # 日志页：只读统一日志总线的增量，不碰引擎；测试可注入独立总线。
@@ -229,6 +232,13 @@ class ControlPanel(QtWidgets.QWidget):
         self._guard_rule_meta: list[dict[str, Any]] = []
         self._guard_detail_row = -1
         self._guard_profile_comment = ""
+        self._guard_rope_hold_sec = 0.5
+        self._guard_active_clear_timing = {
+            "press_sec": 0.08,
+            "gap_sec": 0.25,
+            "cooldown_sec": 15.0,
+        }
+        self._guard_rope_ids: list[int] = []
         self._waypoint_table: QtWidgets.QTableWidget
         self._penalty_table: QtWidgets.QTableWidget
         self._blacklist_list: QtWidgets.QListWidget
@@ -2037,6 +2047,8 @@ class ControlPanel(QtWidgets.QWidget):
             ("budget", "处置预算"),
             ("counts", "累计统计"),
             ("reason", "最近原因"),
+            ("rope", "挂绳避险"),
+            ("active_clear", "主动消除"),
             ("health", "识别状态"),
         ):
             label = QtWidgets.QLabel("等待快照…")
@@ -2049,6 +2061,8 @@ class ControlPanel(QtWidgets.QWidget):
         self._guard_diag_budget_label = self._guard_diag_labels["budget"]
         self._guard_diag_counts_label = self._guard_diag_labels["counts"]
         self._guard_diag_reason_label = self._guard_diag_labels["reason"]
+        self._guard_diag_rope_label = self._guard_diag_labels["rope"]
+        self._guard_diag_active_clear_label = self._guard_diag_labels["active_clear"]
         self._guard_diag_health_label = self._guard_diag_labels["health"]
         diag_body.addLayout(diag_form)
 
@@ -2099,6 +2113,90 @@ class ControlPanel(QtWidgets.QWidget):
             )
             guard_form.addRow(guard_labels[key], widget)
         global_body.addLayout(guard_form)
+
+        extra_card, extra_body = self._card(
+            "挂绳避险与主动消除",
+            "挂绳避险按当前地图拓扑动态选绳；主动消除为配置驱动非阻塞按键序列。",
+            effect="instant",
+        )
+        rope_row = QtWidgets.QHBoxLayout()
+        rope_row.setSpacing(SPACE_SM)
+        rope_enabled = self._check("挂绳避险", False)
+        self._guard_rope_enabled_check = rope_enabled
+        rope_row.addWidget(rope_enabled)
+        rope_row.addWidget(QtWidgets.QLabel("安全绳"))
+        rope_combo = QtWidgets.QComboBox()
+        rope_combo.setMinimumWidth(112)
+        rope_combo.addItem("自动", None)
+        self._guard_rope_select = rope_combo
+        rope_row.addWidget(rope_combo, 1)
+        rope_row.addWidget(QtWidgets.QLabel("Y位置"))
+        rope_y = self._spin(75.0, 5.0, 95.0, 1.0, 1)
+        rope_y.setSuffix("%")
+        rope_y.setToolTip("挂绳目标 Y 位置百分比（5~95），夹紧在绳顶/绳底内 4px")
+        self._guard_rope_y_spin = rope_y
+        rope_row.addWidget(rope_y)
+        extra_body.addLayout(rope_row)
+
+        active_row = QtWidgets.QHBoxLayout()
+        active_row.setSpacing(SPACE_SM)
+        active_enabled = self._check("主动消除防挂机", False)
+        self._guard_active_clear_enabled_check = active_enabled
+        active_row.addWidget(active_enabled)
+        active_badge = QtWidgets.QLabel("未启用")
+        active_badge.setStyleSheet(badge_style(_MUTED))
+        self._guard_active_clear_badge = active_badge
+        active_row.addWidget(active_badge)
+        active_row.addStretch(1)
+        extra_body.addLayout(active_row)
+
+        active_keys_row = QtWidgets.QHBoxLayout()
+        active_keys_row.setSpacing(SPACE_SM)
+        active_keys_row.addWidget(QtWidgets.QLabel("普通攻击键"))
+        attack_edit = self._line()
+        attack_edit.setMaximumWidth(64)
+        attack_edit.setPlaceholderText("a")
+        self._guard_attack_key_edit = attack_edit
+        active_keys_row.addWidget(attack_edit)
+        active_keys_row.addWidget(QtWidgets.QLabel("背包键"))
+        inventory_edit = self._line()
+        inventory_edit.setMaximumWidth(64)
+        inventory_edit.setPlaceholderText("i")
+        self._guard_inventory_key_edit = inventory_edit
+        active_keys_row.addWidget(inventory_edit)
+        active_keys_row.addStretch(1)
+        self._guard_test_clear_button = self._save_button(
+            self._post_test_guard_clear, "实测主动消除流程", "secondary"
+        )
+        self._guard_test_clear_btn = self._guard_test_clear_button
+        self._guard_rope_checkbox = rope_enabled
+        self._guard_rope_combo = rope_combo
+        self._guard_rope_y = rope_y
+        self._guard_active_clear_checkbox = active_enabled
+        self._guard_active_clear_status = active_badge
+        active_keys_row.addWidget(self._guard_test_clear_button)
+        extra_body.addLayout(active_keys_row)
+        extra_body.addWidget(
+            self._hint(
+                "主动消除时序：普通攻击 → 间隔 → 打开背包 → 间隔 → 关闭背包；"
+                "实测按钮仅投递 test_guard_clear 单向指令。"
+            )
+        )
+        self._guard_fields.update(
+            {
+                "rope_enabled": rope_enabled,
+                "rope_select": rope_combo,
+                "rope_y_pct": rope_y,
+                "active_clear_enabled": active_enabled,
+                "active_clear_attack_key": attack_edit,
+                "active_clear_inventory_key": inventory_edit,
+            }
+        )
+        rope_enabled.toggled.connect(self._sync_guard_extra_controls)
+        rope_combo.currentIndexChanged.connect(self._sync_guard_extra_controls)
+        active_enabled.toggled.connect(self._sync_guard_extra_controls)
+        attack_edit.textChanged.connect(self._sync_guard_extra_controls)
+        inventory_edit.textChanged.connect(self._sync_guard_extra_controls)
 
         rules_card, rules_body = self._card(
             "守卫规则",
@@ -2191,6 +2289,7 @@ class ControlPanel(QtWidgets.QWidget):
 
         page.layout().addWidget(diag_card)
         page.layout().addWidget(global_card)
+        page.layout().addWidget(extra_card)
         page.layout().addWidget(rules_card)
         page.layout().addStretch(1)
         self._guard_reload_button = self._save_button(
@@ -2235,6 +2334,37 @@ class ControlPanel(QtWidgets.QWidget):
         self._guard_fields["template_threshold"].setValue(
             _as_float(data.get("template_threshold", 0.75), 0.75)
         )
+        rope = data.get("rope_evade") or {}
+        self._guard_rope_hold_sec = _as_float(rope.get("hold_sec", 0.5), 0.5)
+        self._guard_fields["rope_enabled"].setChecked(bool(rope.get("enabled", False)))
+        rope_mode = str(rope.get("rope_mode", "auto") or "auto").lower()
+        rope_id_raw = rope.get("rope_id")
+        selected_rope: int | None = None
+        if rope_mode == "manual" and rope_id_raw is not None:
+            try:
+                selected_rope = int(rope_id_raw)
+            except (TypeError, ValueError):
+                selected_rope = None
+        self._refresh_guard_rope_options(selected_id=selected_rope)
+        self._guard_fields["rope_y_pct"].setValue(
+            _as_float(rope.get("y_pct", 75.0), 75.0)
+        )
+        active = data.get("active_clear") or {}
+        self._guard_active_clear_timing = {
+            "press_sec": _as_float(active.get("press_sec", 0.08), 0.08),
+            "gap_sec": _as_float(active.get("gap_sec", 0.25), 0.25),
+            "cooldown_sec": _as_float(active.get("cooldown_sec", 15.0), 15.0),
+        }
+        self._guard_fields["active_clear_enabled"].setChecked(
+            bool(active.get("enabled", False))
+        )
+        self._guard_fields["active_clear_attack_key"].setText(
+            str(active.get("attack_key", "a") or "")
+        )
+        self._guard_fields["active_clear_inventory_key"].setText(
+            str(active.get("inventory_key", "i") or "")
+        )
+        self._sync_guard_extra_controls()
         self._fill_guard_rules(data.get("guards") or [])
         if show_status:
             self._status("已从磁盘重新加载守卫配置（未保存修改已丢弃）", _OK)
@@ -2242,6 +2372,97 @@ class ControlPanel(QtWidgets.QWidget):
 
     def _reload_guard_form(self) -> None:
         self._load_guard_form(show_status=True)
+
+    def _refresh_guard_rope_options(
+        self, selected_id: int | None = None, *, preserve_selection: bool = False
+    ) -> None:
+        combo = self._guard_rope_select
+        if preserve_selection:
+            data = combo.currentData()
+            selected_id = int(data) if data is not None else None
+        ropes: list[int] = []
+        map_id = getattr(self, "_map_id", None)
+        provider = self._topology_provider
+        has_topology = False
+        if provider is not None and map_id is not None:
+            try:
+                platform_map = provider(map_id)
+            except Exception:
+                platform_map = None
+            if platform_map is not None:
+                has_topology = True
+                for rope in getattr(platform_map, "ropes", ()) or ():
+                    rope_id = getattr(rope, "rope_id", None)
+                    if rope_id is None:
+                        continue
+                    try:
+                        ropes.append(int(rope_id))
+                    except (TypeError, ValueError):
+                        continue
+        ropes = sorted(set(ropes))
+        self._guard_rope_ids = ropes
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("自动", None)
+        for rope_id in ropes:
+            combo.addItem(f"绳 #{rope_id}", int(rope_id))
+        if selected_id is not None:
+            found = combo.findData(int(selected_id))
+            if found >= 0:
+                combo.setCurrentIndex(found)
+            elif not has_topology:
+                combo.addItem(f"绳 #{int(selected_id)}", int(selected_id))
+                combo.setCurrentIndex(combo.count() - 1)
+            else:
+                # 当前地图拓扑不存在该手动绳：显示自动（运行时同样回退 auto）。
+                combo.setCurrentIndex(0)
+        else:
+            combo.setCurrentIndex(0)
+        combo.blockSignals(False)
+        self._sync_guard_extra_controls()
+
+    def _sync_guard_extra_controls(self, *_args) -> None:
+        if not self._guard_fields:
+            return
+        rope_enabled_widget = self._guard_fields.get("rope_enabled")
+        rope_enabled = bool(
+            rope_enabled_widget.isChecked()
+            if rope_enabled_widget is not None and hasattr(rope_enabled_widget, "isChecked")
+            else False
+        )
+        if "rope_select" in self._guard_fields:
+            self._guard_fields["rope_select"].setEnabled(rope_enabled)
+        if "rope_y_pct" in self._guard_fields:
+            self._guard_fields["rope_y_pct"].setEnabled(rope_enabled)
+        active_enabled_widget = self._guard_fields.get("active_clear_enabled")
+        active_enabled = bool(
+            active_enabled_widget.isChecked()
+            if active_enabled_widget is not None
+            and hasattr(active_enabled_widget, "isChecked")
+            else False
+        )
+        attack_edit = self._guard_fields.get("active_clear_attack_key")
+        inventory_edit = self._guard_fields.get("active_clear_inventory_key")
+        attack = (
+            str(attack_edit.text() if attack_edit is not None else "").strip().lower()
+            or "a"
+        )
+        inventory = (
+            str(inventory_edit.text() if inventory_edit is not None else "").strip().lower()
+            or "i"
+        )
+        badge = getattr(self, "_guard_active_clear_badge", None)
+        if badge is not None:
+            if active_enabled:
+                badge.setText(f"已启用 ({attack}/{inventory})")
+                badge.setStyleSheet(badge_style(_OK))
+            else:
+                badge.setText("未启用")
+                badge.setStyleSheet(badge_style(_MUTED))
+
+    def _post_test_guard_clear(self) -> None:
+        self._command("test_guard_clear", {})
+        self._status("已发送实测主动消除流程指令（test_guard_clear）", _OK)
 
     def _fill_guard_rules(self, rules: list[dict[str, Any]]) -> None:
         table = self._guard_rules_table
@@ -2437,6 +2658,9 @@ class ControlPanel(QtWidgets.QWidget):
                     "template_paths": list(meta.get("template_paths") or []),
                 }
             )
+        rope_data = self._guard_fields["rope_select"].currentData()
+        rope_mode = "manual" if rope_data is not None else "auto"
+        rope_id = int(rope_data) if rope_data is not None else None
         data: dict[str, Any] = {
             "enabled": bool(self._guard_fields["enabled"].isChecked()),
             "confirm_frames": int(self._guard_fields["confirm_frames"].value()),
@@ -2449,6 +2673,29 @@ class ControlPanel(QtWidgets.QWidget):
             "template_threshold": float(
                 self._guard_fields["template_threshold"].value()
             ),
+            "rope_evade": {
+                "enabled": bool(self._guard_fields["rope_enabled"].isChecked()),
+                "rope_mode": rope_mode,
+                "rope_id": rope_id,
+                "y_pct": float(self._guard_fields["rope_y_pct"].value()),
+                "hold_sec": float(self._guard_rope_hold_sec),
+            },
+            "active_clear": {
+                "enabled": bool(
+                    self._guard_fields["active_clear_enabled"].isChecked()
+                ),
+                "attack_key": str(
+                    self._guard_fields["active_clear_attack_key"].text()
+                ).strip(),
+                "inventory_key": str(
+                    self._guard_fields["active_clear_inventory_key"].text()
+                ).strip(),
+                "press_sec": float(self._guard_active_clear_timing.get("press_sec", 0.08)),
+                "gap_sec": float(self._guard_active_clear_timing.get("gap_sec", 0.25)),
+                "cooldown_sec": float(
+                    self._guard_active_clear_timing.get("cooldown_sec", 15.0)
+                ),
+            },
             "guards": rules,
         }
         if self._guard_profile_comment:
@@ -2557,12 +2804,51 @@ class ControlPanel(QtWidgets.QWidget):
             except (TypeError, ValueError):
                 pass
         health_text += f" · 错误：{error}" if error else " · 无错误"
+        safe_rope_id = guard.get("safe_rope_id")
+        rope_y_pct = guard.get("safe_rope_y_pct")
+        rope_evading = bool(guard.get("rope_evading"))
+        if rope_y_pct is None:
+            rope_pct_text = "—"
+        else:
+            try:
+                rope_pct_text = f"{float(rope_y_pct):g}%"
+            except (TypeError, ValueError):
+                rope_pct_text = str(rope_y_pct)
+        if guard.get("enabled") is False:
+            rope_state_text = "未启用"
+        elif rope_evading:
+            rope_state_text = "挂绳避险中"
+        elif safe_rope_id is not None:
+            rope_state_text = "已选绳待命"
+        else:
+            rope_state_text = "自动/未解析"
+        rope_text = (
+            f"安全绳 #{safe_rope_id} · Y位置 {rope_pct_text}"
+            if safe_rope_id is not None
+            else f"安全绳 自动 · Y位置 {rope_pct_text}"
+        )
+        rope_text += f" · {rope_state_text}"
+        phase_raw = str(guard.get("active_clear_phase") or "IDLE")
+        phase_label = active_clear_phase_label(phase_raw)
+        phase_text = (
+            f"{phase_label}（{phase_raw}）" if phase_label != phase_raw else phase_raw
+        )
+        active_source = str(guard.get("active_clear_source") or "")
+        active_last = str(guard.get("active_clear_last_reason") or "")
+        active_parts = [phase_text]
+        if active_source:
+            active_parts.append(f"来源 {active_source}")
+        if active_last:
+            active_parts.append(f"最近 {active_last}")
+        active_text = " · ".join(active_parts)
         values = {
             "state": state_text,
             "target": target_text,
             "budget": budget_text,
             "counts": counts_text,
             "reason": reason,
+            "rope": rope_text,
+            "active_clear": active_text,
             "health": health_text,
         }
         for key, text in values.items():
@@ -4077,6 +4363,8 @@ class ControlPanel(QtWidgets.QWidget):
         self._fill_blacklist()
         self._last_penalty_at = 0.0
         self._refresh_penalties()
+        if hasattr(self, "_guard_rope_select"):
+            self._refresh_guard_rope_options(preserve_selection=True)
 
     def _fill_waypoint_table(self) -> None:
         self._waypoint_table.setRowCount(len(self._waypoints))

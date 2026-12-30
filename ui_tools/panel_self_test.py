@@ -2626,12 +2626,22 @@ def guard_panel_and_preview() -> str:
 
     from ui_tools.labels import guard_state_label, guard_strategy_label
     from ui_tools.theme import OWNER_COLORS
+    from world.platform import PlatformMap, Rope
 
     app = _app()
     source_path = _ROOT / "config" / "guard_profile.json"
     source_text = source_path.read_text(encoding="utf-8")
     source_raw = json.loads(source_text)
     source_comment = str(source_raw.get("_comment") or "")
+    default_profile = load_guard_profile_ui(source_path)
+    guard_topology = PlatformMap(
+        _MAP_ID,
+        [],
+        [
+            Rope(11, 300.0, 100.0, 500.0, False),
+            Rope(22, 900.0, 100.0, 500.0, False),
+        ],
+    )
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
         (root / "guard_profile.json").write_text(source_text, encoding="utf-8")
@@ -2641,24 +2651,63 @@ def guard_panel_and_preview() -> str:
             snapshot_provider=lambda: snapshot,
             command_sink=lambda kind, payload: commands.append((kind, payload)),
             penalty_provider=lambda: {},
+            topology_provider=lambda map_id: guard_topology
+            if map_id == _MAP_ID
+            else None,
             config_dir=root,
         )
         panel.show()
+        app.processEvents()
+        panel.refresh(snapshot)
         app.processEvents()
         try:
             tab_texts = [panel.tabs.tabText(i) for i in range(panel.tabs.count())]
             if panel.tabs.count() != 5 or "守卫" not in tab_texts:
                 raise AssertionError(f"配置面板应包含守卫 Tab: {tab_texts}")
-            if panel._guard_rules_table.rowCount() != 2:
+            if panel._guard_rules_table.rowCount() != len(default_profile["guards"]):
                 raise AssertionError(
-                    f"默认 guard_profile 应载入 2 条规则: {panel._guard_rules_table.rowCount()}"
+                    f"默认 guard_profile 规则数不符: {panel._guard_rules_table.rowCount()}"
                 )
-            if panel._guard_fields["confirm_frames"].value() != 3:
+            if (
+                panel._guard_fields["confirm_frames"].value()
+                != int(default_profile["confirm_frames"])
+            ):
                 raise AssertionError("默认 confirm_frames 未正确载入")
             if "谢尔德" not in panel._guard_detail_fields["yolo_classes"].text():
                 raise AssertionError(
                     f"选中首行应载入 detail: {panel._guard_detail_fields['yolo_classes'].text()}"
                 )
+            rope_combo = panel._guard_rope_select
+            rope_texts = [rope_combo.itemText(i) for i in range(rope_combo.count())]
+            if rope_texts != ["自动", "绳 #11", "绳 #22"]:
+                raise AssertionError(f"安全绳下拉未按拓扑填充: {rope_texts}")
+            if panel._guard_rope_enabled_check.isChecked():
+                raise AssertionError("默认挂绳避险应为关闭")
+            if (
+                panel._guard_active_clear_enabled_check.isChecked()
+                or panel._guard_active_clear_badge.text() != "未启用"
+                or panel._guard_attack_key_edit.text() != "a"
+                or panel._guard_inventory_key_edit.text() != "i"
+            ):
+                raise AssertionError("主动消除默认控件/状态徽章错误")
+            # 下拉切换 / Y% / 主动消除开关与实时徽章
+            panel._guard_rope_enabled_check.setChecked(True)
+            rope_combo.setCurrentIndex(rope_combo.findData(22))
+            panel._guard_rope_y_spin.setValue(60.0)
+            panel._guard_active_clear_enabled_check.setChecked(True)
+            panel._guard_attack_key_edit.setText("a")
+            panel._guard_inventory_key_edit.setText("i")
+            app.processEvents()
+            if panel._guard_active_clear_badge.text() != "已启用 (a/i)":
+                raise AssertionError(
+                    f"主动消除状态徽章未实时刷新: {panel._guard_active_clear_badge.text()}"
+                )
+            panel._guard_test_clear_button.click()
+            app.processEvents()
+            if ("test_guard_clear", {}) not in commands:
+                raise AssertionError(f"实测按钮未投递 test_guard_clear: {commands}")
+            if "实测主动消除" not in panel.status.text():
+                raise AssertionError(f"实测按钮状态提示缺失: {panel.status.text()}")
 
             panel._add_guard_rule()
             app.processEvents()
@@ -2710,6 +2759,23 @@ def guard_panel_and_preview() -> str:
                 or test_rule["template_paths"] != ["assets/templates/guard/test.png"]
             ):
                 raise AssertionError(f"规则字段保存错误: {test_rule}")
+            if (
+                saved["rope_evade"].get("enabled") is not True
+                or saved["rope_evade"].get("rope_mode") != "manual"
+                or saved["rope_evade"].get("rope_id") != 22
+                or abs(float(saved["rope_evade"].get("y_pct", 0.0)) - 60.0) > 1e-6
+                or abs(float(saved["rope_evade"].get("hold_sec", 0.0)) - 0.5) > 1e-6
+            ):
+                raise AssertionError(f"挂绳避险配置未正确落盘: {saved['rope_evade']}")
+            if (
+                saved["active_clear"].get("enabled") is not True
+                or saved["active_clear"].get("attack_key") != "a"
+                or saved["active_clear"].get("inventory_key") != "i"
+                or abs(float(saved["active_clear"].get("press_sec", 0.0)) - 0.08) > 1e-6
+                or abs(float(saved["active_clear"].get("gap_sec", 0.0)) - 0.25) > 1e-6
+                or abs(float(saved["active_clear"].get("cooldown_sec", 0.0)) - 15.0) > 1e-6
+            ):
+                raise AssertionError(f"主动消除配置未正确落盘: {saved['active_clear']}")
 
             # 非法 strategy：拦截并保留磁盘旧配置
             table.item(row, 3).setText("bad_strategy")
@@ -2766,9 +2832,9 @@ def guard_panel_and_preview() -> str:
             saved_after_delete = load_guard_profile_ui(root / "guard_profile.json")
             if any(item["key"] == "guard_test" for item in saved_after_delete["guards"]):
                 raise AssertionError("删除规则后仍残留在配置中")
-            if len(saved_after_delete["guards"]) != 2:
+            if len(saved_after_delete["guards"]) != len(default_profile["guards"]):
                 raise AssertionError(
-                    f"删除规则后应保留 2 条默认规则: {len(saved_after_delete['guards'])}"
+                    f"删除规则后应保留默认规则: {len(saved_after_delete['guards'])}"
                 )
 
             # config_io 直接校验非法输入
@@ -2809,6 +2875,12 @@ def guard_panel_and_preview() -> str:
                 "template_available": True,
                 "error": "",
                 "rules_count": 2,
+                "safe_rope_id": 22,
+                "safe_rope_y_pct": 60.0,
+                "rope_evading": True,
+                "active_clear_phase": "press_inventory_open",
+                "active_clear_source": "auto",
+                "active_clear_last_reason": "",
             }
             active_guard = {
                 "guard_key": "guard_shield",
@@ -2840,6 +2912,19 @@ def guard_panel_and_preview() -> str:
                 raise AssertionError(f"诊断卡原因未刷新: {labels['reason'].text()}")
             if "模板 可用" not in labels["health"].text():
                 raise AssertionError(f"诊断卡模板状态未刷新: {labels['health'].text()}")
+            if (
+                "安全绳 #22" not in labels["rope"].text()
+                or "60%" not in labels["rope"].text()
+                or "挂绳避险中" not in labels["rope"].text()
+            ):
+                raise AssertionError(f"诊断卡挂绳状态未刷新: {labels['rope'].text()}")
+            if (
+                "打开背包" not in labels["active_clear"].text()
+                or "来源 auto" not in labels["active_clear"].text()
+            ):
+                raise AssertionError(
+                    f"诊断卡主动消除状态未刷新: {labels['active_clear'].text()}"
+                )
             err_guard = dict(diag_guard, template_available=False, error="模板加载失败")
             panel.refresh(replace(diag_snapshot, runtime={"guard": err_guard}))
             app.processEvents()
@@ -2903,6 +2988,12 @@ def guard_panel_and_preview() -> str:
             "template_available": True,
             "error": "",
             "rules_count": 2,
+            "safe_rope_id": 22,
+            "safe_rope_y_pct": 60.0,
+            "rope_evading": True,
+            "active_clear_phase": "press_attack",
+            "active_clear_source": "auto",
+            "active_clear_last_reason": "",
         }
         guard_snapshot = replace(
             snapshot,
@@ -2936,7 +3027,9 @@ def guard_panel_and_preview() -> str:
         )
         window = HudWindow(
             snapshot_provider=lambda: guard_snapshot,
-            topology_provider=lambda map_id: None,
+            topology_provider=lambda map_id: guard_topology
+            if map_id == _MAP_ID
+            else None,
             compiled_provider=lambda map_id: None,
             frame_provider=lambda: frame,
             command_sink=lambda kind, payload: None,
@@ -2966,6 +3059,10 @@ def guard_panel_and_preview() -> str:
                 raise AssertionError(f"顶栏掌权未显示守卫: {window.panel._owner_label.text()}")
             if "击杀守卫" not in window.panel._guard_diag_labels["state"].text():
                 raise AssertionError("HUD 面板守卫诊断未刷新")
+            if "安全绳 #22" not in window.panel._guard_diag_labels["rope"].text():
+                raise AssertionError("HUD 面板守卫挂绳诊断未刷新")
+            if "普通攻击" not in window.panel._guard_diag_labels["active_clear"].text():
+                raise AssertionError("HUD 面板守卫主动消除诊断未刷新")
             for mode in ("compact", "debug"):
                 window.vision_canvas.set_view_mode(mode)
                 window.vision_canvas.set_state(guard_snapshot, frame)

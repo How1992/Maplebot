@@ -58,6 +58,15 @@ GUARD_TIMEOUT_ACTION_VALUE = {
     value: key for key, value in GUARD_TIMEOUT_ACTION_TEXT.items()
 }
 
+ACTIVE_CLEAR_PHASE_TEXT = {
+    "IDLE": "待命",
+    "press_attack": "普通攻击",
+    "wait_gap_1": "间隔等待",
+    "press_inventory_open": "打开背包",
+    "wait_gap_2": "间隔等待",
+    "press_inventory_close": "关闭背包",
+}
+
 CALIB_PHASE_TEXT = {
     "idle": "空闲",
     "prepare": "准备",
@@ -156,6 +165,11 @@ def guard_timeout_action_value(value: str) -> str:
     text = str(value or "").strip()
     lowered = text.lower()
     return GUARD_TIMEOUT_ACTION_VALUE.get(text, lowered)
+
+
+def active_clear_phase_label(value: str) -> str:
+    text = str(value or "").strip()
+    return ACTIVE_CLEAR_PHASE_TEXT.get(text, ACTIVE_CLEAR_PHASE_TEXT.get(text.lower(), text))
 
 
 def calib_phase_label(value: str) -> str:

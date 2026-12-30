@@ -76,6 +76,7 @@ class GuardDecision:
     target: dict | None = None
     keys: tuple[str, ...] = ()
     need_reposition: bool = False
+    need_rope_evade: bool = False
     timed_out: bool = False
     cleared: bool = False
     elapsed_sec: float = 0.0
@@ -140,6 +141,7 @@ class GuardHandler:
         self.last_clear_key = ""
         self._last_update_at = 0.0
         self._evade_reposition_active = False
+        self._rope_evade_active = False
 
     # ---- 只读状态 -------------------------------------------------------
 
@@ -150,6 +152,18 @@ class GuardHandler:
     @property
     def profile(self) -> dict:
         return self._profile
+
+    @property
+    def rope_evade(self) -> dict:
+        return dict(self._profile.get("rope_evade") or {})
+
+    @property
+    def active_clear(self) -> dict:
+        return dict(self._profile.get("active_clear") or {})
+
+    @property
+    def rope_evading(self) -> bool:
+        return bool(self._rope_evade_active)
 
     @property
     def rules(self) -> tuple[GuardRule, ...]:
@@ -192,6 +206,7 @@ class GuardHandler:
             "timeout_count": self.timeout_count,
             "last_timeout_action": self.last_timeout_action,
             "last_reason": self._last_decision.reason,
+            "rope_evading": bool(self._rope_evade_active),
         }
 
     def set_platform_bounds_provider(self, provider) -> None:
@@ -237,6 +252,7 @@ class GuardHandler:
         self._clearing_from = None
         self._timed_out = False
         self._evade_reposition_active = False
+        self._rope_evade_active = False
         self._cooldown_until.clear()
         self._last_decision = GuardDecision(False, GuardState.IDLE, "reset", elapsed_sec=0.0)
         self._last_update_at = moment
@@ -460,6 +476,7 @@ class GuardHandler:
         self._clearing_from = None
         self._timed_out = False
         self._evade_reposition_active = False
+        self._rope_evade_active = False
         if rule.strategy == "kill_priority":
             self._state = GuardState.ENGAGING_KILL
         elif rule.strategy == "evade":
@@ -729,6 +746,7 @@ class GuardHandler:
         self._clearing_from = None
         self._timed_out = False
         self._evade_reposition_active = False
+        self._rope_evade_active = False
 
     # ---- 输出构造 -------------------------------------------------------
 
@@ -804,6 +822,12 @@ class GuardHandler:
                 keys, need_reposition = self._evade_action(candidate, world, rule)
             else:
                 keys = ()
+        rope_enabled = bool((self._profile.get("rope_evade") or {}).get("enabled"))
+        need_rope_evade = bool(
+            rope_enabled
+            and self._state in (GuardState.EVADING, GuardState.ALERT_PAUSED)
+        )
+        self._rope_evade_active = need_rope_evade
         decision = GuardDecision(
             True,
             self._state,
@@ -815,6 +839,7 @@ class GuardHandler:
             target=self._snapshot_target(candidate, now, strategy),
             keys=tuple(keys),
             need_reposition=bool(need_reposition),
+            need_rope_evade=need_rope_evade,
             timed_out=self._timed_out if timed_out is None else bool(timed_out),
             elapsed_sec=self._elapsed(now),
             remaining_sec=self._remaining(now),

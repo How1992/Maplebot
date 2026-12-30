@@ -1055,6 +1055,436 @@ def template_reload_auto_matcher() -> str:
     return "关→开热重载自动补建 GuardTemplateMatcher；关闭/移除模板后保持惰性"
 
 
+class _BareTransport:
+    def __init__(self) -> None:
+        self.pressed: frozenset[str] = frozenset()
+
+    def keyboard(self, keys) -> None:
+        self.pressed = frozenset(keys)
+
+    def mouse_move(self, dx: int, dy: int) -> None:
+        pass
+
+    def click(self, button: str = "left", count: int = 1) -> None:
+        pass
+
+    def key_up_all(self) -> None:
+        self.pressed = frozenset()
+
+    def close(self) -> None:
+        self.key_up_all()
+
+
+class _BareNav:
+    def __init__(self) -> None:
+        self.state = "IDLE"
+        self.plan = None
+        self._params = {"key_ttl_sec": 0.2}
+        self.updates = 0
+
+    def set_plan(self, plan) -> None:
+        self.plan = plan
+
+    def update(self, world, dt: float, now=None):
+        del world, dt, now
+        self.updates += 1
+        from motion.navigator import NavResult
+
+        return NavResult("WALK", (), 0, 0, reason="test_nav")
+
+    def reset_transient_state_on_resume(self, now: float) -> None:
+        del now
+        self.plan = None
+
+
+def _light_guard_runtime(profile: dict, *, topology=None, planner=None):
+    """构造最小 BotRuntime（仅挂守卫/绳梯/主动消除需要的只读依赖），不启动线程。"""
+    from types import SimpleNamespace
+
+    from input.arbiter import CommandArbiter
+    from input.input_service import InputService
+    from runtime import BotRuntime
+
+    handler = GuardHandler(profile=profile)
+    transport = _BareTransport()
+    service = InputService(transport, press_delay=(0.0, 0.0))
+    arbiter = CommandArbiter(service)
+    nav = _BareNav()
+    rt = object.__new__(BotRuntime)
+    rt._engine = SimpleNamespace(topology=lambda _map_id: topology, map_id=1)
+    rt._engine_map_id = 1
+    rt._guard_handler = handler
+    rt._guard_rope_warned_map = None
+    rt._guard_safe_rope_id = None
+    rt._guard_rope_target_y = None
+    rt._guard_route_active = False
+    rt._guard_route_kind = ""
+    rt._guard_escape_retry_until = 0.0
+    rt._guard_rope_evading = False
+    rt._guard_rope_hold = False
+    rt._knockback_hold = False
+    rt._knockback = None
+    rt._active_clear = None
+    rt._active_clear_last_started_at = float("-inf")
+    rt._active_clear_last_result = ""
+    rt._active_clear_phase = "IDLE"
+    rt._log_state = {}
+    rt.command_log = []
+    rt.guard_error = ""
+    rt._paused = False
+    rt._key_test = None
+    rt._calibration = None
+    rt._soft_lease_active = False
+    rt.last_pause_reason = ""
+    rt.last_error = ""
+    rt.alarms = []
+    rt._navigator = nav
+    rt._arbiter = arbiter
+    rt._planner = planner
+    rt._planner_for = lambda _map_id: planner
+    rt._clock = lambda: 0.0
+    rt._record = lambda *_args, **_kwargs: None
+    rt._navigator_ttl = lambda: 0.2
+    rt._nav_update_accepts_now = lambda: True
+    return rt, handler, transport, arbiter
+
+
+def guard_profile_rope_and_active_clear_validation() -> str:
+    from guard_profile import normalize_guard_profile
+
+    defaults = normalize_guard_profile({})
+    if defaults["rope_evade"] != {
+        "enabled": False,
+        "rope_mode": "auto",
+        "rope_id": None,
+        "y_pct": 75.0,
+        "hold_sec": 0.5,
+    }:
+        raise AssertionError(f"rope_evade 默认值错误: {defaults['rope_evade']}")
+    if defaults["active_clear"] != {
+        "enabled": False,
+        "attack_key": "a",
+        "inventory_key": "i",
+        "press_sec": 0.08,
+        "gap_sec": 0.25,
+        "cooldown_sec": 15.0,
+    }:
+        raise AssertionError(f"active_clear 默认值错误: {defaults['active_clear']}")
+    custom = normalize_guard_profile(
+        {
+            "enabled": True,
+            "rope_evade": {
+                "enabled": True,
+                "rope_mode": "manual",
+                "rope_id": 3,
+                "y_pct": 60.0,
+                "hold_sec": 1.2,
+            },
+            "active_clear": {
+                "enabled": True,
+                "attack_key": "A",
+                "inventory_key": "I",
+                "press_sec": 0.1,
+                "gap_sec": 0.2,
+                "cooldown_sec": 5.0,
+            },
+        }
+    )
+    if custom["rope_evade"]["rope_id"] != 3 or custom["rope_evade"]["y_pct"] != 60.0:
+        raise AssertionError(f"合法 rope_evade 解析错误: {custom['rope_evade']}")
+    if custom["active_clear"]["attack_key"] != "a" or custom["active_clear"]["inventory_key"] != "i":
+        raise AssertionError(f"active_clear 键名归一化错误: {custom['active_clear']}")
+    invalid_cases = (
+        {"rope_evade": {"rope_mode": "bad"}},
+        {"rope_evade": {"rope_mode": "manual", "rope_id": None}},
+        {"rope_evade": {"rope_mode": "manual", "rope_id": -1}},
+        {"rope_evade": {"y_pct": 4.9}},
+        {"rope_evade": {"y_pct": 95.1}},
+        {"rope_evade": {"hold_sec": -0.1}},
+        {"active_clear": {"attack_key": "not_a_key"}},
+        {"active_clear": {"inventory_key": "??"}},
+        {"active_clear": {"press_sec": 0.0}},
+        {"active_clear": {"gap_sec": -0.1}},
+        {"active_clear": {"cooldown_sec": -1.0}},
+        {"active_clear": {"enabled": True, "attack_key": ""}},
+        {"active_clear": {"enabled": True, "inventory_key": ""}},
+    )
+    for raw in invalid_cases:
+        try:
+            normalize_guard_profile(raw)
+        except ValueError:
+            continue
+        raise AssertionError(f"非法配置应被拒绝: {raw}")
+    real = load_guard_profile()
+    if real["rope_evade"]["enabled"] is not False or real["active_clear"]["enabled"] is not False:
+        raise AssertionError("真实 guard_profile.json 新子对象应默认关闭")
+    return "rope_evade/active_clear 默认值、合法归一化与非法枚举/范围/键名校验通过"
+
+
+def safe_rope_evade_route_hold_and_reset() -> str:
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from world.platform import PlatformMap, Rope
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        rope_evade={
+            "enabled": True,
+            "rope_mode": "auto",
+            "rope_id": None,
+            "y_pct": 75.0,
+            "hold_sec": 0.5,
+        },
+    )
+    guard = SimpleNamespace(
+        guard_key="guard_shield",
+        display_name="谢尔德",
+        target={"world_x": 920.0, "safe_dist_px": 200.0},
+    )
+    world = WorldState(
+        wx=1000.0,
+        wy=300.0,
+        vx=0.0,
+        vy=0.0,
+        eff_x=1000.0,
+        plat_id=1,
+        rope_id=None,
+    )
+    # 无绳梯：返回 None 且按地图仅 WARN 一次；保留降级路径。
+    rt_none, _h_none, _t_none, _a_none = _light_guard_runtime(
+        profile, topology=PlatformMap(1, [], [])
+    )
+    if rt_none._resolve_safe_rope(world, guard) is not None:
+        raise AssertionError("无绳梯地图应返回 None 降级")
+    if rt_none._guard_rope_warned_map != "1":
+        raise AssertionError("无绳梯降级应记录当前地图 WARN 标记")
+    rt_none._resolve_safe_rope(world, guard)
+    if rt_none._guard_rope_warned_map != "1":
+        raise AssertionError("同一地图无绳梯 WARN 标记应保持幂等")
+
+    ropes = [
+        Rope(1, 900.0, 100.0, 500.0, False),
+        Rope(2, 1500.0, 100.0, 500.0, False),
+        Rope(3, 950.0, 100.0, 130.0, False),  # 过短
+    ]
+    topology = PlatformMap(1, [], ropes)
+    rt, handler, transport, arbiter = _light_guard_runtime(profile, topology=topology)
+    chosen = rt._resolve_safe_rope(world, guard)
+    if chosen is None or int(chosen.rope_id) != 2:
+        raise AssertionError(f"auto 应选远离守卫且长度足够的绳: {chosen}")
+    manual_profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        rope_evade={
+            "enabled": True,
+            "rope_mode": "manual",
+            "rope_id": 1,
+            "y_pct": 75.0,
+            "hold_sec": 0.5,
+        },
+    )
+    rt_manual, _hm, _tm, _am = _light_guard_runtime(manual_profile, topology=topology)
+    chosen_manual = rt_manual._resolve_safe_rope(world, guard)
+    if chosen_manual is None or int(chosen_manual.rope_id) != 1:
+        raise AssertionError(f"manual 应精确返回指定 rope_id: {chosen_manual}")
+    manual_missing_profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        rope_evade={
+            "enabled": True,
+            "rope_mode": "manual",
+            "rope_id": 99,
+            "y_pct": 75.0,
+            "hold_sec": 0.5,
+        },
+    )
+    rt_missing, _hx, _tx, _ax = _light_guard_runtime(
+        manual_missing_profile, topology=topology
+    )
+    fallback = rt_missing._resolve_safe_rope(world, guard)
+    if fallback is None or int(fallback.rope_id) != 2:
+        raise AssertionError(f"manual 指定绳不存在时应回退 auto: {fallback}")
+    if abs(rt._rope_target_y(ropes[1], 75.0) - 400.0) > 1e-6:
+        raise AssertionError(f"目标 Y 计算错误: {rt._rope_target_y(ropes[1], 75.0)}")
+
+    # 未在绳上：planner 规划到目标绳对应点；上绳后当帧即可按 up/down 或空键保持。
+    planner_calls: list[tuple[float, float]] = []
+
+    class _Planner:
+        def plan(self, _world, target):
+            planner_calls.append((float(target[0]), float(target[1])))
+            return SimpleNamespace(
+                steps=[SimpleNamespace(action="WALK")],
+            )
+
+    rt2, handler2, transport2, arbiter2 = _light_guard_runtime(
+        profile, topology=topology, planner=_Planner()
+    )
+    routed = rt2._tick_guard_reposition(
+        None, world, guard, 1.0, 0.016, kind="rope_evade"
+    )
+    if not routed or not planner_calls or abs(planner_calls[0][0] - 1500.0) > 1e-6 or abs(planner_calls[0][1] - 400.0) > 1e-6:
+        raise AssertionError(f"挂绳避险 planner 目标应为 (rope.x, target_y): {planner_calls}")
+    if rt2._guard_route_kind != "rope_evade" or rt2._guard_safe_rope_id != 2:
+        raise AssertionError("挂绳路线状态未记录")
+    world_on_rope = replace(world, rope_id=2, wy=300.0, plat_id=1)
+    climbed = rt2._tick_guard_reposition(
+        None, world_on_rope, guard, 1.1, 0.016, kind="rope_evade"
+    )
+    if not climbed or transport2.pressed != frozenset({"down"}):
+        raise AssertionError(f"目标Y更低时应按下 down 爬绳: {transport2.pressed} {climbed}")
+    world_up = replace(world_on_rope, wy=460.0)
+    rt2._tick_guard_reposition(None, world_up, guard, 1.2, 0.016, kind="rope_evade")
+    if transport2.pressed != frozenset({"up"}):
+        raise AssertionError(f"目标Y更高时应按 up 爬绳: {transport2.pressed}")
+    world_hold = replace(world_on_rope, wy=400.0)
+    held = rt2._tick_guard_reposition(
+        None, world_hold, guard, 1.3, 0.016, kind="rope_evade"
+    )
+    if not held or not rt2._guard_rope_hold or transport2.pressed:
+        raise AssertionError(f"到位后应挂绳空键保持: {rt2._guard_rope_hold} {transport2.pressed}")
+    diag = rt2.guard_state()
+    if (
+        diag.get("safe_rope_id") != 2
+        or abs(float(diag.get("safe_rope_y_pct", 0.0)) - 75.0) > 1e-6
+        or not diag.get("rope_evading")
+        or "active_clear_phase" not in diag
+    ):
+        raise AssertionError(f"guard_state 挂绳/主动消除诊断字段缺失: {diag}")
+    handler2.reset_transient_state_on_resume(1.4)
+    rt2._reset_guard_runtime_state(clear_plan=True)
+    if (
+        handler2.rope_evading
+        or rt2._guard_rope_evading
+        or rt2._guard_rope_hold
+        or rt2._guard_safe_rope_id is not None
+        or rt2._guard_route_kind
+    ):
+        raise AssertionError("离开/复位后挂绳状态与临时路线应全部清空")
+    return "无绳梯降级 WARN 幂等、auto/manual 选绳、目标 Y、爬绳/保持/guard_state 透传与复位正确"
+
+
+def active_clear_sequence_cooldown_and_interrupt() -> str:
+    from types import SimpleNamespace
+
+    from ui_tools.commands import UICommand
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        active_clear={
+            "enabled": True,
+            "attack_key": "a",
+            "inventory_key": "i",
+            "press_sec": 0.08,
+            "gap_sec": 0.25,
+            "cooldown_sec": 15.0,
+        },
+    )
+    rt, _handler, transport, arbiter = _light_guard_runtime(profile)
+    if not rt._start_active_clear("auto", 0.0, manual=False):
+        raise AssertionError("auto 主动消除应能启动")
+    rt._pump_active_clear(0.0)
+    if rt._active_clear_phase != "press_attack" or transport.pressed != frozenset({"a"}):
+        raise AssertionError(f"第1步应普通攻击键 a: {rt._active_clear_phase} {transport.pressed}")
+    rt._pump_active_clear(0.081)
+    if rt._active_clear_phase != "wait_gap_1" or transport.pressed:
+        raise AssertionError(f"第2步应等待间隔并松键: {rt._active_clear_phase} {transport.pressed}")
+    t_open = 0.08 + 0.25 + 0.001
+    rt._pump_active_clear(t_open)
+    if rt._active_clear_phase != "press_inventory_open" or transport.pressed != frozenset({"i"}):
+        raise AssertionError(f"第3步应按背包键 i 打开: {rt._active_clear_phase} {transport.pressed}")
+    t_wait2 = 0.08 + 0.25 + 0.08 + 0.10
+    rt._pump_active_clear(t_wait2)
+    if rt._active_clear_phase != "wait_gap_2" or transport.pressed:
+        raise AssertionError(f"第4步应等待间隔并松键: {rt._active_clear_phase} {transport.pressed}")
+    t_close = 0.08 + 0.25 + 0.08 + 0.25 + 0.001
+    rt._pump_active_clear(t_close)
+    if rt._active_clear_phase != "press_inventory_close" or transport.pressed != frozenset({"i"}):
+        raise AssertionError(f"第5步应再按背包键 i 关闭: {rt._active_clear_phase} {transport.pressed}")
+    total = 3 * 0.08 + 2 * 0.25
+    rt._pump_active_clear(total + 0.01)
+    if rt._active_clear is not None or rt._active_clear_phase != "IDLE" or transport.pressed:
+        raise AssertionError(f"序列结束应清相位并全松: {rt._active_clear_phase} {transport.pressed}")
+    if rt._active_clear_last_result != "done":
+        raise AssertionError(f"完成原因错误: {rt._active_clear_last_result}")
+    if rt._maybe_auto_start_active_clear(5.0):
+        raise AssertionError("冷却期内不得再次自动触发")
+    if not rt._maybe_auto_start_active_clear(15.1):
+        raise AssertionError("超过 cooldown_sec 后应允许再次自动触发")
+    rt._finish_active_clear("cleanup", 15.2, release=True)
+
+    # 手动实测：暂停/仲裁器急停中也可执行，结束后恢复暂停态。
+    rt_manual, _hm, tr_m, arb_m = _light_guard_runtime(profile)
+    rt_manual._paused = True
+    arb_m.emergency_stop()
+    rt_manual._handle_command(UICommand("test_guard_clear", {}))
+    if rt_manual._active_clear is None or arb_m.paused or tr_m.pressed != frozenset({"a"}):
+        raise AssertionError(f"暂停中手动实测应临时解开并发送首步: {tr_m.pressed} paused={arb_m.paused}")
+    rt_manual._pump_active_clear(total + 0.01)
+    if (
+        rt_manual._active_clear is not None
+        or not arb_m.paused
+        or tr_m.pressed
+        or rt_manual._active_clear_phase != "IDLE"
+    ):
+        raise AssertionError(f"手动实测结束应全松并恢复暂停: {tr_m.pressed} paused={arb_m.paused}")
+
+    # Safety/Override/急停打断：必须立刻清相位并全松。
+    rt_s, _hs, tr_s, arb_s = _light_guard_runtime(profile)
+    rt_s._start_active_clear("auto", 0.0)
+    rt_s._pump_active_clear(0.0)
+    if tr_s.pressed != frozenset({"a"}):
+        raise AssertionError("Safety 打断前应已按下 a")
+    rt_s._finish_active_clear("safety", 0.02, release=True)
+    if rt_s._active_clear is not None or tr_s.pressed or rt_s._active_clear_phase != "IDLE":
+        raise AssertionError("Safety 打断后应清相位并全松键")
+    rt_o, _ho, tr_o, arb_o = _light_guard_runtime(profile)
+    rt_o._start_active_clear("auto", 0.0)
+    rt_o._pump_active_clear(0.0)
+    arb_o.acquire_override(30.0)
+    rt_o._pump_active_clear(0.02)
+    if rt_o._active_clear is not None or rt_o._active_clear_phase != "IDLE":
+        raise AssertionError("OverrideGuard 接管后应清空主动消除相位")
+    arb_o.release_override()
+    arb_o.tick()
+    if tr_o.pressed:
+        raise AssertionError("OverrideGuard 释放后不得残留主动消除按键")
+    rt_e, _he, tr_e, arb_e = _light_guard_runtime(profile)
+    rt_e._start_active_clear("auto", 0.0)
+    rt_e._pump_active_clear(0.0)
+    rt_e._finish_active_clear("emergency", 0.02, release=False)
+    arb_e.emergency_stop()
+    if rt_e._active_clear is not None or tr_e.pressed or not arb_e.paused:
+        raise AssertionError("急停打断应清相位并全松键")
+
+    # 自动触发：守卫刚确认触发时启动一次自动主动消除。
+    rt_auto, _ha, tr_a, _aa = _light_guard_runtime(profile)
+    world = _world([_guard("guard_shield", track_id=5, dx=80.0)])
+    guard_dec = rt_auto._guard_handler.update(world, 2.0)
+    tick_decision = SimpleNamespace(
+        guard=guard_dec,
+        combat=None,
+        request=None,
+        safety_request=None,
+        reason=f"guard:{guard_dec.state.value.lower()}:{guard_dec.reason}",
+    )
+    rt_auto._tick_guard(None, world, tick_decision, 2.0, 0.016)
+    if (
+        rt_auto._active_clear is None
+        or rt_auto._active_clear.get("source") != "auto"
+        or rt_auto._active_clear_phase != "press_attack"
+        or tr_a.pressed != frozenset({"a"})
+    ):
+        raise AssertionError(
+            f"守卫刚确认应自动启动主动消除: {rt_auto._active_clear} {rt_auto._active_clear_phase} {tr_a.pressed}"
+        )
+    rt_auto._finish_active_clear("done", 2.02, release=True)
+    return "主动消除非阻塞 a→间隔→i→间隔→i、自动/冷却门禁、暂停手动实测与 Safety/Override/急停全松复位通过"
+
+
 def runtime_override_resets_guard() -> str:
     from contracts import ObservationPacket, UIStateSnapshot
     from input.input_service import InputService
@@ -1290,6 +1720,9 @@ TESTS = (
     ("perception_fusion", perception_and_fusion_metadata),
     ("template_hold_mot", template_guard_hold_and_mot_semantics),
     ("template_reload", template_reload_auto_matcher),
+    ("guard_profile_ext", guard_profile_rope_and_active_clear_validation),
+    ("safe_rope_evade", safe_rope_evade_route_hold_and_reset),
+    ("active_clear", active_clear_sequence_cooldown_and_interrupt),
     ("runtime_override", runtime_override_resets_guard),
 )
 

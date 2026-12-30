@@ -94,6 +94,7 @@ DEFAULT_GUARD_PROFILE = Path(__file__).resolve().parent / "config" / "guard_prof
 DEFAULT_EDGE_BLACKLIST = DEFAULT_EDGE_BLACKLIST_PATH
 _MAX_DT = 0.05          # 单帧 dt 上限（防止卡顿后一步跳太远）
 _READY_TIMEOUT_SEC = 5.0
+_SAFE_ROPE_MIN_LENGTH_PX = 60.0   # 过短的绳梯不作为挂绳避险目标
 _MAX_COMMANDS_PER_TICK = 32
 _MAX_KEY_TEST_SEC = 0.5
 # 软停手原因：bot 停手但不冻结仲裁器，外部 Gpctrk2 / 人工接管仍可申请 OVERRIDE 租约。
@@ -599,6 +600,15 @@ class BotRuntime:
         self._guard_route_active = False
         self._guard_route_kind = ""
         self._guard_escape_retry_until = 0.0
+        self._guard_rope_evading = False
+        self._guard_rope_hold = False
+        self._guard_safe_rope_id: int | None = None
+        self._guard_rope_target_y: float | None = None
+        self._guard_rope_warned_map: str | None = None
+        self._active_clear: dict | None = None
+        self._active_clear_last_started_at = float("-inf")
+        self._active_clear_last_result = ""
+        self._active_clear_phase = "IDLE"
         # T5.1 OverrideGuard：只经 CommandArbiter 的 OVERRIDE 租约透传，不碰 InputService。
         self._override_guard = override_guard
         self.override_error = ""
@@ -775,6 +785,8 @@ class BotRuntime:
             _LOG.info("runtime", "主循环停止")
         self._running = False
         self._key_test = None
+        self._finish_active_clear("stop", self._clock(), release=False)
+        self._reset_guard_runtime_state(clear_plan=False)
         if self._buff_active:
             self._cancel_buff(self._clock(), "stop")
         self._knockback_hold = False
@@ -889,6 +901,33 @@ class BotRuntime:
             guards = profile.get("guards") if isinstance(profile, dict) else ()
             state["template_available"] = False
             state["rules_count"] = len(guards or ())
+        rope_cfg = self._guard_rope_config()
+        safe_rope_id = self._guard_safe_rope_id
+        if safe_rope_id is None and str(rope_cfg.get("rope_mode", "")) == "manual":
+            safe_rope_id = rope_cfg.get("rope_id")
+        try:
+            rope_y_pct = float(rope_cfg.get("y_pct", 75.0))
+        except (TypeError, ValueError):
+            rope_y_pct = 75.0
+        handler_rope_evading = bool(
+            getattr(handler, "rope_evading", False) if handler is not None else False
+        )
+        state["safe_rope_id"] = safe_rope_id
+        state["safe_rope_y_pct"] = rope_y_pct
+        state["rope_evading"] = bool(
+            self._guard_rope_evading or self._guard_rope_hold or handler_rope_evading
+        )
+        state["active_clear_phase"] = (
+            str(self._active_clear.get("phase") or self._active_clear_phase or "IDLE")
+            if self._active_clear is not None
+            else "IDLE"
+        )
+        state["active_clear_source"] = (
+            str(self._active_clear.get("source") or "")
+            if self._active_clear is not None
+            else ""
+        )
+        state["active_clear_last_reason"] = self._active_clear_last_result
         return state
 
     def capture_geometry(self) -> dict | None:
@@ -1154,10 +1193,12 @@ class BotRuntime:
         if self._knockback is not None:
             self._knockback.reset()
         self._key_test = None
+        self._finish_active_clear("pause", self._clock(), release=False)
         # 恢复后「状态未就绪」宽限必须重新计时，否则会拿暂停前的旧起点立刻再次急停。
         self._ready_at = None
         self._arbiter.emergency_stop()
         self._navigator.reset()
+        self._reset_guard_runtime_state(clear_plan=False)
         if self._brain is not None:
             self._brain.reset()
         self._override_was_active = False
@@ -1170,6 +1211,7 @@ class BotRuntime:
         self._soft_lease_active = False
         _LOG.error("runtime", f"急停 reason={reason}")
         self._key_test = None
+        self._finish_active_clear("emergency", self._clock(), release=False)
         if self._buff_active:
             self._cancel_buff(self._clock(), f"emergency:{reason}")
         self._knockback_hold = False
@@ -1182,6 +1224,7 @@ class BotRuntime:
         self._ready_at = None
         self._arbiter.emergency_stop()
         self._navigator.reset()
+        self._reset_guard_runtime_state(clear_plan=False)
         if self._brain is not None:
             self._brain.reset()
         self._override_was_active = False
@@ -1210,12 +1253,14 @@ class BotRuntime:
         if self._knockback is not None:
             self._knockback.reset()
         self._key_test = None
+        self._finish_active_clear(f"soft:{reason}", self._clock(), release=False)
         self._ready_at = None
         if not self._arbiter.lease_active:
             # 先全松键，再解除仲裁器暂停；顺序不能反，否则会残留按下的键。
             self._arbiter.emergency_stop()
             self._arbiter.resume()
         self._navigator.reset()
+        self._reset_guard_runtime_state(clear_plan=False)
         self._patrol.reset()
         if self._brain is not None:
             self._brain.reset()
@@ -1245,6 +1290,7 @@ class BotRuntime:
         self._paused = False
         self._soft_lease_active = False
         self._key_test = None
+        self._finish_active_clear("resume", self._clock(), release=False)
         self._knockback_hold = False
         if self._knockback is not None:
             self._knockback.reset()
@@ -1256,6 +1302,7 @@ class BotRuntime:
         _LOG.info("runtime", "恢复运行")
         self._arbiter.resume()
         self._navigator.reset()
+        self._reset_guard_runtime_state(clear_plan=False)
         self._patrol.reset()
         if self._brain is not None:
             self._brain.reset()
@@ -1825,6 +1872,7 @@ class BotRuntime:
             if self._calibration is not None and self._calibration.active:
                 self._cancel_calibration()
             self._key_test = None
+            self._finish_active_clear("release_all", self._clock(), release=False)
             self._arbiter.emergency_stop()
             if not self._paused:
                 self._arbiter.resume()
@@ -1834,6 +1882,12 @@ class BotRuntime:
             keys = tuple(str(key).lower() for key in (payload.get("keys") or ()))
             hold = max(0.0, min(float(payload.get("hold_sec", 0.2)), _MAX_KEY_TEST_SEC))
             self._start_key_test(keys, hold)
+        elif kind == "test_guard_clear":
+            if self._calibration is not None and self._calibration.active:
+                raise ValueError("标定进行中，先取消标定再实测主动消除")
+            if not self._start_active_clear("manual", self._clock(), manual=True):
+                raise ValueError("主动消除流程正在执行或无法启动")
+            self._pump_active_clear()
         elif kind == "start_calibration":
             self._start_calibration(payload)
         elif kind == "cancel_calibration":
@@ -1879,6 +1933,189 @@ class BotRuntime:
         ttl = max(0.05, test["until"] - now + 0.1)
         self._arbiter.submit(KeyRequest(tuple(test["keys"]), SAFETY, ttl))
         self._arbiter.tick()
+
+    # ---- 主动消除防挂机（Active Anti-AFK Clear） -------------------------
+
+    def _active_clear_config(self) -> dict:
+        handler = self._guard_handler
+        if handler is None:
+            return {}
+        cfg = getattr(handler, "active_clear", None)
+        if isinstance(cfg, dict) and cfg:
+            return dict(cfg)
+        profile = getattr(handler, "profile", None)
+        if isinstance(profile, dict):
+            return dict(profile.get("active_clear") or {})
+        return {}
+
+    @staticmethod
+    def _canonical_single_key(value, fallback: str) -> str:
+        text = str(value or "").strip() or fallback
+        try:
+            keys = normalize_keys([text])
+        except ValueError:
+            return fallback
+        return next(iter(keys)) if len(keys) == 1 else fallback
+
+    def _active_clear_steps(self, cfg: dict) -> list[tuple[str, tuple[str, ...], float]]:
+        attack = self._canonical_single_key(cfg.get("attack_key"), "a")
+        inventory = self._canonical_single_key(cfg.get("inventory_key"), "i")
+        try:
+            press = max(0.001, float(cfg.get("press_sec", 0.08)))
+        except (TypeError, ValueError):
+            press = 0.08
+        try:
+            gap = max(0.0, float(cfg.get("gap_sec", 0.25)))
+        except (TypeError, ValueError):
+            gap = 0.25
+        return [
+            ("press_attack", (attack,), press),
+            ("wait_gap_1", (), gap),
+            ("press_inventory_open", (inventory,), press),
+            ("wait_gap_2", (), gap),
+            ("press_inventory_close", (inventory,), press),
+        ]
+
+    def _start_active_clear(
+        self, source: str = "auto", now: float | None = None, *, manual: bool = False
+    ) -> bool:
+        moment = self._clock() if now is None else float(now)
+        cfg = self._active_clear_config()
+        if not manual and not bool(cfg.get("enabled", False)):
+            return False
+        if self._active_clear is not None:
+            return False
+        if not manual:
+            try:
+                cooldown = float(cfg.get("cooldown_sec", 15.0))
+            except (TypeError, ValueError):
+                cooldown = 15.0
+            if moment - self._active_clear_last_started_at < cooldown - 1e-9:
+                return False
+        steps = self._active_clear_steps(cfg)
+        total = sum(duration for _name, _keys, duration in steps)
+        if total <= 0.0:
+            return False
+        self._active_clear = {
+            "source": str(source),
+            "manual": bool(manual),
+            "started_at": moment,
+            "steps": steps,
+            "total": total,
+            "phase": steps[0][0],
+            "released_pause": False,
+            "deadline": moment + max(total + 2.0, total * 2.0 + 1.0),
+        }
+        self._active_clear_phase = steps[0][0]
+        self._active_clear_last_result = ""
+        self._active_clear_last_started_at = moment
+        _LOG.log_event(
+            INFO,
+            "guard",
+            "主动消除流程开始",
+            origin=source,
+            manual=bool(manual),
+            attack_key=steps[0][1][0] if steps[0][1] else "-",
+            inventory_key=steps[2][1][0] if len(steps) > 2 and steps[2][1] else "-",
+            total_sec=round(total, 2),
+        )
+        self.command_log.append(f"active_clear start ({source})")
+        return True
+
+    def _maybe_auto_start_active_clear(self, now: float) -> bool:
+        cfg = self._active_clear_config()
+        if not bool(cfg.get("enabled", False)):
+            return False
+        if self._active_clear is not None:
+            return False
+        try:
+            cooldown = float(cfg.get("cooldown_sec", 15.0))
+        except (TypeError, ValueError):
+            cooldown = 15.0
+        if float(now) - self._active_clear_last_started_at < cooldown - 1e-9:
+            return False
+        return self._start_active_clear("auto", now, manual=False)
+
+    def _active_clear_phase_at(
+        self, state: dict, moment: float
+    ) -> tuple[str | None, tuple[str, ...], float]:
+        elapsed = max(0.0, float(moment) - float(state["started_at"]))
+        if elapsed >= float(state["total"]) - 1e-9:
+            return None, (), 0.0
+        cursor = 0.0
+        for name, keys, duration in state["steps"]:
+            if duration <= 1e-9:
+                cursor += duration
+                continue
+            end = cursor + duration
+            if elapsed < end - 1e-9:
+                return name, tuple(keys), max(0.01, end - elapsed)
+            cursor = end
+        return None, (), 0.0
+
+    def _pump_active_clear(self, now: float | None = None) -> None:
+        state = self._active_clear
+        if state is None:
+            self._active_clear_phase = "IDLE"
+            return
+        moment = self._clock() if now is None else float(now)
+        if self._arbiter.lease_active:
+            self._finish_active_clear("override", moment)
+            return
+        if moment >= float(state["deadline"]):
+            self._finish_active_clear("timeout", moment)
+            return
+        if self._arbiter.paused and not state.get("released_pause"):
+            self._arbiter.resume()
+            state["released_pause"] = True
+        phase, keys, remaining = self._active_clear_phase_at(state, moment)
+        if phase is None:
+            self._finish_active_clear("done", moment)
+            return
+        state["phase"] = phase
+        self._active_clear_phase = phase
+        ttl = max(0.05, remaining + 0.05)
+        self._arbiter.submit(KeyRequest(tuple(keys), EVENT, ttl))
+        self._arbiter.tick()
+
+    def _finish_active_clear(
+        self, reason: str, now: float | None = None, *, release: bool = True
+    ) -> None:
+        state = self._active_clear
+        if state is None:
+            self._active_clear_phase = "IDLE"
+            return
+        moment = self._clock() if now is None else float(now)
+        self._active_clear = None
+        self._active_clear_phase = "IDLE"
+        self._active_clear_last_result = str(reason)
+        duration = max(0.0, moment - float(state.get("started_at", moment)))
+        if release:
+            try:
+                self._arbiter.clear_priority(EVENT)
+                self._arbiter.submit(KeyRequest((), EVENT, 0.0))
+                if not self._arbiter.paused:
+                    self._arbiter.tick()
+                if state.get("released_pause") and not self._arbiter.lease_active:
+                    self._arbiter.emergency_stop()
+            except Exception:
+                pass
+        else:
+            try:
+                self._arbiter.clear_priority(EVENT)
+                self._arbiter.submit(KeyRequest((), EVENT, 0.0))
+            except Exception:
+                pass
+        level = INFO if reason == "done" else WARN
+        _LOG.log_event(
+            level,
+            "guard",
+            "主动消除流程结束",
+            origin=state.get("source", "-"),
+            reason=str(reason),
+            duration_sec=round(duration, 2),
+        )
+        self.command_log.append(f"active_clear {reason}")
 
     def _reload_waypoints(self, map_id: int) -> None:
         configured = load_waypoints(map_id, self._waypoint_path)
@@ -1979,9 +2216,16 @@ class BotRuntime:
             or old_enabled != new_enabled
             or (new_enabled and old_profile != new_profile)
         )
+        if runtime_impact and self._active_clear is not None:
+            self._finish_active_clear("reload_guard", self._clock(), release=False)
         self._guard_route_active = False
         self._guard_route_kind = ""
         self._guard_escape_retry_until = 0.0
+        self._guard_rope_evading = False
+        self._guard_rope_hold = False
+        self._guard_safe_rope_id = None
+        self._guard_rope_target_y = None
+        self._guard_rope_warned_map = None
         if self._brain is not None:
             setter = getattr(self._brain, "set_guard", None)
             if callable(setter):
@@ -2620,6 +2864,7 @@ class BotRuntime:
             if self._calibration is not None and self._calibration.active:
                 self._pump_calibration(packet)
             self._pump_key_test()
+            self._pump_active_clear()
             if self._paused:
                 # 待命/自动软停手下仲裁器未暂停，外部/人工 OVERRIDE 租约仍要出键盘；
                 # 急停时 arbiter.paused=True，tick 只会下发空键位，不会误发。
@@ -3284,6 +3529,9 @@ class BotRuntime:
         self._combat_handover_walk_hold = False
         if self._knockback is not None:
             self._knockback.reset()
+        self._finish_active_clear("map_change", now, release=False)
+        self._reset_guard_runtime_state(clear_plan=False)
+        self._guard_rope_warned_map = None
         self._sync_map(map_id)
 
     def _tick(self, packet) -> None:
@@ -3441,6 +3689,8 @@ class BotRuntime:
             not self._knockback_hold
             and self._knockback is not None
             and not knockback_exempt
+            and not self._guard_rope_evading
+            and self._guard_route_kind != "rope_evade"
         ):
             if self._knockback.observe(world, now, step_action):
                 exempt_rem = round(
@@ -3476,6 +3726,8 @@ class BotRuntime:
         # T5.1 外部接管（OverrideGuard 租约）：接管期间 bot 完全停手，
         # 只让仲裁器维持租约与 OVERRIDE 透传；鼠标/点击由守卫经仲裁器发送。
         if self._arbiter.lease_active:
+            if self._active_clear is not None:
+                self._finish_active_clear("override", now)
             if not self._override_was_active:
                 self._override_was_active = True
                 _LOG.info("override", "接管租约生效：bot 冻结并清空路线/战斗瞬态")
@@ -3488,8 +3740,7 @@ class BotRuntime:
                     self._brain.reset()
                 if self._guard_handler is not None:
                     self._guard_handler.reset_transient_state_on_resume(now)
-                self._guard_route_active = False
-                self._guard_route_kind = ""
+                self._reset_guard_runtime_state(clear_plan=False)
                 self._sync_teleport_cooldown(now)
                 self._last_patrol_index = -1
                 self._route_failures = 0
@@ -3499,13 +3750,13 @@ class BotRuntime:
             # 接管结束：清掉接管前的旧路线与战斗瞬态，禁止续走旧 RouteStep。
             self._override_was_active = False
             _LOG.info("override", "接管租约结束：重置导航/Brain，重新规划")
+            self._finish_active_clear("override_end", now, release=False)
             self._navigator.reset_transient_state_on_resume(now)
             if self._brain is not None:
                 self._brain.reset()
             if self._guard_handler is not None:
                 self._guard_handler.reset_transient_state_on_resume(now)
-            self._guard_route_active = False
-            self._guard_route_kind = ""
+            self._reset_guard_runtime_state(clear_plan=False)
             self._sync_teleport_cooldown(now)
             self._last_patrol_index = -1
             self._route_failures = 0
@@ -3792,8 +4043,12 @@ class BotRuntime:
             # 前摇/瞬移锁结束：清掉兜底的 COMBAT 优先级请求，避免残留空键再压住 NAV 0.2s。
             self._arbiter.clear_priority(COMBAT)
             self._combat_action_lock_hold = False
+        if decision is not None and decision.owner in ("Safety", "Event"):
+            if self._active_clear is not None:
+                self._finish_active_clear(str(decision.owner).lower(), now)
         if decision is not None and decision.handover_from == "Guard":
             self._clear_guard_route()
+            self._reset_guard_rope_state(clear_plan=False)
         if decision is not None and decision.handover_from and self._brain.handover_resets_nav:
             # 任何非 Patrol 层交还控制权默认清瞬态并重新规划；
             # 但 Combat 因够不到/无目标/转身失败轻微交还、角色仍在原路线平台时保留 RoutePlan，
@@ -4168,6 +4423,185 @@ class BotRuntime:
             return None
         return (platform.x_min, platform.x_max)
 
+    def _current_platform_map(self, world=None):
+        engine = self._engine
+        topology = getattr(engine, "topology", None)
+        map_id = getattr(self, "_engine_map_id", None)
+        if map_id is None:
+            map_id = getattr(engine, "map_id", None)
+        if map_id is None and world is not None:
+            map_id = getattr(world, "map_id", None)
+        if callable(topology):
+            try:
+                return topology(map_id)
+            except Exception:
+                return None
+        return getattr(engine, "topology_map", None)
+
+    def _guard_rope_config(self) -> dict:
+        handler = self._guard_handler
+        if handler is None:
+            return {}
+        cfg = getattr(handler, "rope_evade", None)
+        if isinstance(cfg, dict) and cfg:
+            return dict(cfg)
+        profile = getattr(handler, "profile", None)
+        if isinstance(profile, dict):
+            return dict(profile.get("rope_evade") or {})
+        return {}
+
+    def _warn_no_safe_rope(self, world, *, mode: str, requested) -> None:
+        map_id = getattr(self, "_engine_map_id", None)
+        if map_id is None:
+            map_id = getattr(world, "map_id", None)
+        warn_key = str(map_id)
+        if self._guard_rope_warned_map == warn_key:
+            return
+        self._guard_rope_warned_map = warn_key
+        _LOG.log_event(
+            WARN,
+            "guard",
+            "当前地图无可用安全绳，降级水平避险/换平台",
+            map_id=map_id,
+            rope_mode=mode,
+            rope_id=requested,
+        )
+
+    def _resolve_safe_rope(self, world, guard=None):
+        """按拓扑与配置选择安全绳；manual 不存在时回退 auto，无可用绳返回 None。"""
+        cfg = self._guard_rope_config()
+        if not bool(cfg.get("enabled", False)):
+            return None
+        platform_map = self._current_platform_map(world)
+        ropes = tuple(getattr(platform_map, "ropes", ()) or ())
+        mode = str(cfg.get("rope_mode", "auto") or "auto").strip().lower()
+        requested = cfg.get("rope_id")
+        if not ropes:
+            self._guard_safe_rope_id = None
+            self._warn_no_safe_rope(world, mode=mode, requested=requested)
+            return None
+        if mode == "manual" and requested is not None:
+            try:
+                wanted = int(requested)
+            except (TypeError, ValueError):
+                wanted = -1
+            for rope in ropes:
+                if int(getattr(rope, "rope_id", -1)) == wanted:
+                    self._guard_safe_rope_id = wanted
+                    return rope
+            # manual rope 不在当前拓扑：回退 auto，不直接失效。
+        try:
+            world_wx = float(getattr(world, "wx", 0.0) or 0.0)
+            world_wy = float(getattr(world, "wy", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            world_wx = 0.0
+            world_wy = 0.0
+        guard_wx = world_wx
+        safe_min = 160.0
+        target = getattr(guard, "target", None) if guard is not None else None
+        if isinstance(target, dict):
+            try:
+                guard_wx = float(target.get("world_x", world_wx))
+            except (TypeError, ValueError):
+                guard_wx = world_wx
+            try:
+                safe_min = float(target.get("safe_dist_px", 160.0) or 160.0)
+            except (TypeError, ValueError):
+                safe_min = 160.0
+        eligible = []
+        for rope in ropes:
+            try:
+                y_top = float(getattr(rope, "y_top", 0.0))
+                y_bottom = float(getattr(rope, "y_bottom", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if abs(y_bottom - y_top) < _SAFE_ROPE_MIN_LENGTH_PX:
+                continue
+            eligible.append(rope)
+        non_ladders = [
+            rope for rope in eligible if not bool(getattr(rope, "is_ladder", False))
+        ]
+        if non_ladders:
+            eligible = non_ladders
+        if not eligible:
+            self._guard_safe_rope_id = None
+            self._warn_no_safe_rope(world, mode=mode, requested=requested)
+            return None
+        scored = []
+        for rope in eligible:
+            try:
+                rope_x = float(getattr(rope, "x", 0.0))
+                y_top = float(getattr(rope, "y_top", 0.0))
+                y_bottom = float(getattr(rope, "y_bottom", 0.0))
+            except (TypeError, ValueError):
+                continue
+            lo, hi = (y_top, y_bottom) if y_top <= y_bottom else (y_bottom, y_top)
+            vertical_gap = (
+                0.0
+                if lo <= world_wy <= hi
+                else min(abs(world_wy - lo), abs(world_wy - hi))
+            )
+            access_cost = abs(rope_x - world_wx) + vertical_gap * 0.25
+            guard_distance = abs(rope_x - guard_wx)
+            guard_penalty = max(0.0, safe_min - guard_distance) * 3.0
+            length = max(0.0, hi - lo)
+            score = access_cost + guard_penalty - min(length, 600.0) * 0.05
+            scored.append((score, int(getattr(rope, "rope_id", 0)), rope))
+        if not scored:
+            self._guard_safe_rope_id = None
+            self._warn_no_safe_rope(world, mode=mode, requested=requested)
+            return None
+        scored.sort(key=lambda item: (item[0], item[1]))
+        chosen = scored[0][2]
+        self._guard_safe_rope_id = int(getattr(chosen, "rope_id", 0))
+        return chosen
+
+    def _rope_target_y(self, rope, y_pct: float) -> float:
+        y_top = float(rope.y_top)
+        y_bottom = float(rope.y_bottom)
+        if y_bottom < y_top:
+            y_top, y_bottom = y_bottom, y_top
+        pct = min(95.0, max(5.0, float(y_pct)))
+        target_y = y_top + (y_bottom - y_top) * (pct / 100.0)
+        low = y_top + 4.0
+        high = y_bottom - 4.0
+        if high < low:
+            return (y_top + y_bottom) * 0.5
+        return min(max(target_y, low), high)
+
+    def _plan_guard_rope_route(self, world: WorldState, guard, rope, target_y: float):
+        planner = self._planner or self._planner_for(self._engine_map_id or 0)
+        if planner is None or rope is None:
+            return None
+        rope_x = float(rope.x)
+        for ty in (float(target_y), float(rope.y_top), float(rope.y_bottom)):
+            try:
+                plan = planner.plan(world, (rope_x, ty))
+            except Exception:
+                continue
+            if plan is not None and getattr(plan, "steps", None):
+                return plan
+        return None
+
+    def _reset_guard_rope_state(self, *, clear_plan: bool = False) -> None:
+        self._guard_rope_evading = False
+        self._guard_rope_hold = False
+        self._guard_safe_rope_id = None
+        self._guard_rope_target_y = None
+        if clear_plan or self._guard_route_kind == "rope_evade":
+            if self._guard_route_active or self._guard_route_kind:
+                self._guard_route_active = False
+                self._guard_route_kind = ""
+                try:
+                    self._navigator.set_plan(None)
+                except Exception:
+                    pass
+
+    def _reset_guard_runtime_state(self, *, clear_plan: bool = True) -> None:
+        self._clear_guard_route()
+        self._reset_guard_rope_state(clear_plan=clear_plan)
+        self._guard_escape_retry_until = 0.0
+
     def _clear_guard_route(self) -> None:
         if self._guard_route_active or self._guard_route_kind:
             self._guard_route_active = False
@@ -4187,8 +4621,43 @@ class BotRuntime:
             self._arbiter.submit(KeyRequest((), COMBAT, self._navigator_ttl()))
             self._arbiter.tick()
             return
+        if str(getattr(guard, "reason", "") or "").startswith("engage:"):
+            if self._maybe_auto_start_active_clear(now):
+                self._pump_active_clear(now)
         state_name = getattr(guard.state, "value", str(guard.state))
         combat_decision = decision.combat
+        rope_cfg = self._guard_rope_config()
+        rope_enabled = bool(rope_cfg.get("enabled", False))
+        guard_rope_active = bool(
+            rope_enabled
+            and (
+                bool(getattr(guard, "need_rope_evade", False))
+                or (
+                    guard.state == GuardState.CLEARING
+                    and self._guard_rope_evading
+                )
+            )
+        )
+        if guard_rope_active:
+            safe_rope = self._resolve_safe_rope(world, guard)
+            if safe_rope is not None:
+                self._arbiter.clear_priority(COMBAT)
+                if self._tick_guard_reposition(
+                    packet,
+                    world,
+                    guard,
+                    now,
+                    dt,
+                    kind="rope_evade",
+                    rope=safe_rope,
+                ):
+                    return
+            else:
+                if self._guard_route_kind == "rope_evade":
+                    self._clear_guard_route()
+                self._reset_guard_rope_state()
+        elif self._guard_rope_evading or self._guard_route_kind == "rope_evade":
+            self._reset_guard_rope_state(clear_plan=True)
         keep_evade_route = bool(
             guard.state == GuardState.EVADING and guard.need_reposition
         )
@@ -4275,6 +4744,66 @@ class BotRuntime:
             elapsed=round(float(guard.elapsed_sec or 0.0), 2),
         )
 
+    def _tick_guard_rope_on_rope(
+        self,
+        packet,
+        world: WorldState,
+        guard,
+        now: float,
+        rope_id: int,
+        target_y: float,
+    ) -> bool:
+        """已在目标安全绳上：按 up/down 爬到 Y%，到位空键保持不松脱。"""
+        del guard, now
+        delta_y = float(world.wy) - float(target_y)
+        if abs(delta_y) > 10.0:
+            self._guard_rope_hold = False
+            direction = "up" if delta_y > 0.0 else "down"
+            self._arbiter.clear_priority(COMBAT)
+            self._arbiter.submit(
+                KeyRequest(
+                    (direction,),
+                    COMBAT,
+                    max(0.08, float(self._navigator_ttl())),
+                )
+            )
+            self._arbiter.tick()
+            result = NavResult(
+                "GUARD", (direction,), 0, 0, reason="guard_rope_climb"
+            )
+            self._record(packet, world, result, priority=COMBAT)
+            self._log_once(
+                "guard_rope_action",
+                f"climb:{direction}:{rope_id}:{round(target_y, 1)}",
+                INFO,
+                "guard",
+                "守卫挂绳爬向目标Y",
+                rope_id=rope_id,
+                direction=direction,
+                target_y=round(target_y, 1),
+                wy=round(float(world.wy), 1),
+            )
+            return True
+        self._guard_rope_hold = True
+        self._arbiter.clear_priority(COMBAT)
+        self._arbiter.submit(
+            KeyRequest((), COMBAT, max(0.08, float(self._navigator_ttl())))
+        )
+        self._arbiter.tick()
+        result = NavResult("GUARD", (), 0, 0, reason="guard_rope_hold")
+        self._record(packet, world, result, priority=COMBAT)
+        self._log_once(
+            "guard_rope_action",
+            f"hold:{rope_id}:{round(target_y, 1)}",
+            INFO,
+            "guard",
+            "守卫挂绳保持",
+            rope_id=rope_id,
+            target_y=round(target_y, 1),
+            wy=round(float(world.wy), 1),
+        )
+        return True
+
     def _tick_guard_reposition(
         self,
         packet,
@@ -4284,9 +4813,78 @@ class BotRuntime:
         dt: float,
         *,
         kind: str = "evade",
+        rope=None,
     ) -> bool:
-        """守卫规避换平台 / 跨平台追击：请求 planner 生成临时路线并由 Navigator 执行。"""
+        """守卫规避/挂绳/跨平台追击：请求 planner 生成临时路线并由 Navigator 执行。"""
         nav = self._navigator
+        if kind == "rope_evade":
+            safe_rope = rope if rope is not None else self._resolve_safe_rope(world, guard)
+            if safe_rope is None:
+                self._reset_guard_rope_state()
+                return False
+            rope_id = int(getattr(safe_rope, "rope_id", 0))
+            self._guard_safe_rope_id = rope_id
+            y_pct = float(self._guard_rope_config().get("y_pct", 75.0))
+            target_y = self._rope_target_y(safe_rope, y_pct)
+            self._guard_rope_target_y = target_y
+            if self._knockback_hold:
+                self._knockback_hold = False
+                if self._knockback is not None:
+                    self._knockback.reset()
+            on_safe_rope = (
+                getattr(world, "rope_id", None) is not None
+                and int(getattr(world, "rope_id")) == rope_id
+            )
+            if on_safe_rope:
+                if self._guard_route_active or self._guard_route_kind:
+                    self._guard_route_active = False
+                    self._guard_route_kind = ""
+                    nav.set_plan(None)
+                self._guard_rope_evading = True
+                return self._tick_guard_rope_on_rope(
+                    packet, world, guard, now, rope_id, target_y
+                )
+            self._guard_rope_hold = False
+            if not self._guard_route_active or self._guard_route_kind != kind:
+                if float(now) < float(self._guard_escape_retry_until):
+                    return False
+                if self._guard_route_active:
+                    self._clear_guard_route()
+                plan = self._plan_guard_rope_route(world, guard, safe_rope, target_y)
+                if plan is None or not getattr(plan, "steps", None):
+                    self._guard_escape_retry_until = float(now) + 1.0
+                    self._guard_rope_evading = False
+                    return False
+                nav.set_plan(plan)
+                self._guard_route_active = True
+                self._guard_route_kind = kind
+                self._guard_rope_evading = True
+                _LOG.log_event(
+                    INFO,
+                    "guard",
+                    "守卫挂绳避险请求临时路线",
+                    guard_key=guard.guard_key or "-",
+                    rope_id=rope_id,
+                    y_pct=y_pct,
+                    target_y=round(target_y, 1),
+                    steps=len(plan.steps),
+                    first_action=str(plan.steps[0].action),
+                )
+            if getattr(nav, "plan", None) is None:
+                self._guard_route_active = False
+                self._guard_route_kind = ""
+                return False
+            if self._nav_update_accepts_now():
+                result = nav.update(world, dt, now=now)
+            else:
+                result = nav.update(world, dt)
+            self._arbiter.tick()
+            self._record(packet, world, result, priority=NAV)
+            if getattr(result, "replan", False) or getattr(result, "finished", False):
+                self._guard_route_active = False
+                self._guard_route_kind = ""
+                nav.set_plan(None)
+            return True
         if not self._guard_route_active or self._guard_route_kind != kind:
             if float(now) < float(self._guard_escape_retry_until):
                 return False

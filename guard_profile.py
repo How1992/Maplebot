@@ -41,6 +41,22 @@ _RULE_DEFAULTS = {
     "safe_dist_px": 160.0,
     "on_timeout": "evade",
 }
+_ROPE_EVADE_DEFAULTS = {
+    "enabled": False,
+    "rope_mode": "auto",
+    "rope_id": None,
+    "y_pct": 75.0,
+    "hold_sec": 0.5,
+}
+_ACTIVE_CLEAR_DEFAULTS = {
+    "enabled": False,
+    "attack_key": "a",
+    "inventory_key": "i",
+    "press_sec": 0.08,
+    "gap_sec": 0.25,
+    "cooldown_sec": 15.0,
+}
+VALID_ROPE_MODES = frozenset({"auto", "manual"})
 
 
 def _require_str_list(value, field: str) -> list[str]:
@@ -66,6 +82,133 @@ def _non_negative_float(value, field: str, *, allow_zero: bool = True) -> float:
     if not allow_zero and number <= 0.0:
         raise ValueError(f"guard_profile.{field} 必须为正")
     return number
+
+
+def _bool_field(value, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"guard_profile.{field} 必须是布尔值")
+    return value
+
+
+def _sub_section(payload: dict, key: str) -> dict:
+    raw = payload.get(key)
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"guard_profile.{key} 必须是对象")
+    return dict(raw)
+
+
+def _single_key(value, field: str, *, required: bool) -> str:
+    text = str(value if value is not None else "").strip()
+    if not text:
+        if required:
+            raise ValueError(f"guard_profile.active_clear.{field} 不能为空")
+        return ""
+    from input.keymap import normalize_keys
+
+    try:
+        keys = normalize_keys([text])
+    except ValueError as exc:
+        raise ValueError(
+            f"guard_profile.active_clear.{field} 非法键名: {text}"
+        ) from exc
+    if len(keys) != 1:
+        raise ValueError(f"guard_profile.active_clear.{field} 必须是单个合法键名: {text}")
+    return next(iter(keys))
+
+
+def _normalize_rope_evade(payload: dict) -> dict:
+    raw = _sub_section(payload, "rope_evade")
+    enabled = _bool_field(
+        raw.get("enabled", _ROPE_EVADE_DEFAULTS["enabled"]),
+        "rope_evade.enabled",
+    )
+    rope_mode = str(
+        raw.get("rope_mode", _ROPE_EVADE_DEFAULTS["rope_mode"]) or ""
+    ).strip().lower()
+    if rope_mode not in VALID_ROPE_MODES:
+        raise ValueError(
+            f"guard_profile.rope_evade.rope_mode 非法: {rope_mode}（可选 {sorted(VALID_ROPE_MODES)}）"
+        )
+    rope_id_raw = raw.get("rope_id", _ROPE_EVADE_DEFAULTS["rope_id"])
+    if rope_mode == "manual":
+        if rope_id_raw is None or isinstance(rope_id_raw, bool):
+            raise ValueError(
+                "guard_profile.rope_evade.manual 模式必须提供非负整数 rope_id"
+            )
+        try:
+            if isinstance(rope_id_raw, float) and not rope_id_raw.is_integer():
+                raise ValueError
+            rope_id = int(rope_id_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"guard_profile.rope_evade.rope_id 必须是非负整数: {rope_id_raw!r}"
+            ) from exc
+        if rope_id < 0:
+            raise ValueError(
+                f"guard_profile.rope_evade.rope_id 必须是非负整数: {rope_id_raw!r}"
+            )
+    else:
+        rope_id = None
+    y_pct = _non_negative_float(
+        raw.get("y_pct", _ROPE_EVADE_DEFAULTS["y_pct"]),
+        "rope_evade.y_pct",
+    )
+    if y_pct < 5.0 or y_pct > 95.0:
+        raise ValueError(
+            f"guard_profile.rope_evade.y_pct 必须在 5.0~95.0 之间: {y_pct}"
+        )
+    hold_sec = _non_negative_float(
+        raw.get("hold_sec", _ROPE_EVADE_DEFAULTS["hold_sec"]),
+        "rope_evade.hold_sec",
+    )
+    return {
+        "enabled": enabled,
+        "rope_mode": rope_mode,
+        "rope_id": rope_id,
+        "y_pct": y_pct,
+        "hold_sec": hold_sec,
+    }
+
+
+def _normalize_active_clear(payload: dict) -> dict:
+    raw = _sub_section(payload, "active_clear")
+    enabled = _bool_field(
+        raw.get("enabled", _ACTIVE_CLEAR_DEFAULTS["enabled"]),
+        "active_clear.enabled",
+    )
+    attack_key = _single_key(
+        raw.get("attack_key", _ACTIVE_CLEAR_DEFAULTS["attack_key"]),
+        "attack_key",
+        required=enabled,
+    )
+    inventory_key = _single_key(
+        raw.get("inventory_key", _ACTIVE_CLEAR_DEFAULTS["inventory_key"]),
+        "inventory_key",
+        required=enabled,
+    )
+    press_sec = _non_negative_float(
+        raw.get("press_sec", _ACTIVE_CLEAR_DEFAULTS["press_sec"]),
+        "active_clear.press_sec",
+        allow_zero=False,
+    )
+    gap_sec = _non_negative_float(
+        raw.get("gap_sec", _ACTIVE_CLEAR_DEFAULTS["gap_sec"]),
+        "active_clear.gap_sec",
+    )
+    cooldown_sec = _non_negative_float(
+        raw.get("cooldown_sec", _ACTIVE_CLEAR_DEFAULTS["cooldown_sec"]),
+        "active_clear.cooldown_sec",
+    )
+    return {
+        "enabled": enabled,
+        "attack_key": attack_key,
+        "inventory_key": inventory_key,
+        "press_sec": press_sec,
+        "gap_sec": gap_sec,
+        "cooldown_sec": cooldown_sec,
+    }
 
 
 def normalize_guard_profile(raw: dict | None = None) -> dict:
@@ -111,6 +254,8 @@ def normalize_guard_profile(raw: dict | None = None) -> dict:
     if threshold > 1.0:
         raise ValueError("guard_profile.template_threshold 不得超过 1.0")
     result["template_threshold"] = threshold
+    result["rope_evade"] = _normalize_rope_evade(payload)
+    result["active_clear"] = _normalize_active_clear(payload)
 
     raw_guards = payload.get("guards", [])
     if raw_guards is None:
