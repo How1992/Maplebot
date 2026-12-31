@@ -1133,6 +1133,7 @@ def _light_guard_runtime(profile: dict, *, topology=None, planner=None):
     rt._guard_route_active = False
     rt._guard_route_kind = ""
     rt._guard_escape_retry_until = 0.0
+    rt._guard_chase_replan_until = 0.0
     rt._guard_rope_evading = False
     rt._guard_rope_hold = False
     rt._knockback_hold = False
@@ -3474,6 +3475,45 @@ def guard_chase_foot_y_and_no_anchor_position() -> str:
     handler = GuardHandler(profile=profile)
     guard = _guard("guard_heishan", track_id=7, dx=-902.3, dy=134.0)
     guard["bbox"] = (1530.0, 250.0, 1568.0, 398.0)  # h=148 -> 半高 74
+    no_anchor_guard = dict(
+        guard,
+        track_id=8,
+        dx=0.0,
+        dy=0.0,
+        attackable=False,
+        gate_reason="no_player_anchor",
+        player_source="none",
+    )
+    no_anchor_world = SimpleNamespace(
+        wx=2441.0,
+        wy=94.0,
+        vx=0.0,
+        vy=0.0,
+        plat_id=6,
+        rope_id=None,
+        map_id=211041300,
+        monsters=[no_anchor_guard],
+        active_guards=[],
+    )
+    # 只有无锚点占位帧时不得确认锁定、记录世界坐标或请求追击。
+    fresh_handler = GuardHandler(profile=profile)
+    no_anchor_decision = fresh_handler.update(no_anchor_world, 0.5)
+    if (
+        no_anchor_decision.active
+        or fresh_handler.state != GuardState.IDLE
+        or fresh_handler._locked_identity is not None
+        or fresh_handler._last_seen_targets
+    ):
+        raise AssertionError(
+            f"no_player_anchor 不得触发锁定/记录 last_seen: "
+            f"decision={no_anchor_decision} state={fresh_handler.state} "
+            f"lock={fresh_handler._locked_identity} seen={fresh_handler._last_seen_targets}"
+        )
+    invalid_candidates = fresh_handler._extract_candidates(no_anchor_world)
+    if not invalid_candidates or fresh_handler._engage(
+        invalid_candidates[0], no_anchor_world, 0.5
+    ).active:
+        raise AssertionError("_engage 不得接受 no_player_anchor 候选")
     world = SimpleNamespace(
         wx=2441.0,
         wy=94.0,
@@ -3496,30 +3536,23 @@ def guard_chase_foot_y_and_no_anchor_position() -> str:
     if target.get("position_valid") is not True:
         raise AssertionError(f"有效锚点候选应标 position_valid=True: {target}")
     expected_x = 2441.0 - 902.3
+    last_seen_entry = handler._last_seen_targets["guard_heishan"]
     if (
-        abs(float(handler._last_seen_targets["guard_heishan"]["world_x"]) - expected_x)
-        > 1e-6
-        or abs(float(handler._last_seen_targets["guard_heishan"]["world_y"]) - 34.0)
-        > 1e-6
+        abs(float(last_seen_entry["world_x"]) - expected_x) > 1e-6
+        or abs(float(last_seen_entry["world_y"]) - 34.0) > 1e-6
     ):
         raise AssertionError(
             f"last_seen 应记录脚底世界坐标: {handler._last_seen_targets}"
         )
-    # 无玩家锚点帧：dx/dy=0 只是占位，不能覆盖 last_seen，也不能作为追击坐标。
-    no_anchor = dict(
-        guard,
-        dx=0.0,
-        dy=0.0,
-        attackable=False,
-        gate_reason="no_player_anchor",
-        player_source="none",
-    )
-    world.monsters = [no_anchor]
+    if last_seen_entry.get("plat_id") is not None:
+        raise AssertionError(
+            f"_last_seen 不得误用玩家当前平台: {last_seen_entry}"
+        )
+    # 无玩家锚点帧：dx/dy=0 只是占位，不能覆盖 last_seen，也不能维持距离 0 锁定。
+    world.monsters = [no_anchor_guard]
     decision2 = handler.update(world, 1.1)
-    if not decision2.active or decision2.target is None:
-        raise AssertionError(f"无锚点帧仍应保持守卫锁定: {decision2}")
-    if decision2.target.get("position_valid") is not False:
-        raise AssertionError(f"无锚点候选应标 position_valid=False: {decision2.target}")
+    if decision2.state != GuardState.CLEARING:
+        raise AssertionError(f"无锚点占位帧应按目标暂失进入 CLEARING: {decision2}")
     last_seen = handler._last_seen_targets["guard_heishan"]
     if (
         abs(float(last_seen["world_x"]) - expected_x) > 1e-6
@@ -3540,7 +3573,272 @@ def guard_chase_foot_y_and_no_anchor_position() -> str:
         raise AssertionError(
             f"无锚点守卫不得发起跨平台追击: active={rt._guard_route_active} plan={rt._navigator.plan}"
         )
-    return "守卫世界坐标换算到脚底平台 Y；无锚点占位不覆盖 last_seen 且不触发追击"
+    return "守卫世界坐标换算到脚底平台 Y；no_player_anchor 不锁定/不追击；last_seen 不误用玩家平台"
+
+
+def guard_search_chase_no_goal_fast_exit() -> str:
+    from types import SimpleNamespace
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        active_clear={"enabled": False},
+    )
+
+    class _NoGoalPlanner:
+        def __init__(self) -> None:
+            self.plan_calls = 0
+
+        def plan(self, world, target):
+            del world, target
+            self.plan_calls += 1
+            return SimpleNamespace(steps=[])
+
+        def plan_to_plat(self, world, plat_id, target_x):
+            del world, plat_id, target_x
+            self.plan_calls += 1
+            return SimpleNamespace(steps=[])
+
+        def stats(self):
+            return {"reason": "no_goal"}
+
+    planner = _NoGoalPlanner()
+    rt, _handler, _transport, _arbiter = _light_guard_runtime(
+        profile, planner=planner
+    )
+    rt._active_clear_matcher = None
+    clock = [0.0]
+    rt._clock = lambda: clock[0]
+    target = {
+        "guard_key": "guard_heishan",
+        "world_x": 1284.8,
+        "world_y": -84.1,
+        "plat_id": None,
+        "map_id": 1,
+        "seen_at": 0.0,
+    }
+    if not rt._start_guard_search_chase("guard_heishan", target, 0.0):
+        raise AssertionError("最后已知位置搜寻启动失败")
+    search_state = rt._active_clear
+    if not isinstance(search_state, dict) or not search_state.get("search_only"):
+        raise AssertionError(f"应处于 search_only 搜寻态: {search_state}")
+    world = SimpleNamespace(
+        wx=1000.0, wy=300.0, vx=0.0, vy=0.0, plat_id=1, rope_id=None
+    )
+    frame = SimpleNamespace(shape=(100, 100, 3))
+    t = 0.0
+    for _ in range(12):
+        rt._pump_active_clear(t, world=world, frame=frame)
+        if rt._active_clear is None:
+            break
+        t = round(t + 0.25, 2)
+        clock[0] = t
+    else:
+        raise AssertionError("search_only 遇 no_goal 未快速结束，仍等待 10s 超时")
+    if rt._active_clear is not None or rt._active_clear_last_result != "done":
+        raise AssertionError(
+            f"search_only 快速结束结果错误: active={rt._active_clear} "
+            f"result={rt._active_clear_last_result}"
+        )
+    if t >= 1.01 or planner.plan_calls < 1:
+        raise AssertionError(
+            f"search_only 应在 1s/3 次内退出: t={t} calls={planner.plan_calls}"
+        )
+    return "search_only 连续 no_goal 超过短阈值立即结束并恢复巡逻"
+
+
+def drag_and_click_template_best_score_diagnostics() -> str:
+    from types import SimpleNamespace
+
+    import runtime as runtime_mod
+
+    class _LowMatcher:
+        def __init__(self, score: float) -> None:
+            self.score = float(score)
+            self.last_score = None
+            self.calls: list[str] = []
+
+        def match(self, frame, template_path, *, threshold=0.75):
+            del frame, threshold
+            self.calls.append(str(template_path))
+            self.last_score = self.score
+            return None
+
+    def _run_case(step: dict, score: float, expected_template: str) -> None:
+        profile = _profile(
+            enabled=True,
+            confirm_frames=1,
+            active_clear={"enabled": False},
+            guards=[
+                dict(
+                    _profile()["guards"][0],
+                    strategy="kill_priority",
+                    clear_before_kill=True,
+                    post_clear_strategy="kill_priority",
+                    clear_steps=[step],
+                ),
+                _profile()["guards"][1],
+            ],
+        )
+        rt, handler, _transport, _arbiter = _light_guard_runtime(profile)
+        matcher = _LowMatcher(score)
+        rt._active_clear_matcher = matcher
+        rt._active_clear_last_retries = 0
+        clock = [0.0]
+        rt._clock = lambda: clock[0]
+        guard = _guard("guard_shield", track_id=1, dx=80.0)
+        handler.update(_world([guard]), 0.0)
+        if not rt._maybe_auto_start_active_clear(
+            0.0, guard_key="guard_shield", track_id=1
+        ):
+            raise AssertionError(f"步骤 {step['type']} 启动失败")
+        world = SimpleNamespace(
+            wx=1000.0, wy=300.0, vx=0.0, vy=0.0, plat_id=1, rope_id=None
+        )
+        frame = SimpleNamespace(shape=(200, 320, 3))
+        events: list[tuple] = []
+        original_log = runtime_mod._LOG.log_event
+
+        def _spy(level, source, message, **fields):
+            events.append((message, dict(fields)))
+            return original_log(level, source, message, **fields)
+
+        runtime_mod._LOG.log_event = _spy  # type: ignore[method-assign]
+        try:
+            clock[0] = 0.0
+            rt._pump_active_clear(0.0, world=world, frame=frame)
+            clock[0] = 0.12
+            rt._pump_active_clear(0.12, world=world, frame=frame)
+        finally:
+            runtime_mod._LOG.log_event = original_log  # type: ignore[method-assign]
+        if expected_template not in matcher.calls:
+            raise AssertionError(
+                f"{step['type']} 未调用模板匹配 {expected_template}: {matcher.calls}"
+            )
+        timeout_events = [
+            fields
+            for message, fields in events
+            if message in ("主动消除步骤超时", "主动消除步骤丢弃物品未找到")
+        ]
+        if not timeout_events:
+            raise AssertionError(f"{step['type']} 超时未输出失败日志: {events}")
+        fields = timeout_events[-1]
+        if fields.get("template") != expected_template:
+            raise AssertionError(
+                f"{step['type']} 失败日志 template 路径错误: {fields}"
+            )
+        if abs(float(fields.get("best_score", 0.0)) - score) > 1e-4:
+            raise AssertionError(
+                f"{step['type']} 失败日志 best_score 未记录匹配分: {fields}"
+            )
+        if int(fields.get("retries", 0) or 0) < 1:
+            raise AssertionError(
+                f"{step['type']} 失败日志缺少 retries: {fields}"
+            )
+
+    _run_case(
+        {
+            "type": "click_template",
+            "timeout_sec": 0.10,
+            "template_path": "tab.png",
+            "threshold": 0.75,
+            "button": "left",
+            "count": 1,
+            "offset": [],
+        },
+        0.37,
+        "tab.png",
+    )
+    _run_case(
+        {
+            "type": "drag_item_drop",
+            "timeout_sec": 0.10,
+            "item_template": "item.png",
+            "threshold": 0.75,
+            "drop_mode": "click",
+            "drop_norm_x": 0.8,
+            "drop_norm_y": 0.5,
+            "drop_offset": [],
+            "drag_dx": 180.0,
+            "drag_dy": 0.0,
+            "popup_delay_sec": 0.05,
+            "quantity_popup_template": "",
+            "drop_count": 1,
+            "confirm_key": "enter",
+        },
+        0.43,
+        "item.png",
+    )
+    return "click_template/drag_item_drop 匹配失败记录 best_score、模板路径与 retries"
+
+
+def guard_chase_replan_throttle() -> str:
+    from types import SimpleNamespace
+
+    from motion.navigator import NavResult
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        guards=[
+            dict(_profile()["guards"][0], strategy="kill_priority"),
+            _profile()["guards"][1],
+        ],
+    )
+
+    class _Planner:
+        def __init__(self) -> None:
+            self.plan_calls = 0
+
+        def plan(self, world, target):
+            del world, target
+            self.plan_calls += 1
+            return SimpleNamespace(steps=[SimpleNamespace(action="WALK")])
+
+    class _FinishNav(_BareNav):
+        def update(self, world, dt, now=None):
+            self.updates += 1
+            return NavResult("WALK", (), 0, 0, finished=True, reason="done")
+
+    planner = _Planner()
+    rt, handler, _transport, _arbiter = _light_guard_runtime(
+        profile, planner=planner
+    )
+    rt._navigator = _FinishNav()
+    rt._trace_combat = lambda *_args, **_kwargs: None
+    guard = _guard("guard_shield", track_id=1, dx=300.0)
+    handler_decision = handler.update(_world([guard]), 0.0)
+    world = SimpleNamespace(
+        wx=1000.0, wy=300.0, vx=0.0, vy=0.0, plat_id=1, rope_id=None
+    )
+    tick_decision = SimpleNamespace(
+        guard=handler_decision,
+        combat=SimpleNamespace(active=False, reason="out_of_range", skill=None),
+        request=None,
+        safety_request=None,
+        reason="guard:engage_kill:out_of_range",
+    )
+    rt._tick_guard(None, world, tick_decision, 1.0, 0.016)
+    if planner.plan_calls != 1:
+        raise AssertionError(f"首次追击应请求路线: {planner.plan_calls}")
+    rt._tick_guard(None, world, tick_decision, 1.1, 0.016)
+    if planner.plan_calls != 1:
+        raise AssertionError(
+            f"0.5s 内不得重复请求跨平台追击路线: {planner.plan_calls}"
+        )
+    world.vy = 120.0
+    rt._tick_guard(None, world, tick_decision, 1.7, 0.016)
+    if planner.plan_calls != 1:
+        raise AssertionError(
+            f"not_grounded 期间不得重复下发追击路线: {planner.plan_calls}"
+        )
+    world.vy = 0.0
+    rt._tick_guard(None, world, tick_decision, 2.2, 0.016)
+    if planner.plan_calls != 2:
+        raise AssertionError(
+            f"冷却结束且落地后应允许再次规划: {planner.plan_calls}"
+        )
+    return "守卫跨平台追击路线最小 0.5s 重规划冷却且 not_grounded 期间不重复下发"
 
 
 def move_to_replans_after_nav_failure() -> str:
@@ -3818,6 +4116,9 @@ TESTS = (
     ("active_clear_close_inventory", active_clear_inventory_close_nonblocking),
     ("test_guard_clear_payload", test_guard_clear_steps_payload),
     ("guard_chase_foot_y", guard_chase_foot_y_and_no_anchor_position),
+    ("guard_search_no_goal", guard_search_chase_no_goal_fast_exit),
+    ("guard_drag_best_score", drag_and_click_template_best_score_diagnostics),
+    ("guard_chase_throttle", guard_chase_replan_throttle),
     ("unicode_template_path", unicode_template_path_matching),
     ("move_to_replan", move_to_replans_after_nav_failure),
 )

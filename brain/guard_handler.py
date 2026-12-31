@@ -476,7 +476,6 @@ class GuardHandler:
     def _remember_last_seen(
         self, candidates: list[dict], world: WorldState, now: float
     ) -> None:
-        plat_id = getattr(world, "plat_id", None)
         map_id = getattr(world, "map_id", None)
         for candidate in candidates:
             key = str(candidate.get("guard_key") or "")
@@ -485,13 +484,16 @@ class GuardHandler:
             if not bool(candidate.get("position_valid", True)):
                 # 无锚点帧的 dx/dy 是 0 占位，不能覆盖真正最后已知坐标。
                 continue
+            # 玩家当前 plat_id 不是守卫所在平台，不能带入搜寻 move_to 的
+            # target_plat_id；否则 planner 会被迫按错误平台规划直接 no_goal。
+            # 交给 planner 用 (world_x, world_y) 自行反推最近可行平台。
             self._last_seen_targets[key] = {
                 "guard_key": key,
                 "track_id": int(candidate.get("track_id", 0) or 0),
                 "display_name": str(candidate.get("display_name") or ""),
                 "world_x": float(candidate.get("world_x", 0.0) or 0.0),
                 "world_y": float(candidate.get("world_y", 0.0) or 0.0),
-                "plat_id": plat_id,
+                "plat_id": None,
                 "map_id": map_id,
                 "seen_at": float(now),
             }
@@ -506,7 +508,11 @@ class GuardHandler:
         return now < until - 1e-9
 
     def _best_candidate(self, candidates: list[dict], now: float) -> dict | None:
-        available = [c for c in candidates if not self._in_cooldown(c, now)]
+        available = [
+            c
+            for c in candidates
+            if c.get("position_valid", True) and not self._in_cooldown(c, now)
+        ]
         if not available:
             return None
         available.sort(key=self._candidate_sort_key)
@@ -514,12 +520,13 @@ class GuardHandler:
 
     def _find_identity(self, candidates: list[dict], identity: tuple[str, int]) -> dict | None:
         key, track_id = identity
-        exact = next((c for c in candidates if c["identity"] == identity), None)
+        valid = [c for c in candidates if c.get("position_valid", True)]
+        exact = next((c for c in valid if c["identity"] == identity), None)
         if exact is not None:
             return exact
         if track_id > 0:
             # 同一只守卫暂时丢失 MOT id 时仍按 guard_key 续上，避免误判消除。
-            fallback = [c for c in candidates if c["guard_key"] == key and c["track_id"] <= 0]
+            fallback = [c for c in valid if c["guard_key"] == key and c["track_id"] <= 0]
             if fallback:
                 fallback.sort(key=self._candidate_sort_key)
                 return fallback[0]
@@ -543,6 +550,9 @@ class GuardHandler:
                 chosen = best
         else:
             chosen = self._best_candidate(candidates, now)
+        if chosen is not None and not bool(chosen.get("position_valid", True)):
+            # 无玩家锚点占位帧（no_player_anchor）不能进入确认/锁定。
+            chosen = None
         if chosen is None:
             self._state = GuardState.IDLE
             self._confirm_identity = None
@@ -574,6 +584,22 @@ class GuardHandler:
 
     def _engage(self, candidate: dict, world: WorldState, now: float) -> GuardDecision:
         rule: GuardRule = candidate["rule"]
+        if not bool(candidate.get("position_valid", True)):
+            # 无锚点候选的 dx/dy=0 是占位，禁止按其距离 0 锁定/触发追击。
+            self._state = GuardState.IDLE
+            self._locked_identity = None
+            self._target = None
+            self._confirm_identity = None
+            self._confirm_count = 0
+            decision = GuardDecision(
+                False,
+                GuardState.IDLE,
+                "no_player_anchor",
+                guard_key=rule.key,
+                display_name=rule.display_name,
+            )
+            self._last_decision = decision
+            return decision
         self._locked_identity = candidate["identity"]
         self._target = candidate
         self._confirm_identity = None
@@ -634,6 +660,10 @@ class GuardHandler:
             self._last_decision = decision
             return decision
         found = self._find_identity(candidates, identity)
+        if found is not None and not bool(found.get("position_valid", True)):
+            # 占位帧不作为可追击目标；按目标暂失进入 CLEARING 宽限，
+            # 等待有效锚点帧恢复，避免按 dx=dy=0 触发距离 0 锁定/追击。
+            found = None
         if found is None:
             previous_state = self._state
             self._state = GuardState.CLEARING

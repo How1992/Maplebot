@@ -605,6 +605,7 @@ class BotRuntime:
         self._guard_route_active = False
         self._guard_route_kind = ""
         self._guard_escape_retry_until = 0.0
+        self._guard_chase_replan_until = 0.0
         self._guard_rope_evading = False
         self._guard_rope_hold = False
         self._guard_safe_rope_id: int | None = None
@@ -2417,6 +2418,38 @@ class BotRuntime:
             return None
         return result if isinstance(result, dict) else None
 
+    def _active_clear_note_match_score(
+        self,
+        step_vars: dict,
+        frame,
+        template_path: str,
+        hit: dict | None = None,
+    ) -> None:
+        """把本次模板匹配最高分写入 step_vars['best_score']（含低于阈值分数）。"""
+        if frame is None or not str(template_path or "").strip():
+            return
+        raw = None
+        if isinstance(hit, dict) and hit.get("score") is not None:
+            try:
+                raw = float(hit.get("score"))
+            except (TypeError, ValueError):
+                raw = None
+        if raw is None:
+            matcher = getattr(self, "_active_clear_matcher", None)
+            candidate = getattr(matcher, "last_score", None)
+            if candidate is not None:
+                try:
+                    raw = float(candidate)
+                except (TypeError, ValueError):
+                    raw = None
+        if raw is None:
+            return
+        try:
+            prev = float(step_vars.get("best_score", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            prev = 0.0
+        step_vars["best_score"] = round(max(prev, raw), 4)
+
     def _workflow_match(self, frame, template_path: str, wf: dict) -> dict | None:
         try:
             threshold = float(wf.get("template_threshold", 0.75))
@@ -3172,6 +3205,8 @@ class BotRuntime:
             "settle_vx_px": 15.0,
             "settle_vy_px": 25.0,
             "replan_interval_sec": 0.25,
+            "search_no_goal_limit": 3,
+            "search_no_goal_sec": 1.0,
         }
         prev_started_at = self._active_clear_last_started_at
         started = self._start_active_clear(
@@ -3226,13 +3261,14 @@ class BotRuntime:
             timeout = float(step.get("timeout_sec", 0.0) or 0.0)
         except (TypeError, ValueError):
             timeout = 0.0
+        step_vars = state.get("step_vars") or {}
         template_hint = str(
-            step.get("template_path")
+            step_vars.get("active_template")
+            or step.get("template_path")
             or step.get("item_template")
             or step.get("target_template")
             or ""
         )
-        step_vars = state.get("step_vars") or {}
         try:
             best_score = float(step_vars.get("best_score", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -3466,6 +3502,8 @@ class BotRuntime:
                 step_vars["nav_last_update"] = moment
                 step_vars["plan_empty_logged"] = False
                 step_vars["plan_empty_reason"] = ""
+                step_vars["plan_empty_count"] = 0
+                step_vars["plan_empty_since"] = None
                 state["subphase"] = "navigating"
             else:
                 # 被击退/武器击飞瞬间可能暂时无平台归属或不可达，规划结果为空；
@@ -3484,6 +3522,44 @@ class BotRuntime:
                     plan_reason = str(
                         stats.get("reason") or "empty_plan"
                     ) if isinstance(stats, dict) else "empty_plan"
+                empty_count = int(step_vars.get("plan_empty_count", 0) or 0) + 1
+                step_vars["plan_empty_count"] = empty_count
+                if step_vars.get("plan_empty_since") is None:
+                    step_vars["plan_empty_since"] = moment
+                empty_since = float(
+                    step_vars.get("plan_empty_since", moment) or moment
+                )
+                if state.get("search_only"):
+                    try:
+                        empty_limit = max(
+                            1, int(step.get("search_no_goal_limit", 3) or 3)
+                        )
+                    except (TypeError, ValueError):
+                        empty_limit = 3
+                    try:
+                        empty_limit_sec = max(
+                            0.0,
+                            float(step.get("search_no_goal_sec", 1.0) or 0.0),
+                        )
+                    except (TypeError, ValueError):
+                        empty_limit_sec = 1.0
+                    if (
+                        empty_count >= empty_limit
+                        or moment - empty_since >= empty_limit_sec - 1e-9
+                    ):
+                        _LOG.log_event(
+                            WARN,
+                            "guard",
+                            "守卫最后已知位置暂无可达路线，结束搜寻",
+                            guard_key=str(state.get("guard_key") or "-"),
+                            reason=plan_reason,
+                            empty_plan_count=empty_count,
+                            elapsed_sec=round(max(0.0, moment - empty_since), 2),
+                            map_id=str(map_id),
+                            plat_id=getattr(world, "plat_id", None),
+                        )
+                        self._finish_active_clear("done", moment)
+                        return
                 if (
                     not step_vars.get("plan_empty_logged")
                     or step_vars.get("plan_empty_reason") != plan_reason
@@ -3673,7 +3749,10 @@ class BotRuntime:
             return
         path = str(step.get("template_path") or "")
         threshold = float(step.get("threshold", 0.75))
+        step_vars = state.setdefault("step_vars", {})
+        step_vars["active_template"] = path
         hit = self._active_clear_match(frame, path, threshold)
+        self._active_clear_note_match_score(step_vars, frame, path, hit)
         if hit is None:
             state["retries"] = int(state.get("retries", 0) or 0) + 1
             self._active_clear_last_retries = int(state["retries"])
@@ -3726,17 +3805,29 @@ class BotRuntime:
         sub = str(state.get("subphase") or "")
 
         if sub in ("", "want_item"):
+            step_vars["active_template"] = item_path
             hit = self._active_clear_match(frame, item_path, threshold)
+            self._active_clear_note_match_score(
+                step_vars, frame, item_path, hit
+            )
             if hit is None:
                 state["retries"] = int(state.get("retries", 0) or 0) + 1
                 self._active_clear_last_retries = int(state["retries"])
                 if self._steps_timeout_reached(state, step, moment):
+                    try:
+                        best_score = float(
+                            step_vars.get("best_score", 0.0) or 0.0
+                        )
+                    except (TypeError, ValueError):
+                        best_score = 0.0
                     _LOG.log_event(
                         WARN,
                         "guard",
                         "主动消除步骤丢弃物品未找到",
                         step_index=int(state.get("step_index", 0) or 0),
                         step_type="drag_item_drop",
+                        template=item_path or "-",
+                        best_score=round(best_score, 4),
                         retries=int(state.get("retries", 0) or 0),
                     )
                     self._finish_active_clear("missing_item", moment)
@@ -3825,8 +3916,12 @@ class BotRuntime:
             ).strip()
             ready = False
             if popup_path:
+                step_vars["active_template"] = popup_path
                 hit = self._active_clear_match(
                     frame, popup_path, threshold
+                )
+                self._active_clear_note_match_score(
+                    step_vars, frame, popup_path, hit
                 )
                 if hit is not None:
                     ready = True
@@ -4499,6 +4594,7 @@ class BotRuntime:
         self._guard_route_active = False
         self._guard_route_kind = ""
         self._guard_escape_retry_until = 0.0
+        self._guard_chase_replan_until = 0.0
         self._guard_rope_evading = False
         self._guard_rope_hold = False
         self._guard_safe_rope_id = None
@@ -6949,6 +7045,7 @@ class BotRuntime:
         self._clear_guard_route()
         self._reset_guard_rope_state(clear_plan=clear_plan)
         self._guard_escape_retry_until = 0.0
+        self._guard_chase_replan_until = 0.0
 
     def _clear_guard_route(self) -> None:
         if self._guard_route_active or self._guard_route_kind:
@@ -7090,23 +7187,7 @@ class BotRuntime:
         keep_evade_route = bool(
             guard.state == GuardState.EVADING and guard.need_reposition
         )
-        combat_obj = getattr(getattr(self, "_brain", None), "combat", None)
-        try:
-            chase_stand_vy = float(
-                getattr(combat_obj, "stand_max_vy_px", 40.0)
-                if combat_obj is not None
-                else 40.0
-            )
-        except (TypeError, ValueError):
-            chase_stand_vy = 40.0
-        try:
-            chase_vy = abs(float(getattr(world, "vy", 0.0) or 0.0))
-        except (TypeError, ValueError):
-            chase_vy = 0.0
-        chase_grounded = (
-            chase_vy <= chase_stand_vy + 1e-9
-            and not bool(getattr(self, "_knockback_hold", False))
-        )
+        chase_grounded = self._guard_grounded(world)
         chase_target_valid = (
             bool(guard.target.get("position_valid", True))
             if isinstance(guard.target, dict)
@@ -7119,8 +7200,6 @@ class BotRuntime:
             and guard.target is not None
             and chase_target_valid
             and chase_grounded
-            and getattr(world, "plat_id", None) is not None
-            and getattr(world, "rope_id", None) is None
         )
         if not (keep_evade_route or keep_chase_route):
             self._clear_guard_route()
@@ -7257,6 +7336,29 @@ class BotRuntime:
         )
         return True
 
+    def _guard_grounded(self, world: WorldState) -> bool:
+        """角色是否站稳且不在击退保持中；与 Combat 站姿门禁同口径。"""
+        if getattr(world, "plat_id", None) is None:
+            return False
+        if getattr(world, "rope_id", None) is not None:
+            return False
+        if bool(getattr(self, "_knockback_hold", False)):
+            return False
+        combat_obj = getattr(getattr(self, "_brain", None), "combat", None)
+        try:
+            stand_vy = float(
+                getattr(combat_obj, "stand_max_vy_px", 40.0)
+                if combat_obj is not None
+                else 40.0
+            )
+        except (TypeError, ValueError):
+            stand_vy = 40.0
+        try:
+            vy = abs(float(getattr(world, "vy", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            vy = 0.0
+        return vy <= stand_vy + 1e-9
+
     def _tick_guard_reposition(
         self,
         packet,
@@ -7341,6 +7443,18 @@ class BotRuntime:
         if not self._guard_route_active or self._guard_route_kind != kind:
             if float(now) < float(self._guard_escape_retry_until):
                 return False
+            if kind == "chase":
+                if not self._guard_grounded(world):
+                    # 击退/浮空瞬间不重复请求跨平台追击，等落地后再规划。
+                    self._guard_chase_replan_until = max(
+                        float(getattr(self, "_guard_chase_replan_until", 0.0) or 0.0),
+                        float(now) + 0.5,
+                    )
+                    return False
+                if float(now) < float(
+                    getattr(self, "_guard_chase_replan_until", 0.0) or 0.0
+                ) - 1e-9:
+                    return False
             if self._guard_route_active:
                 self._clear_guard_route()
             if kind == "chase":
@@ -7355,6 +7469,12 @@ class BotRuntime:
             nav.set_plan(plan)
             self._guard_route_active = True
             self._guard_route_kind = kind
+            if kind == "chase":
+                # 临时路线瞬完/下一帧重新进入时至少间隔 0.5s，避免日志与规划抖动刷屏。
+                self._guard_chase_replan_until = max(
+                    float(getattr(self, "_guard_chase_replan_until", 0.0) or 0.0),
+                    float(now) + 0.5,
+                )
             _LOG.log_event(
                 INFO,
                 "guard",
