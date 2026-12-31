@@ -8,7 +8,9 @@
     "max_misses": 30,
     "require_usable_for_attack": true,
     "anchor_retain_sec": 2.0,
-    "anchor_retain_move_px": 12.0
+    "anchor_retain_move_px": 12.0,
+    "anchor_predict_sec": 1.2,
+    "anchor_predict_max_delta_px": 240.0
   },
   "mot": {
     "assoc_distance_px": 65.0,

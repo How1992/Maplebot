@@ -4572,6 +4572,299 @@ def memory_oracle_isolation_scan() -> str:
     return f"扫描 {scanned} 个生产 py：零 ReadProcessMemory/内存真值引用；tools 探针零生产模块 import"
 
 
+def runtime_grab_runup_retry_preempt_suppressed() -> str:
+    """ROPE_GRAB 发生过抢占超时或重试>=1 时整段 grab_runup 禁止 Combat 抢占。"""
+    from types import SimpleNamespace
+
+    from runtime import BotRuntime
+
+    step = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=200.0,
+        src_y=100.0,
+        dst_x=200.0,
+        dst_y=400.0,
+        takeoff_range=(195.0, 205.0),
+        land_x_range=(195.0, 205.0),
+        launch_span=0.0,
+        rope_id=1,
+        is_static=False,
+        cost=0.0,
+    )
+    nav = SimpleNamespace(
+        state="EXEC",
+        _params={"align_preempt_gap_px": 100.0},
+        launch_in_progress=lambda: False,
+        result=lambda: SimpleNamespace(reason="grab_runup"),
+        _ctx=SimpleNamespace(runup_retries=0),
+    )
+    runtime = SimpleNamespace(
+        _navigator=nav,
+        _brain=SimpleNamespace(combat=SimpleNamespace(stand_max_vy_px=40.0)),
+        _route_failures=0,
+        _grab_runup_preempt_lock_token=None,
+    )
+    far = WorldState(
+        wx=20.0,
+        wy=100.0,
+        vx=0.0,
+        vy=0.0,
+        eff_x=20.0,
+        plat_id=0,
+        rope_id=None,
+    )
+    if not BotRuntime._combat_may_preempt_runup(runtime, step, far):  # noqa: SLF001
+        raise AssertionError("首次 grab_runup 远距应允许 Combat 抢占")
+    runtime._route_failures = 1  # noqa: SLF001
+    if BotRuntime._combat_may_preempt_runup(runtime, step, far):  # noqa: SLF001
+        raise AssertionError("关键抓绳步骤重试>=1 后整段 grab_runup 应禁止抢占")
+    if not BotRuntime._combat_preempt_locked(
+        runtime, step, "grab_runup", "EXEC", 1.0
+    ):  # noqa: SLF001
+        raise AssertionError("重试后的 grab_runup 应命中抢权门禁锁")
+    runtime._route_failures = 0  # noqa: SLF001
+    nav._ctx.runup_retries = 1
+    if BotRuntime._combat_may_preempt_runup(runtime, step, far):  # noqa: SLF001
+        raise AssertionError("runup_retries>=1 后整段 grab_runup 应禁止抢占")
+    nav._ctx.runup_retries = 0
+    if not BotRuntime._combat_may_preempt_runup(runtime, step, far):  # noqa: SLF001
+        raise AssertionError("无重试/无抢占超时记录时远距 grab_runup 仍允许抢占")
+    runtime._grab_runup_preempt_lock_token = BotRuntime._route_step_preempt_token(
+        step
+    )  # noqa: SLF001
+    if BotRuntime._combat_may_preempt_runup(runtime, step, far):  # noqa: SLF001
+        raise AssertionError("已发生 route_preempt_starved 的当步整段 grab_runup 应禁抢")
+    other = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=260.0,
+        src_y=100.0,
+        dst_x=260.0,
+        dst_y=400.0,
+        takeoff_range=(255.0, 265.0),
+        land_x_range=(255.0, 265.0),
+        launch_span=0.0,
+        rope_id=2,
+        is_static=False,
+        cost=0.0,
+    )
+    if not BotRuntime._combat_may_preempt_runup(runtime, other, far):  # noqa: SLF001
+        raise AssertionError("抢占超时锁定不应误伤其它抓绳步骤")
+    return "grab_runup 抢占超时/重试>=1 时整段禁抢；其它抓绳步骤不受影响"
+
+
+def runtime_occlusion_unstuck_and_recovery() -> str:
+    """遮挡丢锚且 replans==0 时脱困移动/续导航；真实锚点恢复清零；有冷却上限且不锁守卫。"""
+    from types import SimpleNamespace
+
+    from brain.guard_handler import GuardHandler, GuardState
+
+    class _OccludedFrozenBrain:
+        handover_resets_nav = True
+        buff = None
+        combat = None
+
+        def __init__(self) -> None:
+            self.owner = "Combat"
+
+        def reset(self) -> None:
+            pass
+
+        def update(self, world, now, dt=0.0, *, nav_state="", nav_busy=False):
+            del now, dt, nav_state, nav_busy
+            if str(getattr(world, "anchor_source", "none")) in ("cv", "yolo"):
+                self.owner = "Patrol"
+                return BrainDecision(owner="Patrol", request=None, reason="patrol")
+            self.owner = "Combat"
+            return BrainDecision(
+                owner="Combat",
+                request=KeyRequest((), COMBAT, 0.2),
+                reason="combat:cast_lock",
+                combat=CombatDecision(True, None, "cast_lock"),
+            )
+
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    patrol = Patrol([Waypoint(x=500.0, plat_id=0)], params=_params())
+    clock = [10.0]
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        brain=_OccludedFrozenBrain(),
+        enable_hotkey=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_override=False,
+        enable_guard=False,
+        enable_watchdog=False,
+        clock=lambda: clock[0],
+    )
+    runtime._watchdog_params = {
+        "enabled": True,
+        "occlusion_unstuck": {
+            "enabled": True,
+            "trigger_sec": 0.5,
+            "window_sec": 0.5,
+            "move_eps_px": 5.0,
+            "action_hold_sec": 0.2,
+            "cooldown_sec": 0.5,
+            "max_actions": 2,
+            "edge_margin_px": 20.0,
+        },
+    }
+    runtime.start()
+    try:
+        occluded = replace(
+            _world(100.0),
+            anchor_source="none",
+            anchor_lost_sec=0.6,
+            cv_miss_reason="glyph_rejected:2",
+        )
+        engine.snapshot = _snapshot(occluded)
+        engine.pulse()
+        if runtime._occlusion_unstuck_action != "move_right":  # noqa: SLF001
+            raise AssertionError(
+                f"无路线持续遮挡应直接短移脱困: action={runtime._occlusion_unstuck_action} "
+                f"count={runtime._occlusion_unstuck_count} plan={runtime.navigator.plan}"
+            )
+        if runtime._waypoint_replans != 0:  # noqa: SLF001
+            raise AssertionError("脱困不应依赖重规划计数")
+        if transport.pressed != frozenset({"right"}):
+            raise AssertionError(f"脱困应下发朝下一航点/平台中心的短移键: {transport.pressed}")
+        if runtime._occlusion_unstuck_count != 1:  # noqa: SLF001
+            raise AssertionError("首次脱困计数错误")
+        diag = dict(runtime._last_anchor_diag)  # noqa: SLF001
+        for key in (
+            "anchor_source",
+            "anchor_lost_sec",
+            "cv_miss_reason",
+            "occlusion_unstuck_action",
+        ):
+            if key not in diag:
+                raise AssertionError(f"锚点诊断缺少字段 {key}: {diag}")
+        if diag["cv_miss_reason"] != "glyph_rejected:2":
+            raise AssertionError(f"锚点诊断未带 CV 失配原因: {diag}")
+        # 脱困保持期内继续移动，不重复计数。
+        clock[0] = 10.1
+        engine.pulse()
+        if runtime._occlusion_unstuck_count != 1:  # noqa: SLF001
+            raise AssertionError("保持期内不应重复计数")
+        # 真实视觉锚点恢复：立即清零脱困计数/状态并恢复 Patrol 导航。
+        clock[0] = 11.0
+        recovered = replace(
+            _world(100.0), anchor_source="cv", anchor_lost_sec=0.0
+        )
+        engine.snapshot = _snapshot(recovered)
+        engine.pulse()
+        if (
+            runtime._occlusion_unstuck_count != 0  # noqa: SLF001
+            or runtime._occlusion_unstuck_action != "idle"  # noqa: SLF001
+        ):
+            raise AssertionError(
+                "真实 CV/YOLO 命中应立即清零遮挡计时/计数: "
+                f"count={runtime._occlusion_unstuck_count} action={runtime._occlusion_unstuck_action}"
+            )
+        if runtime.navigator.plan is None:
+            raise AssertionError("真实锚点恢复后 Patrol 应正常规划路线")
+        # 再次遮挡且已有巡逻路线：优先恢复导航推进路线，而不是继续卡死。
+        clock[0] = 11.1
+        engine.snapshot = _snapshot(
+            replace(
+                occluded, anchor_lost_sec=0.6, cv_miss_reason="no_glyph_peak:1"
+            )
+        )
+        engine.pulse()
+        if runtime._occlusion_unstuck_action != "resume_navigation":  # noqa: SLF001
+            raise AssertionError(
+                f"已有路线时应优先恢复导航: {runtime._occlusion_unstuck_action}"
+            )
+        if runtime._occlusion_unstuck_count != 1:  # noqa: SLF001
+            raise AssertionError("恢复导航后计入一次脱困动作")
+        if transport.pressed != frozenset({"right"}):
+            raise AssertionError(f"恢复导航应正常下发路线方向键: {transport.pressed}")
+        # 冷却 + 最大连续次数（直接驱动脱困状态机）。
+        world_ns = SimpleNamespace(
+            wx=100.0,
+            wy=300.0,
+            plat_id=0,
+            rope_id=None,
+            anchor_source="none",
+            anchor_lost_sec=1.0,
+            cv_miss_reason="glyph_rejected:2",
+        )
+        clock[0] = 12.0
+        active2, _keys2 = runtime._update_occlusion_unstuck(world_ns, 12.0)  # noqa: SLF001
+        if not active2 or runtime._occlusion_unstuck_count != 2:  # noqa: SLF001
+            raise AssertionError(
+                f"冷却后应允许第二次脱困: active={active2} count={runtime._occlusion_unstuck_count}"
+            )
+        clock[0] = 13.0
+        active3, keys3 = runtime._update_occlusion_unstuck(world_ns, 13.0)  # noqa: SLF001
+        if active3 or keys3 or runtime._occlusion_unstuck_action != "max_reached":  # noqa: SLF001
+            raise AssertionError(
+                f"达到最大连续次数后应停止脱困: action={runtime._occlusion_unstuck_action}"
+            )
+    finally:
+        runtime.stop()
+
+    # 无真实锚点占位帧不得触发守卫锁定（即使怪物框命中守卫类）。
+    guard = GuardHandler(
+        profile={
+            "enabled": True,
+            "confirm_frames": 1,
+            "guards": [
+                {
+                    "key": "guard_heishan",
+                    "display_name": "黑山老妖",
+                    "yolo_classes": ["黑山老妖"],
+                    "match_keywords": ["黑山老妖"],
+                    "priority": 50,
+                    "strategy": "kill_priority",
+                }
+            ],
+        }
+    )
+    guard_world = replace(
+        _world(100.0),
+        anchor_source="none",
+        anchor_lost_sec=2.0,
+        monsters=[
+            {
+                "track_id": 9,
+                "cls": 1,
+                "name": "黑山老妖",
+                "score": 0.9,
+                "bbox": (500.0, 300.0, 540.0, 380.0),
+                "cx": 520.0,
+                "cy": 340.0,
+                "dx": 0.0,
+                "dy": 0.0,
+                "distance": 0.0,
+                "obs_ts": 10.0,
+                "frame_id": 1,
+                "state": "live",
+                "attackable": False,
+                "gate_reason": "no_player_anchor",
+                "player_source": "none",
+                "is_guard": True,
+                "guard_key": "guard_heishan",
+                "guard_priority": 50,
+            }
+        ],
+    )
+    gd = guard.update(guard_world, 13.0)
+    if gd.active or guard.state != GuardState.IDLE or guard._locked_identity is not None:  # noqa: SLF001
+        raise AssertionError(f"无真实锚点不得误锁守卫: {gd} / {guard.state}")
+    return "遮挡丢锚 replans=0 触发短移/续导航；真实锚点恢复清零；冷却上限生效且不误锁守卫"
+
+
 _TESTS = (
     ("patrol_debounce", patrol_arrive_debounce),
     ("patrol_sticky", patrol_platform_sticky),
@@ -4613,6 +4906,8 @@ _TESTS = (
     ("patrol_clear_activity", patrol_clear_activity_timeout),
     ("runtime_preempt", runtime_preempt_tightening),
     ("runtime_monster_first", runtime_monster_first_priority),
+    ("runtime_grab_runup_retry_preempt", runtime_grab_runup_retry_preempt_suppressed),
+    ("runtime_occlusion_unstuck", runtime_occlusion_unstuck_and_recovery),
     ("runtime_hold_gate", runtime_platform_hold_gate),
     ("runtime_walk_tp_suppress", runtime_walk_teleport_suppression),
     ("runtime_drop_reanchor", runtime_drop_reanchor_and_preempt),

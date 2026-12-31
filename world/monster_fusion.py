@@ -35,6 +35,7 @@
 from __future__ import annotations
 
 import json
+import math
 
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -210,7 +211,17 @@ class MonsterFusion:
         # 上一帧真实匹配的脚底锚点仍然成立，避免整帧 no_player_anchor 导致停手。
         self._retain_sec = max(0.0, float(fusion.get("anchor_retain_sec", 0.0)))
         self._retain_move_px = max(0.0, float(fusion.get("anchor_retain_move_px", 0.0)))
+        # 遮挡期短期预测：无真实 CV/YOLO 命中时按小地图世界位移外推屏幕脚底锚点。
+        self._predict_sec = max(
+            0.0, float(fusion.get("anchor_predict_sec", 0.0))
+        )
+        self._predict_max_delta_px = max(
+            0.0, float(fusion.get("anchor_predict_max_delta_px", 240.0))
+        )
         self._retained_anchor: tuple[float, float, float, float, float, str, str] | None = None
+        self._last_real_anchor_ts: float | None = None
+        self._anchor_lost_sec = 0.0
+        self._anchor_source = "none"
 
     # ---- 每帧融合 -------------------------------------------------------
 
@@ -226,12 +237,31 @@ class MonsterFusion:
         不传时退化为直接用当帧原始检测（无 MOT，fresh 仅看时效）。
         """
         anchor = self._anchor_for_world(world, packet)
+        anchor_source = self._display_anchor_source(anchor)
+        self._anchor_source = anchor_source
         targets = self._targets(packet, tracked, anchor)
         return replace(
             world,
             monsters=[item.to_dict() for item in targets],
             active_guards=self.active_guards(targets, world),
+            anchor_source=anchor_source,
+            anchor_lost_sec=round(self._anchor_lost_sec, 3),
+            cv_miss_reason=str(getattr(packet, "cv_miss_reason", "") or ""),
         )
+
+    @staticmethod
+    def _display_anchor_source(anchor: "_Anchor | None") -> str:
+        if anchor is None:
+            return "none"
+        source = str(anchor.source or "none")
+        lowered = source.lower()
+        if source.startswith("predicted"):
+            return "world_predicted"
+        if source.startswith("rooted"):
+            return "rooted"
+        if lowered == "yolo" or ("yolo" in lowered and "cv" not in lowered):
+            return "yolo"
+        return "cv"
 
     @staticmethod
     def active_guards(targets: list[MonsterTarget], world: WorldState) -> list[dict[str, Any]]:
@@ -283,36 +313,75 @@ class MonsterFusion:
     def _anchor_for_world(
         self, world: WorldState, packet: ObservationPacket
     ) -> _Anchor | None:
-        """带「静止锚点保留」的锚点解析：仅在真实匹配缺失且角色世界坐标未移动时复用。"""
+        """真实 CV/YOLO → 静止保留 → 小地图位移短期预测 → none 的锚点解析链。"""
+        ts = float(packet.ts)
         anchor = self.anchor(packet)
+        try:
+            wx_now = float(world.wx)
+            wy_now = float(world.wy)
+        except (TypeError, ValueError):
+            wx_now = wy_now = float("nan")
+        minimap_valid = (
+            getattr(world, "plat_id", None) is not None
+            and math.isfinite(wx_now)
+            and math.isfinite(wy_now)
+        )
         if anchor is not None:
+            self._last_real_anchor_ts = ts
+            self._anchor_lost_sec = 0.0
             self._retained_anchor = (
-                float(world.wx),
-                float(world.wy),
+                wx_now,
+                wy_now,
                 float(anchor.feet_x),
                 float(anchor.feet_y),
-                float(packet.ts),
+                ts,
                 str(anchor.facing),
                 str(anchor.source),
             )
             return anchor
-        if self._retain_sec <= 0.0 or self._retained_anchor is None:
+        if self._last_real_anchor_ts is None:
+            self._last_real_anchor_ts = ts
+        self._anchor_lost_sec = max(0.0, ts - self._last_real_anchor_ts)
+        if self._retained_anchor is None:
             return None
         wx, wy, feet_x, feet_y, at, facing, source = self._retained_anchor
-        age = float(packet.ts) - at
-        if age < 0.0 or age > self._retain_sec:
-            return None
-        if (
-            abs(float(world.wx) - wx) > self._retain_move_px
-            or abs(float(world.wy) - wy) > self._retain_move_px
-        ):
+        age = ts - at
+        if age < 0.0:
             return None
         usable, _reason = self._frame_gate(packet)
         if not usable:
             return None
-        return _Anchor(
-            feet_x=feet_x, feet_y=feet_y, facing=facing, source=f"rooted:{source}"
-        )
+        if (
+            self._retain_sec > 0.0
+            and age <= self._retain_sec + 1e-9
+            and abs(wx_now - wx) <= self._retain_move_px + 1e-9
+            and abs(wy_now - wy) <= self._retain_move_px + 1e-9
+        ):
+            return _Anchor(
+                feet_x=feet_x,
+                feet_y=feet_y,
+                facing=facing,
+                source=f"rooted:{source}",
+            )
+        if (
+            self._predict_sec > 0.0
+            and age <= self._predict_sec + 1e-9
+            and minimap_valid
+        ):
+            delta_x = wx_now - wx if math.isfinite(wx_now) else 0.0
+            delta_y = wy_now - wy if math.isfinite(wy_now) else 0.0
+            max_delta = self._predict_max_delta_px
+            if max_delta <= 0.0 or (
+                abs(delta_x) <= max_delta + 1e-9
+                and abs(delta_y) <= max_delta + 1e-9
+            ):
+                return _Anchor(
+                    feet_x=feet_x + delta_x,
+                    feet_y=feet_y + delta_y,
+                    facing=facing,
+                    source="predicted:minimap",
+                )
+        return None
 
     def _targets(
         self,

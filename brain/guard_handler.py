@@ -530,7 +530,32 @@ class GuardHandler:
             if fallback:
                 fallback.sort(key=self._candidate_sort_key)
                 return fallback[0]
+        # MOT 重分配 track_id 后同一 guard_key 的新候选直接续接当前锁，
+        # 不再走 CLEARING -> 离开视野 -> 重新确认的抖动链路。
+        same_key = [c for c in valid if c["guard_key"] == key]
+        if same_key:
+            same_key.sort(key=self._candidate_sort_key)
+            return same_key[0]
         return None
+
+    def _relink_locked_identity(self, found: dict) -> None:
+        old = self._locked_identity
+        new = found.get("identity")
+        if new is None or old == new:
+            return
+        self._locked_identity = new
+        _LOG.log_event(
+            INFO,
+            SOURCE,
+            "守卫目标换轨续接",
+            guard_key=str(found.get("guard_key") or "-"),
+            old_track_id=int(old[1]) if isinstance(old, tuple) and len(old) > 1 else 0,
+            new_track_id=int(new[1]) if isinstance(new, tuple) and len(new) > 1 else 0,
+            dx=round(float(found.get("dx", 0.0) or 0.0), 1),
+            dy=round(float(found.get("dy", 0.0) or 0.0), 1),
+            distance=round(float(found.get("distance", 0.0) or 0.0), 1),
+            state=self._state.value,
+        )
 
     # ---- 状态机 ---------------------------------------------------------
 
@@ -664,6 +689,9 @@ class GuardHandler:
             # 占位帧不作为可追击目标；按目标暂失进入 CLEARING 宽限，
             # 等待有效锚点帧恢复，避免按 dx=dy=0 触发距离 0 锁定/追击。
             found = None
+        if found is not None and found["identity"] != identity:
+            self._relink_locked_identity(found)
+            identity = found["identity"]
         if found is None:
             previous_state = self._state
             self._state = GuardState.CLEARING
@@ -760,6 +788,8 @@ class GuardHandler:
         identity = self._locked_identity
         found = self._find_identity(candidates, identity) if identity is not None else None
         if found is not None:
+            if identity is not None and found["identity"] != identity:
+                self._relink_locked_identity(found)
             # 宽限期内目标回来：恢复原处置状态（若消除已完成则直接进击杀）。
             rule: GuardRule = found["rule"]
             self._target = found

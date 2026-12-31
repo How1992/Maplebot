@@ -46,7 +46,12 @@ from guard_profile import normalize_guard_profile
 from brain.override_guard import OverrideGuard
 from brain.patrol import DEFAULT_WAYPOINT_PATH, Patrol, Waypoint, load_waypoints
 from brain.safety import Safety
-from brain.watchdog import HeartbeatWatchdog, SafetyWatchdog, load_watchdog_params
+from brain.watchdog import (
+    HeartbeatWatchdog,
+    SafetyWatchdog,
+    load_watchdog_params,
+    occlusion_unstuck_params,
+)
 from world.phantom_filter import PhantomFilter
 from contracts import COMBAT, EVENT, NAV, SAFETY, KeyRequest, RoutePlan, WorldState
 from input.arbiter import CommandArbiter
@@ -510,6 +515,24 @@ class BotRuntime:
                 self._watchdog_params = load_watchdog_params(path=self._watchdog_profile_path)
             except Exception as exc:
                 self.watchdog_error = f"{type(exc).__name__}: {exc}"
+        # 遮挡脱困（独立于 replans）：锚点持续丢失 + 小地图正常 + 位移停滞时触发。
+        self._occlusion_unstuck_since: float | None = None
+        self._occlusion_unstuck_until = 0.0
+        self._occlusion_unstuck_ready_at = 0.0
+        self._occlusion_unstuck_count = 0
+        self._occlusion_unstuck_action = "idle"
+        self._occlusion_unstuck_keys: tuple[str, ...] = ()
+        self._occlusion_pos_samples: list[tuple[float, float, float]] = []
+        self._anchor_diag_log_at = float("-inf")
+        self._anchor_diag_last_source = ""
+        self._anchor_diag_last_action = ""
+        self._last_anchor_diag: dict = {
+            "anchor_source": "none",
+            "anchor_lost_sec": 0.0,
+            "cv_miss_reason": "",
+            "occlusion_unstuck_action": "idle",
+            "occlusion_unstuck_count": 0,
+        }
         self._watchdog = watchdog
         if (
             self._watchdog is None
@@ -710,6 +733,9 @@ class BotRuntime:
         self._step_preempt_key: tuple | None = None
         self._step_preempt_elapsed = 0.0
         self._step_preempt_total = 0.0
+        # 触发过 route_preempt_starved 的 ROPE_GRAB 步骤键：当步整个 grab_runup
+        # 期间临时禁止 Combat 抢占，避免反复打断助跑拖成 step_timeout。
+        self._grab_runup_preempt_lock_token: tuple | None = None
         # DOWN_JUMP ALIGN 抢断超时后的禁抢防抖截止时刻。
         self._down_align_guard_until = 0.0
         # TELEPORT ALIGN 抢断/交还后的短禁抢防抖截止时刻与当前步骤键。
@@ -1170,6 +1196,7 @@ class BotRuntime:
             },
             "watchdog": self.watchdog_state(),
             "guard": self.guard_state(),
+            "anchor": dict(self._last_anchor_diag),
             "capture": self.capture_geometry(),
         }
 
@@ -2159,6 +2186,8 @@ class BotRuntime:
                 "deadline": moment + budget,
                 "guard_key": str(guard_key or ""),
                 "track_id": int(track_id or 0),
+                "guard_last_seen_at": moment,
+                "guard_lost_at": None,
                 "inventory_open": False,
                 "mouse_held": False,
                 "attack_key": attack,
@@ -2215,6 +2244,8 @@ class BotRuntime:
                 "deadline": moment + budget,
                 "guard_key": str(guard_key or ""),
                 "track_id": int(track_id or 0),
+                "guard_last_seen_at": moment,
+                "guard_lost_at": None,
                 "inventory_open": False,
                 "mouse_held": False,
                 "attack_key": attack,
@@ -2349,6 +2380,118 @@ class BotRuntime:
             except Exception:
                 return False
         return False
+
+    def _active_clear_guard_diag(self, state: dict, moment: float) -> dict:
+        """主动消除步骤日志用的守卫/进度诊断字段。"""
+        handler = getattr(self, "_guard_handler", None)
+        key = str(state.get("guard_key") or "")
+        locked_key = (
+            str(getattr(handler, "locked_key", "") or "") if handler is not None else ""
+        )
+        present = bool(key and locked_key == key)
+        if present:
+            lost_sec = 0.0
+        else:
+            lost_at = state.get("guard_lost_at")
+            last_seen = state.get("guard_last_seen_at")
+            base = lost_at if lost_at is not None else last_seen
+            if base is None:
+                base = state.get("started_at", moment)
+            try:
+                lost_sec = max(0.0, float(moment) - float(base))
+            except (TypeError, ValueError):
+                lost_sec = 0.0
+        try:
+            step_elapsed = max(
+                0.0,
+                float(moment) - float(state.get("phase_started_at", moment) or moment),
+            )
+        except (TypeError, ValueError):
+            step_elapsed = 0.0
+        return {
+            "guard_key": key or "-",
+            "guard_track_id": int(state.get("track_id", 0) or 0),
+            "guard_present": present,
+            "guard_lost_sec": round(lost_sec, 2),
+            "step_elapsed_sec": round(step_elapsed, 2),
+        }
+
+    def _sync_active_clear_guard_tracking(
+        self, state: dict | None, decision, now: float
+    ) -> None:
+        """主动消除期间同步守卫换轨/暂失视野：续接新 track_id 并只记录状态转换。"""
+        if not isinstance(state, dict):
+            return
+        if state.get("mode") not in ("workflow", "steps") or state.get("search_only"):
+            return
+        key = str(state.get("guard_key") or "")
+        if not key:
+            return
+        guard = getattr(decision, "guard", None) if decision is not None else None
+        active = bool(getattr(guard, "active", False)) if guard is not None else False
+        guard_key = str(getattr(guard, "guard_key", "") or "") if guard is not None else ""
+        step_index = (
+            int(state.get("step_index", -1) or -1)
+            if state.get("mode") == "steps"
+            else -1
+        )
+        step_type = str(state.get("step_type") or state.get("phase") or "-")
+        retries = int(state.get("retries", 0) or 0)
+        if active and guard_key == key:
+            state["guard_last_seen_at"] = float(now)
+            lost_at = state.get("guard_lost_at")
+            if lost_at is not None:
+                _LOG.log_event(
+                    INFO,
+                    "guard",
+                    "主动消除守卫目标重新进入视野",
+                    guard_key=key,
+                    track_id=int(state.get("track_id", 0) or 0),
+                    step_index=step_index,
+                    step_type=step_type,
+                    retries=retries,
+                    lost_sec=round(max(0.0, float(now) - float(lost_at)), 2),
+                )
+                state["guard_lost_at"] = None
+            target = getattr(guard, "target", None)
+            new_tid = 0
+            if isinstance(target, dict):
+                try:
+                    new_tid = int(target.get("track_id", 0) or 0)
+                except (TypeError, ValueError):
+                    new_tid = 0
+            old_tid = int(state.get("track_id", 0) or 0)
+            if new_tid > 0 and new_tid != old_tid:
+                state["track_id"] = new_tid
+                _LOG.log_event(
+                    INFO,
+                    "guard",
+                    "主动消除守卫目标换轨续接",
+                    guard_key=key,
+                    old_track_id=old_tid,
+                    new_track_id=new_tid,
+                    step_index=step_index,
+                    step_type=step_type,
+                    retries=retries,
+                    step_elapsed_sec=self._active_clear_guard_diag(
+                        state, now
+                    ).get("step_elapsed_sec", 0.0),
+                )
+            return
+        if state.get("guard_lost_at") is None:
+            state["guard_lost_at"] = float(now)
+            diag = self._active_clear_guard_diag(state, now)
+            _LOG.log_event(
+                INFO,
+                "guard",
+                "主动消除期间守卫离开视野",
+                guard_key=key,
+                track_id=diag["guard_track_id"],
+                step_index=step_index,
+                step_type=step_type,
+                retries=retries,
+                step_elapsed_sec=diag["step_elapsed_sec"],
+            )
 
     def _workflow_goto(
         self, state: dict, phase: str, moment: float, *, subphase: str = ""
@@ -3287,6 +3430,10 @@ class BotRuntime:
             best_score=round(best_score, 4),
             missing_streak=int(step_vars.get("missing_streak", 0) or 0),
             attacks_sent=int(step_vars.get("attacks_sent", 0) or 0),
+            abandon_reason="search_no_goal_timeout"
+            if state.get("search_only")
+            else "step_timeout",
+            **self._active_clear_guard_diag(state, moment),
         )
         self._workflow_release_event_keys()
         if state.get("search_only"):
@@ -3573,6 +3720,11 @@ class BotRuntime:
                         reason=plan_reason,
                         map_id=str(map_id),
                         plat_id=getattr(world, "plat_id", None),
+                        world_x=round(float(getattr(world, "wx", 0.0) or 0.0), 1),
+                        world_y=round(float(getattr(world, "wy", 0.0) or 0.0), 1),
+                        target_x=round(tx, 1),
+                        target_y=round(ty, 1),
+                        **self._active_clear_guard_diag(state, moment),
                     )
                     step_vars["plan_empty_logged"] = True
                     step_vars["plan_empty_reason"] = plan_reason
@@ -3652,6 +3804,11 @@ class BotRuntime:
                     ),
                     retries=int(state["retries"]),
                     map_id=str(map_id),
+                    world_x=round(float(getattr(world, "wx", 0.0) or 0.0), 1),
+                    world_y=round(float(getattr(world, "wy", 0.0) or 0.0), 1),
+                    target_x=round(tx, 1),
+                    target_y=round(ty, 1),
+                    **self._active_clear_guard_diag(state, moment),
                 )
                 if (
                     actual_replan
@@ -4384,6 +4541,15 @@ class BotRuntime:
         self._active_clear_last_result = str(reason)
         self._active_clear_last_retries = retries
         duration = max(0.0, moment - float(state.get("started_at", moment)))
+        try:
+            guard_lost_at = state.get("guard_lost_at")
+            guard_lost_sec = (
+                0.0
+                if guard_lost_at is None
+                else max(0.0, moment - float(guard_lost_at))
+            )
+        except (TypeError, ValueError):
+            guard_lost_sec = 0.0
         paused = bool(getattr(self._arbiter, "paused", False))
         lease = self._active_clear_lease_active(moment)
         skip_inventory = (
@@ -4460,6 +4626,10 @@ class BotRuntime:
                 mouse_forced_up=bool(mouse_forced_up),
                 step_index=step_index,
                 step_type=step_type or "-",
+                guard_key=str(state.get("guard_key") or "-"),
+                track_id=int(state.get("track_id", 0) or 0),
+                guard_lost_sec=round(guard_lost_sec, 2),
+                abandon_reason=(None if str(reason) == "done" else str(reason)),
                 closing_inventory=True,
             )
             self.command_log.append(f"active_clear {reason}")
@@ -4487,6 +4657,10 @@ class BotRuntime:
             mouse_forced_up=bool(mouse_forced_up),
             step_index=step_index,
             step_type=step_type or "-",
+            guard_key=str(state.get("guard_key") or "-"),
+            track_id=int(state.get("track_id", 0) or 0),
+            guard_lost_sec=round(guard_lost_sec, 2),
+            abandon_reason=(None if str(reason) == "done" else str(reason)),
         )
         self.command_log.append(f"active_clear {reason}")
 
@@ -5353,6 +5527,8 @@ class BotRuntime:
         """当前寻路瞬态是否禁止 Combat 抢权（起跑/对齐防抖）。"""
         if _rope_runup_preempt_blocked(step, nav_reason):
             return True
+        if BotRuntime._grab_runup_preempt_suppressed(self, step, nav_reason):
+            return True
         action = str(getattr(step, "action", "") or "")
         if str(nav_state or "") == "ALIGN":
             if action == "DOWN_JUMP":
@@ -5719,6 +5895,27 @@ class BotRuntime:
         except Exception:
             return False
 
+    def _grab_runup_preempt_suppressed(self, step, nav_reason: str) -> bool:
+        """ROPE_GRAB 助跑阶段：已抢占超时或重试过则整段 grab_runup 禁止抢占。"""
+        if str(getattr(step, "action", "") or "") != "ROPE_GRAB":
+            return False
+        if str(nav_reason or "") != "grab_runup":
+            return False
+        token = BotRuntime._route_step_preempt_token(step)
+        locked = getattr(self, "_grab_runup_preempt_lock_token", None)
+        if token is not None and locked == token:
+            return True
+        try:
+            route_retries = max(0, int(getattr(self, "_route_failures", 0) or 0))
+        except (TypeError, ValueError):
+            route_retries = 0
+        ctx = getattr(getattr(self, "_navigator", None), "_ctx", None)
+        try:
+            runup_retries = max(0, int(getattr(ctx, "runup_retries", 0) or 0))
+        except (TypeError, ValueError):
+            runup_retries = 0
+        return route_retries >= 1 or runup_retries >= 1
+
     def _combat_may_preempt_runup(self, step, world: WorldState) -> bool:
         """起跳/抓绳/下跳/攀爬步骤是否允许 Combat 抢权。
 
@@ -5747,6 +5944,8 @@ class BotRuntime:
             return False
         action = str(getattr(step, "action", "") or "")
         if _rope_runup_preempt_blocked(step, nav_reason):
+            return False
+        if BotRuntime._grab_runup_preempt_suppressed(self, step, nav_reason):
             return False
         grounded = world.plat_id is not None and world.rope_id is None
         if grounded:
@@ -5906,6 +6105,7 @@ class BotRuntime:
         self._step_preempt_key = None
         self._step_preempt_elapsed = 0.0
         self._step_preempt_total = 0.0
+        self._grab_runup_preempt_lock_token = None
         self._down_align_guard_until = 0.0
         self._teleport_align_guard_until = 0.0
         self._teleport_align_guard_key = None
@@ -5916,9 +6116,266 @@ class BotRuntime:
         if self._knockback is not None:
             self._knockback.reset()
         self._finish_active_clear("map_change", now, release=False)
+        self._reset_occlusion_unstuck(now=now, reason="map_change", log=False)
         self._reset_guard_runtime_state(clear_plan=False)
         self._guard_rope_warned_map = None
         self._sync_map(map_id)
+
+    def _occlusion_unstuck_config(self) -> dict:
+        params = getattr(self, "_watchdog_params", None)
+        if not isinstance(params, dict) or not bool(params.get("enabled")):
+            return occlusion_unstuck_params({"enabled": False})
+        raw = params.get("occlusion_unstuck")
+        cfg = occlusion_unstuck_params(raw if isinstance(raw, dict) else None)
+        if not bool(cfg.get("enabled")):
+            return cfg
+        return cfg
+
+    def _reset_occlusion_unstuck(
+        self,
+        *,
+        now: float,
+        reason: str,
+        log: bool = False,
+        anchor_source: str = "none",
+        anchor_lost_sec: float = 0.0,
+        cv_miss_reason: str = "",
+    ) -> None:
+        had_state = bool(
+            getattr(self, "_occlusion_unstuck_action", "idle") != "idle"
+            or int(getattr(self, "_occlusion_unstuck_count", 0) or 0) > 0
+            or getattr(self, "_occlusion_unstuck_since", None) is not None
+        )
+        self._occlusion_unstuck_since = None
+        self._occlusion_unstuck_until = 0.0
+        self._occlusion_unstuck_ready_at = 0.0
+        self._occlusion_unstuck_count = 0
+        self._occlusion_unstuck_action = "idle"
+        self._occlusion_unstuck_keys = ()
+        samples = getattr(self, "_occlusion_pos_samples", None)
+        if isinstance(samples, list):
+            samples.clear()
+        if log and had_state:
+            _LOG.log_event(
+                INFO,
+                "watchdog",
+                "视觉锚点恢复，清空遮挡脱困状态",
+                reason=str(reason),
+                anchor_source=str(anchor_source or "none"),
+                anchor_lost_sec=round(float(anchor_lost_sec or 0.0), 2),
+                cv_miss_reason=str(cv_miss_reason or "-"),
+                occlusion_unstuck_action="idle",
+                occlusion_unstuck_count=0,
+            )
+
+    def _log_anchor_diag(
+        self,
+        world,
+        now: float,
+        *,
+        action: str | None = None,
+        force: bool = False,
+    ) -> None:
+        source = str(getattr(world, "anchor_source", "none") or "none")
+        try:
+            lost_sec = max(0.0, float(getattr(world, "anchor_lost_sec", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            lost_sec = 0.0
+        miss_reason = str(getattr(world, "cv_miss_reason", "") or "-")
+        current_action = str(
+            action
+            if action is not None
+            else getattr(self, "_occlusion_unstuck_action", "idle")
+        )
+        count = int(getattr(self, "_occlusion_unstuck_count", 0) or 0)
+        diag = {
+            "anchor_source": source,
+            "anchor_lost_sec": round(lost_sec, 2),
+            "cv_miss_reason": miss_reason,
+            "occlusion_unstuck_action": current_action,
+            "occlusion_unstuck_count": count,
+        }
+        self._last_anchor_diag = diag
+        last_at = float(getattr(self, "_anchor_diag_log_at", float("-inf")))
+        changed = (
+            source != getattr(self, "_anchor_diag_last_source", "")
+            or current_action != getattr(self, "_anchor_diag_last_action", "")
+        )
+        abnormal = bool(
+            source not in ("cv", "yolo")
+            or lost_sec > 0.0
+            or current_action != "idle"
+        )
+        if not force and not changed and (not abnormal or now - last_at < 1.0 - 1e-9):
+            return
+        if force and now - last_at < 0.2 - 1e-9:
+            return
+        self._anchor_diag_log_at = float(now)
+        self._anchor_diag_last_source = source
+        self._anchor_diag_last_action = current_action
+        _LOG.log_event(
+            INFO,
+            "anchor",
+            "锚点状态诊断",
+            anchor_source=source,
+            anchor_lost_sec=diag["anchor_lost_sec"],
+            cv_miss_reason=miss_reason,
+            occlusion_unstuck_action=current_action,
+            occlusion_unstuck_count=count,
+        )
+
+    def _choose_occlusion_direction(self, world) -> str:
+        try:
+            wx = float(world.wx)
+        except (TypeError, ValueError):
+            return ""
+        bounds = None
+        plat_id = getattr(world, "plat_id", None)
+        if plat_id is not None and callable(
+            getattr(self, "_guard_platform_bounds", None)
+        ):
+            try:
+                bounds = self._guard_platform_bounds(int(plat_id))
+            except Exception:
+                bounds = None
+        edge_margin = 30.0
+        try:
+            cfg = self._occlusion_unstuck_config()
+            edge_margin = max(0.0, float(cfg.get("edge_margin_px", 30.0)))
+        except Exception:
+            edge_margin = 30.0
+        direction = ""
+        patrol = getattr(self, "_patrol", None)
+        waypoint = getattr(patrol, "current", None) if patrol is not None else None
+        if waypoint is not None and getattr(waypoint, "x", None) is not None:
+            try:
+                delta = float(waypoint.x) - wx
+                if abs(delta) > 8.0:
+                    direction = "right" if delta > 0 else "left"
+            except (TypeError, ValueError):
+                direction = ""
+        if bounds is not None:
+            try:
+                lo, hi = float(bounds[0]), float(bounds[1])
+                center = (lo + hi) * 0.5
+                if not direction:
+                    direction = "right" if wx <= center else "left"
+                # 靠近边缘时强制朝平台内侧，防坠台。
+                if direction == "right" and wx >= hi - edge_margin:
+                    direction = "left"
+                elif direction == "left" and wx <= lo + edge_margin:
+                    direction = "right"
+            except (TypeError, ValueError, IndexError):
+                pass
+        return direction
+
+    def _update_occlusion_unstuck(self, world, now: float) -> tuple[bool, tuple[str, ...]]:
+        cfg = self._occlusion_unstuck_config()
+        anchor_source = str(getattr(world, "anchor_source", "none") or "none")
+        try:
+            lost_sec = max(
+                0.0, float(getattr(world, "anchor_lost_sec", 0.0) or 0.0)
+            )
+        except (TypeError, ValueError):
+            lost_sec = 0.0
+        cv_miss_reason = str(getattr(world, "cv_miss_reason", "") or "")
+        if anchor_source in ("cv", "yolo"):
+            self._reset_occlusion_unstuck(
+                now=now,
+                reason="anchor_recovered",
+                log=True,
+                anchor_source=anchor_source,
+                anchor_lost_sec=0.0,
+                cv_miss_reason=cv_miss_reason,
+            )
+            self._log_anchor_diag(world, now)
+            return False, ()
+        if not bool(cfg.get("enabled")):
+            self._log_anchor_diag(world, now)
+            return False, ()
+        try:
+            wx = float(world.wx)
+            wy = float(world.wy)
+        except (TypeError, ValueError):
+            wx = wy = float("nan")
+        minimap_valid = (
+            getattr(world, "plat_id", None) is not None
+            and math.isfinite(wx)
+            and math.isfinite(wy)
+        )
+        if not minimap_valid:
+            self._reset_occlusion_unstuck(
+                now=now,
+                reason="minimap_invalid",
+                log=False,
+            )
+            self._log_anchor_diag(world, now, action="idle", force=True)
+            return False, ()
+        samples = getattr(self, "_occlusion_pos_samples", None)
+        if not isinstance(samples, list):
+            samples = []
+            self._occlusion_pos_samples = samples
+        samples.append((float(now), wx, wy))
+        window = max(0.1, float(cfg.get("window_sec", 1.5)))
+        cutoff = float(now) - window
+        self._occlusion_pos_samples = [item for item in samples if item[0] >= cutoff]
+        samples = self._occlusion_pos_samples
+        xs = [item[1] for item in samples]
+        ys = [item[2] for item in samples]
+        span = max(max(xs) - min(xs), max(ys) - min(ys)) if samples else 0.0
+        trigger_sec = max(0.0, float(cfg.get("trigger_sec", 1.5)))
+        move_eps = max(0.0, float(cfg.get("move_eps_px", 12.0)))
+        if lost_sec < trigger_sec - 1e-9:
+            if self._occlusion_unstuck_since is None:
+                self._occlusion_unstuck_since = float(now)
+            if float(now) >= self._occlusion_unstuck_until:
+                self._occlusion_unstuck_action = "idle"
+                self._occlusion_unstuck_keys = ()
+            self._log_anchor_diag(world, now)
+            return False, ()
+        if self._occlusion_unstuck_since is None:
+            self._occlusion_unstuck_since = float(now)
+        if span > move_eps + 1e-9:
+            if float(now) >= self._occlusion_unstuck_until:
+                self._occlusion_unstuck_action = "idle"
+                self._occlusion_unstuck_keys = ()
+            self._log_anchor_diag(world, now)
+            return False, ()
+        if float(now) < self._occlusion_unstuck_until - 1e-9:
+            keys = tuple(self._occlusion_unstuck_keys)
+            return bool(keys) or self._occlusion_unstuck_action == "resume_navigation", keys
+        if float(now) < self._occlusion_unstuck_ready_at - 1e-9:
+            self._occlusion_unstuck_action = "cooldown"
+            self._occlusion_unstuck_keys = ()
+            self._log_anchor_diag(world, now)
+            return False, ()
+        max_actions = max(1, int(cfg.get("max_actions", 2)))
+        if int(self._occlusion_unstuck_count) >= max_actions:
+            self._occlusion_unstuck_action = "max_reached"
+            self._occlusion_unstuck_keys = ()
+            self._log_anchor_diag(world, now)
+            return False, ()
+        route_exists = getattr(self._navigator, "plan", None) is not None
+        if route_exists:
+            action = "resume_navigation"
+            keys: tuple[str, ...] = ()
+        else:
+            direction = self._choose_occlusion_direction(world)
+            if not direction:
+                self._occlusion_unstuck_action = "no_direction"
+                self._log_anchor_diag(world, now, force=True)
+                return False, ()
+            action = f"move_{direction}"
+            keys = (direction,)
+        self._occlusion_unstuck_count = int(self._occlusion_unstuck_count) + 1
+        hold = max(0.0, float(cfg.get("action_hold_sec", 0.35)))
+        cooldown = max(0.0, float(cfg.get("cooldown_sec", 1.2)))
+        self._occlusion_unstuck_until = float(now) + hold
+        self._occlusion_unstuck_ready_at = self._occlusion_unstuck_until + cooldown
+        self._occlusion_unstuck_action = action
+        self._occlusion_unstuck_keys = keys
+        self._log_anchor_diag(world, now, action=action, force=True)
+        return True, keys
 
     def _tick(self, packet) -> None:
         now = self._clock()
@@ -5985,6 +6442,10 @@ class BotRuntime:
                     )
                 except Exception:
                     workflow_decision = None
+            if workflow_decision is not None:
+                self._sync_active_clear_guard_tracking(
+                    active_clear_state, workflow_decision, now
+                )
             if (
                 active_clear_state.get("search_only")
                 and workflow_decision is not None
@@ -6208,6 +6669,20 @@ class BotRuntime:
         # 测谎完成弹窗：模板命中后点“确认”，弹窗消失后 Safety 自动解除停手。
         self._maybe_autoclick_lie_detector(world, now)
 
+        # 遮挡脱困：独立于 replans，锚点持续丢失且原地停滞时释放残留攻击键并推进路线/短移。
+        occlusion_active = False
+        occlusion_keys: tuple[str, ...] = ()
+        if self._active_clear is None:
+            try:
+                occlusion_active, occlusion_keys = self._update_occlusion_unstuck(
+                    world, now
+                )
+            except Exception:
+                occlusion_active = False
+                occlusion_keys = ()
+        else:
+            self._log_anchor_diag(world, now)
+
         # T4.5 四级抢占：Combat 可在站稳且有可攻击目标时临时接管控制权。
         # T6.3：Buff/Knockback 只改变传给 Brain 的导航状态，不新增优先级。
         nav_state = (
@@ -6297,6 +6772,12 @@ class BotRuntime:
         )
         if preempt_starved:
             monster_priority = False
+            if (
+                step_action == "ROPE_GRAB"
+                and nav_result_reason == "grab_runup"
+                and preempt_token is not None
+            ):
+                self._grab_runup_preempt_lock_token = preempt_token
             if step_action == "DOWN_JUMP" and nav_state_text == "ALIGN":
                 guard_sec = self._route_preempt_guard_sec()
                 if guard_sec > 0.0:
@@ -6411,12 +6892,42 @@ class BotRuntime:
             # 超时后必须无条件放开 Navigator；即使原本 nav_busy=False 的 TELEPORT/ROPE_CHAIN
             # ALIGN 阶段也不能再被 Combat 抢走。
             nav_busy = True
+        if occlusion_active:
+            # 锚点丢失脱困期间强制交还 Navigator，避免旧 Combat/Guard 锁把移动冻住。
+            nav_busy = True
+            self._combat_handover_walk_hold = False
         combat_locked_before = _combat_action_lock_active(combat, now)
         decision = (
             self._brain.update(world, now, dt, nav_state=nav_state, nav_busy=nav_busy)
             if self._brain is not None
             else None
         )
+        if occlusion_active:
+            owner_now = str(getattr(decision, "owner", "") or "")
+            if owner_now not in ("Safety", "Event"):
+                try:
+                    self._arbiter.clear_priority(COMBAT)
+                    self._arbiter.clear_priority(EVENT)
+                except Exception:
+                    pass
+                self._combat_action_lock_hold = False
+                combat_locked_before = False
+                if occlusion_keys:
+                    request = KeyRequest(
+                        tuple(occlusion_keys), NAV, self._navigator_ttl()
+                    )
+                    self._arbiter.submit(request)
+                    self._arbiter.tick()
+                    result = NavResult(
+                        "OCCLUSION_UNSTUCK",
+                        tuple(occlusion_keys),
+                        0,
+                        0,
+                        reason=f"occlusion:{getattr(self, '_occlusion_unstuck_action', 'stuck')}",
+                    )
+                    self._record(packet, world, result, priority=NAV)
+                    return
+                decision = None
         if (
             decision is not None
             and decision.is_combat
@@ -6773,6 +7284,7 @@ class BotRuntime:
             if self._safety is not None:
                 self._safety.note_progress(now)
             self._route_failures = 0
+            self._grab_runup_preempt_lock_token = None
 
         self._arbiter.tick()
         priority = (

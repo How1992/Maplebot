@@ -684,6 +684,9 @@ class PerceptionEngine:
                 # 排在 YOLO 之后：CV 需要读本帧 yolo_player 做朝向互证。
                 self._cv_context = self._build_cv_context(packet, frame, keys)
                 self._cv.observe(packet, frame, context=self._cv_context)
+                packet.cv_miss_reason = str(
+                    getattr(self._cv, "last_miss_reason", "") or ""
+                )
         else:
             # 轻载模式：只跑采集、SHM、小地图、状态栏、告警与预览；
             # 停掉 YOLO/CV/光流，恢复时由 _reset_heavy 清掉暂停前残留批次。

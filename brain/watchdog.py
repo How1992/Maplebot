@@ -61,6 +61,39 @@ _HEARTBEAT_DEFAULTS = {
     "check_interval_sec": 0.5,
     "state_not_ready_sec": 12.0,
 }
+# 遮挡脱困：独立于 replans 的锚点丢失脱困（高遮挡地图防止原地卡死）。
+_OCCLUSION_UNSTUCK_DEFAULTS = {
+    "enabled": False,
+    "trigger_sec": 1.5,
+    "window_sec": 1.5,
+    "move_eps_px": 12.0,
+    "action_hold_sec": 0.35,
+    "cooldown_sec": 1.2,
+    "max_actions": 2,
+    "edge_margin_px": 30.0,
+}
+
+
+def occlusion_unstuck_params(raw=None) -> dict:
+    params = _merge(_OCCLUSION_UNSTUCK_DEFAULTS, raw if isinstance(raw, dict) else {})
+    params["enabled"] = bool(params["enabled"])
+    for key in (
+        "trigger_sec",
+        "window_sec",
+        "move_eps_px",
+        "action_hold_sec",
+        "cooldown_sec",
+        "edge_margin_px",
+    ):
+        try:
+            params[key] = max(0.0, float(params[key]))
+        except (TypeError, ValueError):
+            params[key] = float(_OCCLUSION_UNSTUCK_DEFAULTS[key])
+    try:
+        params["max_actions"] = max(1, int(params["max_actions"]))
+    except (TypeError, ValueError):
+        params["max_actions"] = int(_OCCLUSION_UNSTUCK_DEFAULTS["max_actions"])
+    return params
 
 
 def _merge(defaults: dict, raw) -> dict:
@@ -85,6 +118,9 @@ def load_watchdog_params(
     params["soft_stuck"] = _merge(_SOFT_DEFAULTS, params["soft_stuck"])
     params["zero_kill"] = _merge(_ZERO_DEFAULTS, params["zero_kill"])
     params["heartbeat"] = _merge(_HEARTBEAT_DEFAULTS, params["heartbeat"])
+    params["occlusion_unstuck"] = occlusion_unstuck_params(
+        params.get("occlusion_unstuck")
+    )
     return params
 
 

@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 
 from contracts import ObservationPacket, VisionView
+from logbus import INFO, get_bus
 from perception.guard_recognition import GuardRecognizer
 from perception.interframe_bridge import InterframeBridge
 from perception.minimap_geometry import half_up
@@ -42,6 +43,8 @@ from perception.yolo import (
     load_vision_profile,
     resolve_class_roles,
 )
+
+_VISION_LOG = get_bus()
 
 
 @dataclass(frozen=True)
@@ -130,6 +133,8 @@ class VisionAdapter:
         )
         self._player_anchor: tuple[float, float] | None = None
         self._player_anchor_ts = 0.0
+        # 双确认诊断日志限频：按 guard_key + confirmed 状态每秒最多一条。
+        self._dual_confirm_log_at: dict[str, float] = {}
 
         self._frame_id = 0
         self._epoch = 0
@@ -386,9 +391,8 @@ class VisionAdapter:
 
     @staticmethod
     def _template_confirms_item(match: dict, item: dict) -> bool:
-        """模板框与 YOLO 守卫框是否指向同一目标（扫描保持帧放宽位移容差）。"""
+        """模板框与 YOLO 守卫框是否指向同一目标（按目标尺寸动态容差且 <=80px）。"""
         held = bool(match.get("template_held", False))
-        margin = 140.0 if held else 40.0
         try:
             mb = match.get("bbox")
             ib = item.get("bbox")
@@ -400,19 +404,83 @@ class VisionAdapter:
             ):
                 mx1, my1, mx2, my2 = (float(mb[0]), float(mb[1]), float(mb[2]), float(mb[3]))
                 bx1, by1, bx2, by2 = (float(ib[0]), float(ib[1]), float(ib[2]), float(ib[3]))
+                span = max(
+                    abs(bx2 - bx1),
+                    abs(by2 - by1),
+                    abs(mx2 - mx1),
+                    abs(my2 - my1),
+                    80.0,
+                )
+                margin = min(
+                    80.0 if held else 48.0,
+                    max(32.0 if held else 20.0, (0.6 if held else 0.35) * span),
+                )
                 return not (
                     mx2 < bx1 - margin
                     or mx1 > bx2 + margin
                     or my2 < by1 - margin
                     or my1 > by2 + margin
                 )
-            dist = math.hypot(
-                float(match.get("cx", 0.0)) - float(item.get("cx", 0.0)),
-                float(match.get("cy", 0.0)) - float(item.get("cy", 0.0)),
+            ix = float(item.get("cx", 0.0))
+            iy = float(item.get("cy", 0.0))
+            mx = float(match.get("cx", 0.0))
+            my = float(match.get("cy", 0.0))
+            span = max(
+                abs(float(item.get("w", 0.0) or 0.0)),
+                abs(float(item.get("h", 0.0) or 0.0)),
+                abs(float(match.get("w", 0.0) or 0.0)),
+                abs(float(match.get("h", 0.0) or 0.0)),
+                80.0,
             )
-            return dist <= (160.0 if held else 64.0)
+            limit = min(
+                80.0 if held else 48.0,
+                max(32.0 if held else 20.0, (0.5 if held else 0.35) * span),
+            )
+            return math.hypot(mx - ix, my - iy) <= limit
         except (TypeError, ValueError, IndexError):
             return False
+
+    def _log_dual_confirm(
+        self,
+        *,
+        guard_key: str,
+        yolo_score: float | None,
+        template_score: float | None,
+        template_held: bool,
+        confirmed: bool,
+    ) -> None:
+        """限频记录双确认命中详情，便于复核真守卫漏检/误检。"""
+        clock = getattr(self, "_clock", None)
+        try:
+            now = float(clock()) if callable(clock) else time.monotonic()
+        except Exception:
+            now = time.monotonic()
+        cache = getattr(self, "_dual_confirm_log_at", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._dual_confirm_log_at = cache
+        state_key = f"{guard_key}:{int(bool(confirmed))}"
+        last = cache.get(state_key)
+        if last is not None and now - float(last) < 1.0 - 1e-9:
+            return
+        cache[state_key] = now
+        try:
+            yolo_value = None if yolo_score is None else round(float(yolo_score), 3)
+            template_value = (
+                None if template_score is None else round(float(template_score), 3)
+            )
+            _VISION_LOG.log_event(
+                INFO,
+                "vision",
+                "守卫双确认命中",
+                guard_key=str(guard_key or "-"),
+                yolo_score=yolo_value,
+                template_score=template_value,
+                template_held=bool(template_held),
+                confirmed=bool(confirmed),
+            )
+        except Exception:
+            pass
 
     def _append_template_guards(self, packet: ObservationPacket, frame: np.ndarray) -> None:
         """可选轻量 CV 模板守卫钩子：双确认规则要求 YOLO 与模板同时命中。"""
@@ -442,16 +510,48 @@ class VisionAdapter:
                     recognizer, "requires_template_confirmation", None
                 )
                 if callable(requires) and requires(key):
-                    confirmed = any(
-                        str(match.get("guard_key") or "") == key
-                        and self._template_confirms_item(match, item)
+                    same_key = [
+                        match
                         for match in matches
+                        if str(match.get("guard_key") or "") == key
+                    ]
+                    confirming = [
+                        match
+                        for match in same_key
+                        if self._template_confirms_item(match, item)
+                    ]
+
+                    def _match_score(match: dict) -> float:
+                        try:
+                            return float(match.get("score", 0.0) or 0.0)
+                        except (TypeError, ValueError):
+                            return 0.0
+
+                    matched = (
+                        max(confirming, key=_match_score) if confirming else None
                     )
-                    if not confirmed:
+                    if matched is None:
+                        best = max(same_key, key=_match_score) if same_key else None
+                        self._log_dual_confirm(
+                            guard_key=key,
+                            yolo_score=item.get("score"),
+                            template_score=(best or {}).get("score"),
+                            template_held=bool(
+                                (best or {}).get("template_held", False)
+                            ),
+                            confirmed=False,
+                        )
                         # YOLO 单独命中黑山老妖等双确认规则：没有同目标模板确认时丢弃，
                         # 避免单个类别误检直接触发主动消除流程。
                         changed = True
                         continue
+                    self._log_dual_confirm(
+                        guard_key=key,
+                        yolo_score=item.get("score"),
+                        template_score=matched.get("score"),
+                        template_held=bool(matched.get("template_held", False)),
+                        confirmed=True,
+                    )
                     item = dict(item, template_confirmed=True)
                     changed = True
             kept.append(item)

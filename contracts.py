@@ -118,6 +118,8 @@ class ObservationPacket:
     portals: list[tuple[float, float]] = field(default_factory=list)
     vision: VisionView | None = None
     status_bar: StatusBar | None = None
+    # CV 失配诊断（vendor 名牌诊断 top reason 摘要，供锚点丢失脱困日志复核）。
+    cv_miss_reason: str = ""
 
 
 @dataclass
@@ -146,6 +148,10 @@ class WorldState:
     cv_player: dict[str, Any] | None = None
     # 第 2 层守卫只读快照：由 MonsterFusion 生成，含守卫元数据与屏幕/世界坐标。
     active_guards: list[dict[str, Any]] = field(default_factory=list)
+    # 屏幕人物锚点诊断：cv / yolo / world_predicted / rooted / none。
+    anchor_source: str = "none"
+    anchor_lost_sec: float = 0.0
+    cv_miss_reason: str = ""
 
 
 @dataclass(frozen=True)

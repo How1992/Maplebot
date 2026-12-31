@@ -3772,6 +3772,140 @@ def drag_and_click_template_best_score_diagnostics() -> str:
     return "click_template/drag_item_drop 匹配失败记录 best_score、模板路径与 retries"
 
 
+def guard_track_relink_and_active_clear_sync() -> str:
+    from types import SimpleNamespace
+
+    import brain.guard_handler as gh_mod
+
+    relink_profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        clear_grace_sec=0.2,
+        guards=[
+            dict(_profile()["guards"][0], strategy="kill_priority"),
+            _profile()["guards"][1],
+        ],
+    )
+    handler = GuardHandler(profile=relink_profile)
+    logs: list[tuple[str, dict]] = []
+    original_log = gh_mod._LOG.log_event
+
+    def _spy(level, source, event, **fields):
+        del level, source
+        logs.append((str(event), dict(fields)))
+        return None
+
+    gh_mod._LOG.log_event = _spy  # type: ignore[method-assign]
+    try:
+        guard1 = _guard("guard_shield", track_id=1, dx=80.0)
+        guard2 = _guard("guard_shield", track_id=2, dx=90.0)
+        d1 = handler.update(_world([guard1]), 0.0)
+        if (
+            d1.state != GuardState.ENGAGING_KILL
+            or handler.locked_track_id != 1
+        ):
+            raise AssertionError(f"初始锁 track1 异常: {d1} / {handler.state}")
+        # 同一 guard_key 直接换新 track_id：应续接当前锁，不进入 CLEARING/重新确认。
+        d2 = handler.update(_world([guard2]), 0.1)
+        if (
+            d2.state != GuardState.ENGAGING_KILL
+            or handler.locked_track_id != 2
+            or int((d2.target or {}).get("track_id", 0) or 0) != 2
+        ):
+            raise AssertionError(f"MOT 换 track_id 应续接击杀锁: {d2} / {handler.state}")
+        if not any(event == "守卫目标换轨续接" for event, _fields in logs):
+            raise AssertionError(f"换轨续接应输出诊断日志: {logs}")
+        if any(event == "守卫目标离开视野" for event, _fields in logs):
+            raise AssertionError(f"直接换轨不应误报离开视野: {logs}")
+
+        # 主动消除流程：同步新 track_id，离开/重新出现只记录状态转换，收尾用新 track。
+        clear_profile = _profile(
+            enabled=True,
+            confirm_frames=1,
+            max_engage_sec=3.0,
+            active_clear={"enabled": False},
+            guards=[
+                dict(
+                    _profile()["guards"][0],
+                    strategy="kill_priority",
+                    clear_before_kill=True,
+                    post_clear_strategy="kill_priority",
+                    clear_steps=[
+                        {
+                            "type": "press_key",
+                            "timeout_sec": 1.0,
+                            "key": "a",
+                            "press_sec": 0.08,
+                            "gap_sec": 0.25,
+                        }
+                    ],
+                ),
+                _profile()["guards"][1],
+            ],
+        )
+        rt, handler2, _transport, _arbiter = _light_guard_runtime(clear_profile)
+        rt._active_clear_matcher = None
+        rt._active_clear_last_retries = 0
+        clock = [0.0]
+        rt._clock = lambda: clock[0]
+        handler2.update(_world([guard1]), 0.0)
+        if not rt._maybe_auto_start_active_clear(
+            0.0, guard_key="guard_shield", track_id=1
+        ):
+            raise AssertionError("主动消除同步用例启动失败")
+        state = rt._active_clear
+        if not isinstance(state, dict) or state.get("track_id") != 1:
+            raise AssertionError(f"主动消除初始 track_id 错误: {state}")
+        d_track2 = SimpleNamespace(
+            guard=SimpleNamespace(
+                active=True,
+                guard_key="guard_shield",
+                target={"track_id": 2},
+            )
+        )
+        rt._sync_active_clear_guard_tracking(state, d_track2, 0.1)
+        if state.get("track_id") != 2:
+            raise AssertionError(f"主动消除应续接新 track_id=2: {state}")
+        d_absent = SimpleNamespace(
+            guard=SimpleNamespace(active=False, guard_key="guard_shield", target=None)
+        )
+        logs.clear()
+        rt._sync_active_clear_guard_tracking(state, d_absent, 0.2)
+        if abs(float(state.get("guard_lost_at", 0.0)) - 0.2) > 1e-6:
+            raise AssertionError(f"守卫离开视野应记录 guard_lost_at: {state}")
+        rt._sync_active_clear_guard_tracking(state, d_absent, 0.3)
+        if len([e for e, _ in logs if e == "主动消除期间守卫离开视野"]) != 1:
+            raise AssertionError(f"离开视野日志只应记录一次状态转换: {logs}")
+        d_track3 = SimpleNamespace(
+            guard=SimpleNamespace(
+                active=True,
+                guard_key="guard_shield",
+                target={"track_id": 3},
+            )
+        )
+        rt._sync_active_clear_guard_tracking(state, d_track3, 0.4)
+        if state.get("track_id") != 3 or state.get("guard_lost_at") is not None:
+            raise AssertionError(f"守卫重新出现应续接 track3 并清 lost: {state}")
+        if not any(e == "主动消除守卫目标重新进入视野" for e, _ in logs):
+            raise AssertionError(f"重新进入视野应输出状态日志: {logs}")
+        rt._finish_active_clear("done", 0.45, release=False)
+        if rt._active_clear is not None or rt._active_clear_last_result != "done":
+            raise AssertionError(
+                f"换轨续接后收尾应正常 done: {rt._active_clear_last_result}"
+            )
+    finally:
+        gh_mod._LOG.log_event = original_log  # type: ignore[method-assign]
+
+    # 换轨后目标真正消失超过宽限期：正常 CLEARING -> IDLE 收尾。
+    gone = handler.update(_world([]), 0.2)
+    if gone.state not in (GuardState.CLEARING, GuardState.IDLE):
+        raise AssertionError(f"目标消失应进入 CLEARING: {gone}")
+    gone2 = handler.update(_world([]), 0.6)
+    if gone2.state != GuardState.IDLE or handler._locked_identity is not None:
+        raise AssertionError(f"超过宽限期应清锁收尾: {gone2} / {handler.state}")
+    return "守卫换 track_id 续接不再刷离开/确认；主动消除同步新 track 并正常收尾"
+
+
 def guard_chase_replan_throttle() -> str:
     from types import SimpleNamespace
 
@@ -4072,7 +4206,40 @@ def guard_yolo_template_dual_confirmation() -> str:
         adapter = object.__new__(VisionAdapter)
         adapter._guard_recognizer = _DualRecognizer(matches)  # noqa: SLF001
         adapter._frame_id = 1  # noqa: SLF001
+        adapter._clock = lambda: 10.0  # noqa: SLF001
+        adapter._dual_confirm_log_at = {}  # noqa: SLF001
         return adapter
+
+    # template_held 容差动态收紧且硬上限 <=80px：旧 140/160 会误配对不同位置目标。
+    probe_item = {
+        "bbox": (300.0, 260.0, 380.0, 380.0),
+        "w": 80.0,
+        "h": 120.0,
+        "cx": 340.0,
+        "cy": 320.0,
+    }
+    # held: min(80, max(32, 0.6*120)) = 72
+    if not VisionAdapter._template_confirms_item(
+        {"bbox": (452.0, 290.0, 492.0, 347.0), "template_held": True}, probe_item
+    ):
+        raise AssertionError("template_held 在动态容差边界内应确认")
+    if VisionAdapter._template_confirms_item(
+        {"bbox": (452.5, 290.0, 492.5, 347.0), "template_held": True}, probe_item
+    ):
+        raise AssertionError("template_held 超出动态容差应拒绝")
+    if VisionAdapter._template_confirms_item(
+        {"bbox": (470.0, 290.0, 510.0, 347.0), "template_held": True}, probe_item
+    ):
+        raise AssertionError("template_held 旧 140px 级错位配对应被拒绝（<=80px）")
+    # fresh: min(48, max(20, 0.35*120)) = 42
+    if not VisionAdapter._template_confirms_item(
+        {"bbox": (422.0, 290.0, 462.0, 347.0), "template_held": False}, probe_item
+    ):
+        raise AssertionError("新鲜模板在动态容差边界内应确认")
+    if VisionAdapter._template_confirms_item(
+        {"bbox": (423.0, 290.0, 463.0, 347.0), "template_held": False}, probe_item
+    ):
+        raise AssertionError("新鲜模板超出动态容差应拒绝")
 
     frame = np.zeros((480, 640, 3), dtype=np.uint8)
     # 只有 YOLO 命中、无模板确认：丢弃守卫框，只保留普通怪。
@@ -4087,9 +4254,43 @@ def guard_yolo_template_dual_confirmation() -> str:
     _adapter([_template(40.0, 60.0)])._append_template_guards(packet, frame)
     if [m["guard_key"] for m in packet.monsters if m.get("is_guard")]:
         raise AssertionError(f"模板与 YOLO 位置不匹配不应确认守卫: {packet.monsters}")
-    # 模板与 YOLO 同目标：双确认通过，只保留一个守卫框。
-    packet = _packet()
-    _adapter([_template(340.0, 318.0)])._append_template_guards(packet, frame)
+    # 模板与 YOLO 同目标：双确认通过，只保留一个守卫框，并限频记录命中详情。
+    import perception.vision as vision_mod
+
+    captured_logs: list[tuple[str, dict]] = []
+    original_log_event = vision_mod._VISION_LOG.log_event
+
+    def _spy_log(level, source, event, **fields):
+        del level, source
+        captured_logs.append((str(event), dict(fields)))
+        return None
+
+    vision_mod._VISION_LOG.log_event = _spy_log  # type: ignore[method-assign]
+    try:
+        log_clock = [10.0]
+        adapter = _adapter([_template(340.0, 318.0)])
+        adapter._clock = lambda: log_clock[0]  # noqa: SLF001
+        packet = _packet()
+        adapter._append_template_guards(packet, frame)
+        adapter._append_template_guards(_packet(), frame)
+        if len(captured_logs) != 1:
+            raise AssertionError(
+                f"双确认日志应 1s 限频，不应每帧刷屏: {captured_logs}"
+            )
+        event, fields = captured_logs[0]
+        if event != "守卫双确认命中" or fields.get("guard_key") != "guard_heishan":
+            raise AssertionError(f"双确认日志字段/事件错误: {captured_logs}")
+        for key in ("yolo_score", "template_score", "template_held", "confirmed"):
+            if key not in fields:
+                raise AssertionError(f"双确认日志缺少字段 {key}: {fields}")
+        if fields.get("confirmed") is not True or fields.get("template_held") is not False:
+            raise AssertionError(f"双确认命中字段值错误: {fields}")
+        log_clock[0] = 11.1
+        adapter._append_template_guards(_packet(), frame)
+        if len(captured_logs) != 2:
+            raise AssertionError(f"限频窗口过期后应重新记录: {captured_logs}")
+    finally:
+        vision_mod._VISION_LOG.log_event = original_log_event  # type: ignore[method-assign]
     guards = [m for m in packet.monsters if m.get("is_guard")]
     if len(guards) != 1 or guards[0].get("guard_key") != "guard_heishan":
         raise AssertionError(f"YOLO+模板同目标应确认唯一守卫: {packet.monsters}")
@@ -4276,6 +4477,7 @@ TESTS = (
     ("guard_drag_best_score", drag_and_click_template_best_score_diagnostics),
     ("guard_chase_throttle", guard_chase_replan_throttle),
     ("guard_dual_confirm", guard_yolo_template_dual_confirmation),
+    ("guard_track_relink", guard_track_relink_and_active_clear_sync),
     ("unicode_template_path", unicode_template_path_matching),
     ("move_to_replan", move_to_replans_after_nav_failure),
 )

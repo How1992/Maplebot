@@ -217,6 +217,7 @@ class CvPlayerAdapter:
         self._thread: threading.Thread | None = None
         self._last_submit = 0.0
         self.last_error = ""
+        self.last_miss_reason = ""
         self.batches = 0
         self.dropped = 0
         self.misses = 0
@@ -357,8 +358,15 @@ class CvPlayerAdapter:
 
             # 遮挡跟框依赖与小地图同帧的上下文（黄点世界位移 → 屏幕外推）；
             # 跟随模式由配置显式指定，默认与独立包一致走 legacy。
+            # 兼容配置写 world_camera_estimate（映射到 vendor 的 world_camera 模式）。
+            mode_text = str(self._localization_mode or "legacy").strip().lower()
+            vendor_mode = (
+                "world_camera"
+                if mode_text in ("world_camera", "world_camera_estimate")
+                else "legacy"
+            )
             localizer_config = {
-                "player_localization_mode": self._localization_mode,
+                "player_localization_mode": vendor_mode,
                 "player_name_matching_enabled": True,
                 "player_feature_matching_enabled": True,
                 "enable_two_stage_feature": True,
@@ -950,6 +958,41 @@ class CvPlayerAdapter:
                         facing_scores=self._facing_scores(),
                         nametag_bbox=self._nametag_rect(feet, job.frame, dy) if found else None,
                     )
+                    miss_reason = ""
+                    if not result.found:
+                        report = getattr(
+                            self._localizer, "last_nameplate_diagnostics", None
+                        )
+                        counts = (
+                            report.get("counts")
+                            if isinstance(report, dict)
+                            else None
+                        )
+                        reasons = {}
+                        if isinstance(counts, dict):
+                            for key, value in counts.items():
+                                if str(key) in (
+                                    "scan",
+                                    "glyph_candidates",
+                                    "glyph_verified",
+                                ):
+                                    continue
+                                try:
+                                    count = int(value or 0)
+                                except (TypeError, ValueError):
+                                    count = 0
+                                if count > 0:
+                                    reasons[str(key)] = count
+                        if reasons:
+                            top = sorted(
+                                reasons.items(), key=lambda item: (-item[1], item[0])
+                            )[:4]
+                            miss_reason = ",".join(
+                                f"{key}:{val}" for key, val in top
+                            )
+                        else:
+                            miss_reason = str(source or "no_match")
+                    self.last_miss_reason = miss_reason
             except Exception as exc:
                 self.last_error = f"{type(exc).__name__}: {exc}"
                 continue

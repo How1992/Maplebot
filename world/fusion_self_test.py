@@ -523,11 +523,108 @@ def purity() -> str:
     return f"modules={checked}, 无跨层/硬件依赖"
 
 
+def anchor_minimap_prediction_ttl() -> str:
+    """YOLO+CV 同时丢失时按小地图 Δwx/Δwy 短 TTL 预测，超 TTL 回到 no_player_anchor。"""
+    from dataclasses import replace
+
+    profile = _profile()
+    profile["fusion"] = dict(
+        profile["fusion"],
+        anchor_retain_sec=2.0,
+        anchor_retain_move_px=12.0,
+        anchor_predict_sec=1.2,
+        anchor_predict_max_delta_px=240.0,
+    )
+    fusion = MonsterFusion(profile=profile)
+    world = WorldState(
+        wx=1000.0, wy=500.0, vx=0.0, vy=0.0, eff_x=1000.0, plat_id=3, rope_id=None
+    )
+    real_packet = _packet(
+        [_monster(700.0, 400.0, obs_ts=9.98)], ts=10.0, yolo_feet=(600.0, 400.0)
+    )
+    fused = fusion.resolve(world, real_packet)
+    if fused.anchor_source != "yolo" or abs(fused.anchor_lost_sec) > 1e-9:
+        raise AssertionError(f"真实 YOLO 锚点状态错误: {fused.anchor_source} {fused.anchor_lost_sec}")
+    # 0.3s 后 CV/YOLO 全丢，小地图向 (60,-10) 移动：预测脚底 (660,390)。
+    moved_world = replace(
+        world, wx=1060.0, wy=490.0, eff_x=1060.0, cv_miss_reason="glyph_rejected:2"
+    )
+    lost_packet = _packet(
+        [_monster(760.0, 410.0, obs_ts=10.28)],
+        ts=10.3,
+        yolo_feet=None,
+        cv=None,
+    )
+    lost_packet.cv_miss_reason = "glyph_rejected:2"
+    predicted = fusion.resolve(moved_world, lost_packet)
+    item = predicted.monsters[0]
+    if predicted.anchor_source != "world_predicted":
+        raise AssertionError(f"短 TTL 内应标 world_predicted: {predicted.anchor_source}")
+    if item["player_source"] != "predicted:minimap":
+        raise AssertionError(f"预测锚点 source 应为 predicted:minimap: {item}")
+    if not item["attackable"]:
+        raise AssertionError(f"短 TTL 预测内应允许攻击: {item}")
+    if abs(item["dx"] - 100.0) > 1e-6 or abs(item["dy"] + 20.0) > 1e-6:
+        raise AssertionError(f"小地图位移预测坐标错误: dx={item['dx']} dy={item['dy']}")
+    if abs(predicted.anchor_lost_sec - 0.3) > 1e-6:
+        raise AssertionError(f"anchor_lost_sec 应为 0.3: {predicted.anchor_lost_sec}")
+    if predicted.cv_miss_reason != "glyph_rejected:2":
+        raise AssertionError(f"cv_miss_reason 未透传: {predicted.cv_miss_reason}")
+    # 超过 1.2s TTL：回到 none / no_player_anchor，禁止攻击与守卫误锁。
+    expired_packet = _packet(
+        [_monster(760.0, 410.0, obs_ts=11.48)],
+        ts=11.5,
+        yolo_feet=None,
+        cv=None,
+    )
+    expired = fusion.resolve(moved_world, expired_packet)
+    expired_item = expired.monsters[0]
+    if (
+        expired.anchor_source != "none"
+        or expired_item["player_source"] != "none"
+        or expired_item["attackable"]
+        or expired_item["gate_reason"] != "no_player_anchor"
+    ):
+        raise AssertionError(
+            f"超 TTL 应回退 none/no_player_anchor: src={expired.anchor_source} "
+            f"player={expired_item['player_source']} gate={expired_item['gate_reason']}"
+        )
+    if expired.anchor_lost_sec < 1.2:
+        raise AssertionError(f"超 TTL anchor_lost_sec 应持续累计: {expired.anchor_lost_sec}")
+    # 超过画面位移上限也不预测（防镜头/小地图异常造成大幅漂移）。
+    far_world = replace(world, wx=1300.0, wy=500.0, eff_x=1300.0)
+    far_packet = _packet(
+        [_monster(760.0, 410.0, obs_ts=10.28)],
+        ts=10.3,
+        yolo_feet=None,
+        cv=None,
+    )
+    far_fused = MonsterFusion(profile=profile)
+    far_fused.resolve(world, real_packet)
+    far_result = far_fused.resolve(far_world, far_packet)
+    if far_result.anchor_source != "none" or far_result.monsters[0]["attackable"]:
+        raise AssertionError(
+            f"超过预测位移上限不得外推: {far_result.anchor_source} "
+            f"{far_result.monsters[0]['gate_reason']}"
+        )
+    # 真实 YOLO 恢复：anchor_lost_sec 清零。
+    back_packet = _packet(
+        [_monster(700.0, 400.0, obs_ts=11.68)],
+        ts=11.7,
+        yolo_feet=(601.0, 400.0),
+    )
+    back = fusion.resolve(moved_world, back_packet)
+    if back.anchor_source != "yolo" or back.anchor_lost_sec != 0.0:
+        raise AssertionError(f"真实锚点恢复应清零丢失时长: {back.anchor_source} {back.anchor_lost_sec}")
+    return "短 TTL 内按小地图 Δwx/Δwy 预测；超 TTL/位移上限回 none；真实命中清零 anchor_lost_sec"
+
+
 _OFFLINE_TESTS = (
     ("relative", relative_coords),
     ("side", side_classification),
     ("height", height_classification),
     ("anchor", anchor_priority),
+    ("anchor_predict", anchor_minimap_prediction_ttl),
     ("gate_ok", gate_usable_frame),
     ("gate_bridged", gate_bridged_frame),
     ("gate_extrapolated", gate_extrapolated),
