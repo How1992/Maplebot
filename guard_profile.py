@@ -36,6 +36,7 @@ VALID_CLEAR_STEP_TYPES = frozenset(
     }
 )
 VALID_CLICK_BUTTONS = frozenset({"left", "right"})
+VALID_STEP_TIMEOUT_ACTIONS = frozenset({"fail", "handover"})
 
 _GLOBAL_DEFAULTS = {
     "enabled": False,
@@ -57,6 +58,7 @@ _RULE_DEFAULTS = {
     "on_timeout": "evade",
     "clear_before_kill": False,
     "post_clear_strategy": "",
+    "active_clear_retry_cooldown_sec": 15.0,
 }
 _ROPE_EVADE_DEFAULTS = {
     "enabled": False,
@@ -72,6 +74,7 @@ _ACTIVE_CLEAR_DEFAULTS = {
     "press_sec": 0.08,
     "gap_sec": 0.25,
     "cooldown_sec": 15.0,
+    "active_clear_retry_cooldown_sec": 15.0,
 }
 _WORKFLOW_DEFAULTS = {
     "enabled": False,
@@ -515,6 +518,14 @@ def _normalize_clear_steps(raw_steps, rule_key: str) -> list[dict]:
                 raw.get("missing_confirm_sec", 0.8),
                 f"{base}.missing_confirm_sec",
             )
+            step_timeout_action = str(
+                raw.get("on_timeout", "fail") or "fail"
+            ).strip().lower()
+            if step_timeout_action not in VALID_STEP_TIMEOUT_ACTIONS:
+                raise ValueError(
+                    f"guard_profile.{base}.on_timeout 非法: {step_timeout_action!r}"
+                    f"（可选 {sorted(VALID_STEP_TIMEOUT_ACTIONS)}）"
+                )
             press_sec = _non_negative_float(
                 raw.get("press_sec", 0.08),
                 f"{base}.press_sec",
@@ -533,6 +544,7 @@ def _normalize_clear_steps(raw_steps, rule_key: str) -> list[dict]:
                     "threshold": threshold,
                     "missing_frames": missing_frames,
                     "missing_confirm_sec": missing_confirm_sec,
+                    "on_timeout": step_timeout_action,
                     "press_sec": press_sec,
                     "gap_sec": gap_sec,
                 }
@@ -755,6 +767,16 @@ def _normalize_active_clear(payload: dict) -> dict:
         raw.get("cooldown_sec", _ACTIVE_CLEAR_DEFAULTS["cooldown_sec"]),
         "active_clear.cooldown_sec",
     )
+    retry_cooldown_sec = _non_negative_float(
+        raw.get(
+            "active_clear_retry_cooldown_sec",
+            raw.get(
+                "clear_retry_cooldown_sec",
+                _ACTIVE_CLEAR_DEFAULTS["active_clear_retry_cooldown_sec"],
+            ),
+        ),
+        "active_clear.active_clear_retry_cooldown_sec",
+    )
     return {
         "enabled": enabled,
         "attack_key": attack_key,
@@ -762,6 +784,7 @@ def _normalize_active_clear(payload: dict) -> dict:
         "press_sec": press_sec,
         "gap_sec": gap_sec,
         "cooldown_sec": cooldown_sec,
+        "active_clear_retry_cooldown_sec": retry_cooldown_sec,
         "workflow": _normalize_active_clear_workflow(raw),
     }
 
@@ -863,6 +886,13 @@ def normalize_guard_profile(raw: dict | None = None) -> dict:
             item.get("post_clear_strategy", _RULE_DEFAULTS["post_clear_strategy"]),
             f"guards[{key}].post_clear_strategy",
         )
+        retry_cooldown_sec = _non_negative_float(
+            item.get(
+                "active_clear_retry_cooldown_sec",
+                _RULE_DEFAULTS["active_clear_retry_cooldown_sec"],
+            ),
+            f"guards[{key}].active_clear_retry_cooldown_sec",
+        )
         clear_steps = _normalize_clear_steps(
             item.get("clear_steps"), key
         )
@@ -887,6 +917,7 @@ def normalize_guard_profile(raw: dict | None = None) -> dict:
                 "template_paths": template_paths,
                 "clear_before_kill": clear_before_kill,
                 "post_clear_strategy": post_clear_strategy,
+                "active_clear_retry_cooldown_sec": retry_cooldown_sec,
                 "clear_steps": clear_steps,
             }
         )

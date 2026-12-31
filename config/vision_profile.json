@@ -1,5 +1,5 @@
 {
-  "model_path": "D:\\Xmapauto\\moxing\\detect_20261230_154403\\weights\\best.onnx",
+  "model_path": "D:\\Xmapauto\\moxing\\detect_20261231_001902\\weights\\best.onnx",
   "meta_path": "",
   "providers": [
     "DmlExecutionProvider",
@@ -14,7 +14,7 @@
     "intra_op_num_threads": 2
   },
   "imgsz": 800,
-  "conf_threshold": 0.75,
+  "conf_threshold": 0.7,
   "nms_iou": 0.45,
   "max_det": 30,
   "monster_class_ids": [

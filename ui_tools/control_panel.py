@@ -2277,6 +2277,20 @@ class ControlPanel(QtWidgets.QWidget):
         policy_form.addRow(
             "消除后策略", self._guard_clear_post_clear_combo, full=True
         )
+        self._guard_clear_retry_cooldown_spin = self._spin(
+            15.0, 0.0, 600.0, 0.5, 1
+        )
+        self._guard_clear_retry_cooldown_spin.setToolTip(
+            "clear_steps 失败/超时后，同一 guard_key 在冷却期内不再重复启动消除流程"
+        )
+        self._guard_clear_retry_cooldown_spin.valueChanged.connect(
+            self._on_guard_clear_editor_changed
+        )
+        policy_form.addRow(
+            "失败重试冷却（秒）",
+            self._guard_clear_retry_cooldown_spin,
+            full=True,
+        )
         flow_layout.addLayout(policy_form)
 
         preset_row = QtWidgets.QHBoxLayout()
@@ -2678,6 +2692,14 @@ class ControlPanel(QtWidgets.QWidget):
         )
         form.addRow("消失确认时长（秒）", missing_sec)
         controls["missing_confirm_sec"] = missing_sec
+        timeout_action = QtWidgets.QComboBox()
+        timeout_action.addItem("失败并进入冷却", "fail")
+        timeout_action.addItem("超时移交后置策略", "handover")
+        timeout_action.currentIndexChanged.connect(
+            self._on_guard_clear_editor_changed
+        )
+        form.addRow("步骤超时动作", timeout_action)
+        controls["on_timeout"] = timeout_action
         press = self._spin(0.08, 0.001, 10.0, 0.01, 3)
         gap = self._spin(0.25, 0.0, 10.0, 0.01, 2)
         press.valueChanged.connect(self._on_guard_clear_editor_changed)
@@ -2996,6 +3018,10 @@ class ControlPanel(QtWidgets.QWidget):
                 controls["missing_confirm_sec"].setValue(
                     _as_float(step.get("missing_confirm_sec", 0.8), 0.8)
                 )
+                timeout_idx = controls["on_timeout"].findData(
+                    str(step.get("on_timeout", "fail") or "fail")
+                )
+                controls["on_timeout"].setCurrentIndex(max(0, timeout_idx))
                 controls["press_sec"].setValue(
                     _as_float(step.get("press_sec", 0.08), 0.08)
                 )
@@ -3123,6 +3149,9 @@ class ControlPanel(QtWidgets.QWidget):
                 step["missing_confirm_sec"] = float(
                     controls["missing_confirm_sec"].value()
                 )
+                step["on_timeout"] = str(
+                    controls["on_timeout"].currentData() or "fail"
+                )
                 step["press_sec"] = float(controls["press_sec"].value())
                 step["gap_sec"] = float(controls["gap_sec"].value())
             elif stype == "wait":
@@ -3188,6 +3217,7 @@ class ControlPanel(QtWidgets.QWidget):
                 "threshold": 0.75,
                 "missing_frames": 4,
                 "missing_confirm_sec": 0.8,
+                "on_timeout": "fail",
                 "press_sec": 0.08,
                 "gap_sec": 0.25,
             }
@@ -3237,6 +3267,10 @@ class ControlPanel(QtWidgets.QWidget):
             meta["post_clear_strategy"] = str(
                 self._guard_clear_post_clear_combo.currentData() or ""
             )
+            if hasattr(self, "_guard_clear_retry_cooldown_spin"):
+                meta["active_clear_retry_cooldown_sec"] = float(
+                    self._guard_clear_retry_cooldown_spin.value()
+                )
         self._sync_guard_clear_editor_to_model()
         table = self._guard_clear_steps_table
         index = self._guard_clear_step_index
@@ -3527,6 +3561,7 @@ class ControlPanel(QtWidgets.QWidget):
                     "threshold": 0.75,
                     "missing_frames": 4,
                     "missing_confirm_sec": 0.8,
+                    "on_timeout": "fail",
                     "press_sec": 0.08,
                     "gap_sec": 0.25,
                 },
@@ -3725,6 +3760,9 @@ class ControlPanel(QtWidgets.QWidget):
                 meta["post_clear_strategy"] = str(
                     meta.get("post_clear_strategy", "") or ""
                 )
+                meta["active_clear_retry_cooldown_sec"] = _as_float(
+                    meta.get("active_clear_retry_cooldown_sec", 15.0), 15.0
+                )
                 meta["clear_steps"] = [
                     dict(step)
                     for step in (meta.get("clear_steps") or ())
@@ -3758,6 +3796,10 @@ class ControlPanel(QtWidgets.QWidget):
         if hasattr(self, "_guard_clear_post_clear_combo"):
             meta["post_clear_strategy"] = str(
                 self._guard_clear_post_clear_combo.currentData() or ""
+            )
+        if hasattr(self, "_guard_clear_retry_cooldown_spin"):
+            meta["active_clear_retry_cooldown_sec"] = float(
+                self._guard_clear_retry_cooldown_spin.value()
             )
         self._sync_guard_clear_editor_to_model()
 
@@ -3802,6 +3844,13 @@ class ControlPanel(QtWidgets.QWidget):
                 self._guard_clear_before_kill_check.isChecked()
             )
             meta["post_clear_strategy"] = str(combo.currentData() or "")
+            if hasattr(self, "_guard_clear_retry_cooldown_spin"):
+                self._guard_clear_retry_cooldown_spin.setValue(
+                    _as_float(
+                        meta.get("active_clear_retry_cooldown_sec", 15.0),
+                        15.0,
+                    )
+                )
         finally:
             self._guard_clear_loading = False
         self._guard_clear_step_index = -1
@@ -3836,6 +3885,7 @@ class ControlPanel(QtWidgets.QWidget):
                 "template_paths": [],
                 "clear_before_kill": False,
                 "post_clear_strategy": "",
+                "active_clear_retry_cooldown_sec": 15.0,
                 "clear_steps": [],
             }
         )
@@ -3940,6 +3990,10 @@ class ControlPanel(QtWidgets.QWidget):
                     "clear_before_kill": bool(meta.get("clear_before_kill", False)),
                     "post_clear_strategy": str(
                         meta.get("post_clear_strategy", "") or ""
+                    ),
+                    "active_clear_retry_cooldown_sec": float(
+                        meta.get("active_clear_retry_cooldown_sec", 15.0)
+                        or 0.0
                     ),
                     "clear_steps": [
                         dict(step)

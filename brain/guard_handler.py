@@ -62,6 +62,7 @@ class GuardRule:
     template_paths: tuple[str, ...] = ()
     clear_before_kill: bool = False
     post_clear_strategy: str = ""
+    active_clear_retry_cooldown_sec: float = 15.0
     clear_steps: tuple[dict, ...] = ()
 
 
@@ -100,6 +101,9 @@ def _rule_from_dict(item: dict) -> GuardRule:
         template_paths=tuple(str(v) for v in (item.get("template_paths") or ())),
         clear_before_kill=bool(item.get("clear_before_kill", False)),
         post_clear_strategy=str(item.get("post_clear_strategy") or ""),
+        active_clear_retry_cooldown_sec=max(
+            0.0, float(item.get("active_clear_retry_cooldown_sec", 15.0) or 0.0)
+        ),
         clear_steps=tuple(
             dict(step) for step in (item.get("clear_steps") or ())
         ),
@@ -151,6 +155,10 @@ class GuardHandler:
         self._evade_reposition_active = False
         self._rope_evade_active = False
         self._cleared_identities: set[tuple[str, int]] = set()
+        self._clear_retry_cooldown_until: dict[str, float] = {}
+        self._last_seen_targets: dict[str, dict] = {}
+        self._pending_chase: dict[str, dict] = {}
+        self._last_seen_ttl_sec = 60.0
 
     # ---- 只读状态 -------------------------------------------------------
 
@@ -216,6 +224,7 @@ class GuardHandler:
             "last_timeout_action": self.last_timeout_action,
             "last_reason": self._last_decision.reason,
             "rope_evading": bool(self._rope_evade_active),
+            "pending_chase_target": self.pending_chase_target(None, now),
         }
 
     def set_platform_bounds_provider(self, provider) -> None:
@@ -264,6 +273,9 @@ class GuardHandler:
         self._rope_evade_active = False
         self._cooldown_until.clear()
         self._cleared_identities.clear()
+        self._clear_retry_cooldown_until.clear()
+        self._last_seen_targets.clear()
+        self._pending_chase.clear()
         self._last_decision = GuardDecision(False, GuardState.IDLE, "reset", elapsed_sec=0.0)
         self._last_update_at = moment
         self._reset_at = moment
@@ -290,6 +302,7 @@ class GuardHandler:
             world = SimpleNamespace(monsters=list(world))
         self._observe_guard_deaths(world)
         candidates = self._extract_candidates(world)
+        self._remember_last_seen(candidates, world, moment)
         self._prune_cooldowns(moment)
 
         if self._state in (GuardState.IDLE, GuardState.CONFIRMING):
@@ -333,6 +346,24 @@ class GuardHandler:
                 score = float(item.get("score", 0.0) or 0.0)
             except (TypeError, ValueError):
                 continue
+            attackable = bool(item.get("attackable", True))
+            gate_reason = str(item.get("gate_reason") or "")
+            player_source = str(item.get("player_source") or "")
+            # 无玩家锚点时融合层把 dx/dy 填 0 占位并标 no_player_anchor；
+            # 这种候选只能证明“守卫在画面里”，不能当作真实世界坐标去追击/记 last_seen。
+            position_valid = not (
+                gate_reason == "no_player_anchor"
+                or (player_source == "none" and not attackable)
+            )
+            bbox_half_h = 0.0
+            bbox_raw = item.get("bbox")
+            if isinstance(bbox_raw, (list, tuple)) and len(bbox_raw) >= 4:
+                try:
+                    bbox_half_h = max(
+                        0.0, (float(bbox_raw[3]) - float(bbox_raw[1])) * 0.5
+                    )
+                except (TypeError, ValueError):
+                    bbox_half_h = 0.0
             distance_raw = item.get("distance")
             try:
                 distance = (
@@ -364,6 +395,11 @@ class GuardHandler:
                 world_y = float(world_y_raw) if world_y_raw is not None else base_wy - dy
             except (TypeError, ValueError):
                 world_y = base_wy - dy
+            if position_valid:
+                # dy 是相对角色脚底的「怪物框中心」高差，换算世界坐标后要补回半个框高
+                # 才是怪物脚底位置；否则跨平台追击时目标 Y 落在平台上方导致 planner
+                # no_goal，运行时只会原地等/空走。
+                world_y += bbox_half_h
             result.append(
                 {
                     "identity": (key, track_id if track_id > 0 else 0),
@@ -381,6 +417,9 @@ class GuardHandler:
                     "distance": max(0.0, distance),
                     "world_x": world_x,
                     "world_y": world_y,
+                    "attackable": attackable,
+                    "gate_reason": gate_reason,
+                    "position_valid": position_valid,
                     "priority": priority,
                     "rule": rule,
                     "obs_ts": item.get("obs_ts"),
@@ -405,8 +444,6 @@ class GuardHandler:
         目标只是走出识别范围/暂时丢失时不能清标记，否则重新出现会无限重复
         主动消除流程；真正死亡后才允许下一次刷新重新执行消除步骤。
         """
-        if not self._cleared_identities:
-            return
         dead_keys: set[str] = set()
         for collection in ("monsters", "active_guards"):
             for item in getattr(world, collection, None) or ():
@@ -425,6 +462,9 @@ class GuardHandler:
             ]
             for identity in removed:
                 self._cleared_identities.discard(identity)
+            self._clear_retry_cooldown_until.pop(key, None)
+            self._last_seen_targets.pop(key, None)
+            self._pending_chase.pop(key, None)
             if removed:
                 _LOG.log_event(
                     INFO,
@@ -432,6 +472,29 @@ class GuardHandler:
                     "守卫已死亡，清除主动消除完成标记",
                     guard_key=key,
                 )
+
+    def _remember_last_seen(
+        self, candidates: list[dict], world: WorldState, now: float
+    ) -> None:
+        plat_id = getattr(world, "plat_id", None)
+        map_id = getattr(world, "map_id", None)
+        for candidate in candidates:
+            key = str(candidate.get("guard_key") or "")
+            if not key:
+                continue
+            if not bool(candidate.get("position_valid", True)):
+                # 无锚点帧的 dx/dy 是 0 占位，不能覆盖真正最后已知坐标。
+                continue
+            self._last_seen_targets[key] = {
+                "guard_key": key,
+                "track_id": int(candidate.get("track_id", 0) or 0),
+                "display_name": str(candidate.get("display_name") or ""),
+                "world_x": float(candidate.get("world_x", 0.0) or 0.0),
+                "world_y": float(candidate.get("world_y", 0.0) or 0.0),
+                "plat_id": plat_id,
+                "map_id": map_id,
+                "seen_at": float(now),
+            }
 
     def _prune_cooldowns(self, now: float) -> None:
         expired = [key for key, until in self._cooldown_until.items() if now >= until]
@@ -525,6 +588,8 @@ class GuardHandler:
         clear_done = self.is_active_clear_done(
             rule.key, candidate["track_id"]
         )
+        if clear_done:
+            self._pending_chase.pop(rule.key, None)
         if rule.clear_before_kill and rule.clear_steps:
             # clear_before_kill + 步骤流语义就是“先消除再处理”；即使策略列仍是
             # evade，也不能在消除后继续规避/重复消除。
@@ -776,7 +841,12 @@ class GuardHandler:
             else None
         )
         cleared_was_kill = self._strategy_for_state(self._clearing_from) == "kill_priority"
-        if cleared_was_kill:
+        # 配置了 clear_steps 的规则，“消除”由主动消除流程完成时登记；
+        # 击杀途中目标暂时离开视野只是 CLEARING 宽限到期，不能算一次消除。
+        has_step_clear = bool(
+            rule is not None and rule.clear_before_kill and rule.clear_steps
+        )
+        if cleared_was_kill and not has_step_clear:
             self.cleared_count += 1
             self.last_clear_elapsed = elapsed
             self.last_clear_key = key
@@ -788,6 +858,16 @@ class GuardHandler:
                 display_name=rule.display_name if rule else "",
                 elapsed_sec=round(elapsed, 2),
                 timed_out=self._timed_out,
+            )
+        elif has_step_clear:
+            _LOG.log_event(
+                INFO,
+                SOURCE,
+                "守卫目标离开视野",
+                guard_key=key,
+                display_name=rule.display_name if rule else "",
+                strategy=self._strategy_for_state(self._clearing_from),
+                elapsed_sec=round(elapsed, 2),
             )
         else:
             _LOG.log_event(
@@ -831,6 +911,103 @@ class GuardHandler:
         self._evade_reposition_active = False
         self._rope_evade_active = False
 
+    def _schedule_pending_chase(self, guard_key: str, moment: float) -> None:
+        key = str(guard_key or "")
+        if not key:
+            return
+        target = self._last_seen_targets.get(key)
+        if not isinstance(target, dict):
+            return
+        seen_at = float(target.get("seen_at", 0.0) or 0.0)
+        if moment - seen_at > self._last_seen_ttl_sec + 1e-9:
+            return
+        entry = dict(target)
+        entry["recorded_at"] = float(moment)
+        self._pending_chase[key] = entry
+        _LOG.log_event(
+            INFO,
+            SOURCE,
+            "记录消除后待追击目标",
+            guard_key=key,
+            world_x=round(float(entry.get("world_x", 0.0)), 1),
+            world_y=round(float(entry.get("world_y", 0.0)), 1),
+            plat_id=entry.get("plat_id"),
+            seen_age_sec=round(max(0.0, moment - seen_at), 2),
+        )
+
+    def pending_chase_target(
+        self, guard_key: str | None = None, now: float | None = None
+    ) -> dict | None:
+        moment = self._last_update_at if now is None else float(now)
+        for key in list(self._pending_chase.keys()):
+            entry = self._pending_chase.get(key) or {}
+            seen_at = float(entry.get("seen_at", 0.0) or 0.0)
+            if (
+                not self.is_active_clear_done(key, 0)
+                or moment - seen_at > self._last_seen_ttl_sec + 1e-9
+            ):
+                self._pending_chase.pop(key, None)
+        if guard_key is not None:
+            entry = self._pending_chase.get(str(guard_key or ""))
+            return dict(entry) if isinstance(entry, dict) else None
+        if not self._pending_chase:
+            return None
+        latest_key, latest = max(
+            self._pending_chase.items(),
+            key=lambda item: float(item[1].get("seen_at", 0.0) or 0.0),
+        )
+        return dict(latest) if isinstance(latest, dict) else None
+
+    def mark_active_clear_failed(
+        self,
+        guard_key: str,
+        now: float,
+        cooldown_sec: float | None = None,
+    ) -> float:
+        key = str(guard_key or "")
+        if not key:
+            return 0.0
+        if cooldown_sec is None:
+            rule = self._rules.get(key)
+            if rule is not None:
+                cooldown_sec = rule.active_clear_retry_cooldown_sec
+            else:
+                cooldown_sec = float(
+                    (self._profile.get("active_clear") or {}).get(
+                        "active_clear_retry_cooldown_sec", 15.0
+                    )
+                    or 0.0
+                )
+        try:
+            cooldown = max(0.0, float(cooldown_sec))
+        except (TypeError, ValueError):
+            cooldown = 15.0
+        moment = float(now)
+        until = moment + cooldown
+        self._clear_retry_cooldown_until[key] = until
+        _LOG.log_event(
+            INFO,
+            SOURCE,
+            "主动消除失败进入冷却",
+            guard_key=key,
+            cooldown_sec=round(cooldown, 2),
+            cooldown_until=round(until, 2),
+        )
+        return cooldown
+
+    def clear_retry_cooldown_remaining(self, guard_key: str, now: float) -> float:
+        until = self._clear_retry_cooldown_until.get(str(guard_key or ""), 0.0)
+        return max(0.0, float(until) - float(now))
+
+    def can_start_active_clear(self, guard_key: str, now: float) -> bool:
+        key = str(guard_key or "")
+        if not key:
+            return True
+        if self.is_active_clear_done(key, 0):
+            return False
+        until = self._clear_retry_cooldown_until.get(key, 0.0)
+        return float(now) >= float(until) - 1e-9
+
     def is_active_clear_done(self, guard_key: str, track_id: int) -> bool:
         key = str(guard_key or "")
         tid = int(track_id or 0)
@@ -849,23 +1026,44 @@ class GuardHandler:
         key = str(guard_key or "")
         tid = int(track_id or 0)
         moment = self._last_update_at if now is None else float(now)
+        already_done = self.is_active_clear_done(key, tid)
         self._cleared_identities.add((key, tid))
         # 同 guard_key 的 key 级标记，MOT 重新分配 track_id 后也不重复消除。
         self._cleared_identities.add((key, 0))
+        rule_for_key = self._rules.get(key)
+        if rule_for_key is None and self._target is not None:
+            rule_for_key = self._target.get("rule")
+        if not already_done:
+            # “累计消除”只统计真正完成的主动消除流程，不统计击杀途中暂失视野。
+            self.cleared_count += 1
+            self.last_clear_elapsed = self._elapsed(moment)
+            self.last_clear_key = key
+            _LOG.log_event(
+                INFO,
+                SOURCE,
+                "守卫已消除",
+                guard_key=key,
+                display_name=rule_for_key.display_name if rule_for_key else "",
+                track_id=tid,
+                elapsed_sec=round(self.last_clear_elapsed, 2),
+            )
+        effective = self._effective_post_strategy(rule_for_key)
         locked = self._locked_identity
         if locked is None:
+            if effective == "kill_priority":
+                self._schedule_pending_chase(key, moment)
             return False
         locked_key, locked_tid = locked
         exact_match = locked_key == key and locked_tid == tid
         key_only_match = tid <= 0 and locked_key == key
         if not (exact_match or key_only_match):
+            if locked_key != key and effective == "kill_priority":
+                self._schedule_pending_chase(key, moment)
             return False
-        rule = self._rules.get(locked_key)
-        if rule is None and self._target is not None:
-            rule = self._target.get("rule")
-        effective = self._effective_post_strategy(rule)
+        rule = self._rules.get(locked_key) or rule_for_key
         if effective != "kill_priority":
             return False
+        self._pending_chase.pop(key, None)
         self._state = GuardState.ENGAGING_KILL
         self._engaged_at = moment
         self._budget_until = moment + self._max_engage_sec
@@ -987,6 +1185,9 @@ class GuardHandler:
             "distance": float(candidate["distance"]),
             "world_x": float(candidate["world_x"]),
             "world_y": float(candidate["world_y"]),
+            "attackable": bool(candidate.get("attackable", True)),
+            "gate_reason": str(candidate.get("gate_reason") or ""),
+            "position_valid": bool(candidate.get("position_valid", True)),
             "priority": int(candidate["priority"]),
             "guard_priority": int(candidate["priority"]),
             "strategy": strategy,

@@ -164,6 +164,7 @@ class ActiveClearTemplateMatcher:
     def __init__(self, *, image_loader=None) -> None:
         self._image_loader = image_loader if image_loader is not None else self._load_image
         self._templates: dict[str, object | None] = {}
+        self.last_score: float | None = None
 
     @staticmethod
     def _load_image(path: str):
@@ -205,6 +206,7 @@ class ActiveClearTemplateMatcher:
         *,
         threshold: float = 0.75,
     ) -> dict | None:
+        self.last_score = None
         if frame is None or getattr(frame, "size", 0) == 0:
             return None
         template = self._template(template_path)
@@ -224,6 +226,7 @@ class ActiveClearTemplateMatcher:
                 return None
             _, score, _, location = cv2.minMaxLoc(matched)
             score = float(score)
+            self.last_score = score
             if score < float(threshold):
                 return None
             x1 = float(location[0])

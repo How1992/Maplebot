@@ -1,0 +1,18 @@
+{
+  "name": "discover",
+  "description": "Discover the real tools of one authorized MCP server. Retry on failure. Authorized server IDs: mcp.config.plugin.global.trae-remote-official:code-review-report-plugin.review-report, mcp.config.plugin.global.trae-remote-official:deployment.deployment, mcp.config.plugin.global.trae-remote-official:trae-capabilities.trae-capabilities",
+  "arguments": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "DiscoverArgs",
+    "type": "object",
+    "properties": {
+      "server_name": {
+        "description": "Exact server ID from the authorized list in this tool's description.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "server_name"
+    ]
+  }
+}

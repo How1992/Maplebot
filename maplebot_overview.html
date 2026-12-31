@@ -1,0 +1,950 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Maplebot 项目总览 · 目录结构 / 主要模块 / 运行方式</title>
+<style>
+  :root{
+    --bg:#0c1014;
+    --bg2:#11171d;
+    --card:#151d25;
+    --card2:#1a242e;
+    --line:#243240;
+    --text:#dbe6ef;
+    --muted:#8497a8;
+    --accent:#39d98a;
+    --accent2:#4aa3ff;
+    --warn:#f2b544;
+    --l1:#4aa3ff;
+    --l2:#39d98a;
+    --l3:#b98cff;
+    --l4:#ffb547;
+    --l5:#ff7a8a;
+    --l6:#57d9d9;
+    --mono:"Cascadia Code","JetBrains Mono",Consolas,"Courier New",monospace;
+    --sans:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;
+    background:
+      radial-gradient(900px 500px at 12% -8%, rgba(74,163,255,.14), transparent 60%),
+      radial-gradient(800px 480px at 92% 0%, rgba(57,217,138,.10), transparent 55%),
+      var(--bg);
+    color:var(--text);
+    font-family:var(--sans);
+    font-size:15px;
+    line-height:1.75;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:var(--accent2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code{
+    font-family:var(--mono);
+    font-size:.88em;
+    background:#1d2731;
+    border:1px solid var(--line);
+    border-radius:5px;
+    padding:1px 6px;
+    color:#a8e6c4;
+    white-space:nowrap;
+  }
+  pre{
+    font-family:var(--mono);
+    font-size:12.5px;
+    line-height:1.7;
+    background:#0b1116;
+    border:1px solid var(--line);
+    border-radius:10px;
+    padding:16px 18px;
+    overflow-x:auto;
+    margin:0;
+  }
+  pre code{background:none;border:none;padding:0;color:inherit;white-space:pre}
+  .cmt{color:#5d7183}
+  .kw{color:#ff9f6e}
+
+  /* ---------- 顶部 ---------- */
+  header{
+    padding:64px 28px 36px;
+    max-width:1180px;
+    margin:0 auto;
+  }
+  .eyebrow{
+    font-family:var(--mono);
+    font-size:12px;
+    letter-spacing:.22em;
+    text-transform:uppercase;
+    color:var(--accent);
+    margin-bottom:14px;
+  }
+  h1{
+    font-size:clamp(34px,5.2vw,58px);
+    line-height:1.1;
+    margin:0 0 14px;
+    letter-spacing:-.02em;
+  }
+  h1 span{
+    background:linear-gradient(100deg,var(--accent) 0%,var(--accent2) 70%);
+    -webkit-background-clip:text;
+    background-clip:text;
+    color:transparent;
+  }
+  .lede{
+    font-size:17px;
+    color:var(--muted);
+    max-width:76ch;
+    margin:0 0 26px;
+  }
+  .tags{display:flex;flex-wrap:wrap;gap:8px}
+  .tag{
+    font-family:var(--mono);
+    font-size:12px;
+    color:#a9c0d3;
+    border:1px solid var(--line);
+    background:var(--card);
+    border-radius:999px;
+    padding:4px 12px;
+  }
+
+  /* ---------- 统计卡 ---------- */
+  .stats{
+    max-width:1180px;
+    margin:0 auto;
+    padding:0 28px;
+    display:grid;
+    grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
+    gap:14px;
+  }
+  .stat{
+    background:linear-gradient(180deg,var(--card2),var(--card));
+    border:1px solid var(--line);
+    border-radius:12px;
+    padding:16px 18px;
+  }
+  .stat b{
+    display:block;
+    font-family:var(--mono);
+    font-size:26px;
+    color:var(--accent);
+    letter-spacing:-.02em;
+    line-height:1.25;
+  }
+  .stat span{font-size:12.5px;color:var(--muted)}
+
+  /* ---------- 导航 ---------- */
+  nav{
+    position:sticky;
+    top:0;
+    z-index:20;
+    margin-top:36px;
+    backdrop-filter:blur(12px);
+    background:rgba(12,16,20,.86);
+    border-top:1px solid var(--line);
+    border-bottom:1px solid var(--line);
+  }
+  nav .inner{
+    max-width:1180px;
+    margin:0 auto;
+    padding:10px 28px;
+    display:flex;
+    gap:6px;
+    overflow-x:auto;
+    scrollbar-width:none;
+  }
+  nav .inner::-webkit-scrollbar{display:none}
+  nav a{
+    font-size:13px;
+    color:var(--muted);
+    padding:5px 12px;
+    border-radius:999px;
+    white-space:nowrap;
+    border:1px solid transparent;
+  }
+  nav a:hover{
+    color:var(--text);
+    background:var(--card2);
+    border-color:var(--line);
+    text-decoration:none;
+  }
+
+  main{max-width:1180px;margin:0 auto;padding:8px 28px 90px}
+  section{padding-top:56px}
+  h2{
+    font-size:24px;
+    margin:0 0 6px;
+    display:flex;
+    align-items:center;
+    gap:12px;
+    letter-spacing:-.01em;
+  }
+  h2 .num{
+    font-family:var(--mono);
+    font-size:13px;
+    color:var(--accent);
+    border:1px solid rgba(57,217,138,.35);
+    background:rgba(57,217,138,.08);
+    border-radius:6px;
+    padding:2px 8px;
+    flex:none;
+  }
+  .sub{color:var(--muted);margin:0 0 22px;font-size:14px}
+
+  /* ---------- 卡片 / 表格 ---------- */
+  .card{
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:12px;
+    padding:20px 22px;
+  }
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+  table{
+    width:100%;
+    border-collapse:collapse;
+    font-size:13.5px;
+    margin:0;
+  }
+  th,td{
+    text-align:left;
+    padding:10px 12px;
+    border-bottom:1px solid var(--line);
+    vertical-align:top;
+  }
+  th{
+    font-size:12px;
+    letter-spacing:.08em;
+    text-transform:uppercase;
+    color:var(--muted);
+    font-weight:600;
+    background:#121a21;
+    position:sticky;
+    top:53px;
+  }
+  tbody tr:hover{background:#18222c}
+  tbody tr:last-child td{border-bottom:none}
+  td.path{font-family:var(--mono);font-size:12.5px;color:#8fd8b6;white-space:nowrap}
+  td.pathnw{font-family:var(--mono);font-size:12.5px;color:#8fd8b6}
+  .tablewrap{
+    border:1px solid var(--line);
+    border-radius:12px;
+    overflow:hidden;
+    background:var(--card);
+  }
+  .pill{
+    display:inline-block;
+    font-family:var(--mono);
+    font-size:11px;
+    padding:1px 7px;
+    border-radius:5px;
+    border:1px solid var(--line);
+    color:var(--muted);
+    background:#111a22;
+    white-space:nowrap;
+  }
+  .pill.on{color:var(--accent);border-color:rgba(57,217,138,.4);background:rgba(57,217,138,.08)}
+  .pill.off{color:var(--warn);border-color:rgba(242,181,68,.4);background:rgba(242,181,68,.08)}
+
+  /* ---------- 分层流 ---------- */
+  .flow{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch;margin:0 0 18px}
+  .layer{
+    flex:1 1 150px;
+    border-radius:12px;
+    border:1px solid var(--line);
+    background:var(--card2);
+    padding:14px 14px 12px;
+    position:relative;
+    overflow:hidden;
+  }
+  .layer::before{
+    content:"";
+    position:absolute;
+    inset:0 auto 0 0;
+    width:3px;
+    background:var(--c);
+  }
+  .layer h4{
+    margin:0 0 2px;
+    font-size:14.5px;
+    display:flex;
+    align-items:baseline;
+    gap:6px;
+  }
+  .layer h4 i{
+    font-style:normal;
+    font-family:var(--mono);
+    font-size:11px;
+    color:var(--c);
+  }
+  .layer p{margin:0;font-size:12.5px;color:var(--muted);line-height:1.55}
+  .layer .io{
+    font-family:var(--mono);
+    font-size:11px;
+    color:#93b7cf;
+    margin-top:8px;
+    display:block;
+  }
+  .arrowbar{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    font-family:var(--mono);
+    font-size:12.5px;
+    color:#6f8598;
+    border:1px dashed var(--line);
+    border-radius:10px;
+    padding:10px 14px;
+    background:#0e151b;
+    margin-bottom:16px;
+    flex-wrap:wrap;
+  }
+
+  /* ---------- 目录树 ---------- */
+  .tree{border-radius:12px;border:1px solid var(--line);background:#0b1116;padding:20px 22px;overflow-x:auto}
+  .tree pre{border:none;background:none;padding:0;font-size:12.5px}
+  .t-dir{color:#7fc4ff}
+  .t-file{color:#cfe0ee}
+  .t-key{color:var(--accent);font-weight:600}
+  .t-comment{color:#5d7183}
+
+  /* ---------- 运行步骤 ---------- */
+  .step{
+    display:grid;
+    grid-template-columns:38px 1fr;
+    gap:16px;
+    padding:18px 0;
+    border-bottom:1px solid var(--line);
+  }
+  .step:last-child{border-bottom:none}
+  .step .idx{
+    width:32px;height:32px;
+    border-radius:9px;
+    display:grid;place-items:center;
+    font-family:var(--mono);font-size:13px;
+    color:#08110c;
+    background:var(--accent);
+    font-weight:700;
+  }
+  .step h3{margin:2px 0 8px;font-size:16px}
+  .step .note{font-size:13px;color:var(--muted);margin:8px 0 0}
+  .step .note b{color:var(--warn);font-weight:600}
+  .step pre{margin-top:10px}
+
+  .callout{
+    border:1px solid rgba(242,181,68,.3);
+    background:rgba(242,181,68,.07);
+    border-radius:10px;
+    padding:14px 18px;
+    font-size:13.5px;
+    color:#e8d7b4;
+  }
+  .callout b{color:var(--warn)}
+  .callout.blue{
+    border-color:rgba(74,163,255,.3);
+    background:rgba(74,163,255,.07);
+    color:#cfe2f7;
+  }
+  .callout.blue b{color:var(--accent2)}
+
+  ul.tight{margin:10px 0 0;padding-left:20px}
+  ul.tight li{margin:5px 0;font-size:13.5px;color:#bfd0de}
+  ul.tight li code{font-size:12px}
+
+  footer{
+    max-width:1180px;
+    margin:0 auto;
+    padding:26px 28px 60px;
+    border-top:1px solid var(--line);
+    color:#63788a;
+    font-size:12.5px;
+    font-family:var(--mono);
+  }
+  @media (max-width:640px){
+    header{padding:44px 18px 26px}
+    .stats{padding:0 18px}
+    nav .inner{padding:8px 14px}
+    main{padding:8px 18px 60px}
+    footer{padding:22px 18px 50px}
+    th{position:static}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="eyebrow">Maplebot · 项目总览</div>
+  <h1>Maplebot：<span>六层单向数据流</span>的客户端视觉自动化机器人</h1>
+  <p class="lede">
+    一个纯 Python 的桌面自动化工程：从采集卡 / 游戏窗口取画面，做小地图定位与状态估计，
+    在离线编译的地图上做 A* 规划，按「安全 &gt; 事件 &gt; 打怪 &gt; 巡逻」四选一决策，
+    最后由统一仲裁器把按键差量发给串口或 HID。所有阈值都放在 <code>config/*.json</code>，
+    代码里不写死怪物名、坐标与平台 ID。
+  </p>
+  <div class="tags">
+    <span class="tag">Python 3.12.1</span>
+    <span class="tag">PySide6 6.12</span>
+    <span class="tag">OpenCV 4.12</span>
+    <span class="tag">onnxruntime-directml</span>
+    <span class="tag">windows-capture (WGC)</span>
+    <span class="tag">CH9329 串口 HID</span>
+    <span class="tag">Windows only</span>
+  </div>
+</header>
+
+<div class="stats">
+  <div class="stat"><b>≈6.0 万</b><span>生产代码行数（不含 vendor）</span></div>
+  <div class="stat"><b>≈3.3 万</b><span>自测代码行数（37 个 *_self_test.py）</span></div>
+  <div class="stat"><b>6 层</b><span>perception → world → planner → brain → motion → input</span></div>
+  <div class="stat"><b>12 Hz</b><span>UI 只读快照频率（10~15Hz 区间）</span></div>
+</div>
+
+<nav>
+  <div class="inner">
+    <a href="#arch">① 架构与数据流</a>
+    <a href="#tree">② 目录结构</a>
+    <a href="#modules">③ 主要模块</a>
+    <a href="#config">④ 配置与数据</a>
+    <a href="#run">⑤ 怎么跑起来</a>
+    <a href="#tooling">⑥ 自测与工具</a>
+    <a href="#notes">⑦ 注意事项</a>
+  </div>
+</nav>
+
+<main>
+
+<!-- ============ 1 ============ -->
+<section id="arch">
+  <h2><span class="num">01</span>架构与数据流</h2>
+  <p class="sub">
+    <a href="ARCHITECTURE.md">ARCHITECTURE.md</a> 是唯一权威说明。核心约束只有三条：
+    层与层只通过 <code>contracts.py</code> 的结构体传数据；只有 <code>perception/</code> 接触画面、
+    只有 <code>input/</code> 接触键鼠；下游绝不回写上游状态。
+  </p>
+
+  <div class="flow">
+    <div class="layer" style="--c:var(--l1)">
+      <h4><i>L1</i>采集与感知</h4>
+      <p>取帧、小地图解算、OCR 图名、YOLO/CV 人物定位、血条、告警模板</p>
+      <span class="io">→ ObservationPacket</span>
+    </div>
+    <div class="layer" style="--c:var(--l2)">
+      <h4><i>L2</i>世界与状态</h4>
+      <p>滤波去抖、延迟补偿、平台/绳梯归属、人怪相对坐标</p>
+      <span class="io">→ WorldState</span>
+    </div>
+    <div class="layer" style="--c:var(--l3)">
+      <h4><i>L3</i>地图与规划</h4>
+      <p>离线编译平台 + 六类有向边；在线纯函数 A*</p>
+      <span class="io">→ RoutePlan / RouteStep</span>
+    </div>
+    <div class="layer" style="--c:var(--l4)">
+      <h4><i>L4</i>行为决策</h4>
+      <p>同一时刻只允许一个模块掌权，产出唯一目标点</p>
+      <span class="io">→ KeyRequest(优先级)</span>
+    </div>
+    <div class="layer" style="--c:var(--l5)">
+      <h4><i>L5</i>运动执行</h4>
+      <p>把 RouteStep 一步步走稳，异常动作兜底、击退守卫</p>
+      <span class="io">→ KeyRequest(NAV)</span>
+    </div>
+    <div class="layer" style="--c:var(--l6)">
+      <h4><i>L6</i>键鼠仲裁</h4>
+      <p>优先级仲裁、原子差量发包、急停全松</p>
+      <span class="io">→ desired_keys → 硬件</span>
+    </div>
+  </div>
+
+  <div class="arrowbar">
+    <span>画面 / 采集卡 / WGC</span><span>→</span>
+    <span style="color:#7fc4ff">perception</span><span>→</span>
+    <span style="color:#39d98a">world</span><span>→</span>
+    <span style="color:#b98cff">planner</span><span>→</span>
+    <span style="color:#ffb547">motion</span><span>→</span>
+    <span style="color:#57d9d9">input</span><span>→</span>
+    <span>硬件</span>
+    <span style="color:#5d7183">（正文主线：brain 选意图，planner/motion 只负责落地）</span>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">按键优先级（<code>contracts.py</code>）</h3>
+      <table>
+        <tbody>
+          <tr><td class="path">EMERGENCY</td><td>100</td><td>急停：全松，特权通道</td></tr>
+          <tr><td class="path">OVERRIDE</td><td>90</td><td>外部接管租约（人工接手）</td></tr>
+          <tr><td class="path">SAFETY</td><td>80</td><td>死亡 / 测谎 / 掉线 / 血条遮挡</td></tr>
+          <tr><td class="path">EVENT</td><td>70</td><td>红点避人 / 符文 / 高价值掉落</td></tr>
+          <tr><td class="path">COMBAT</td><td>50</td><td>打怪与技能</td></tr>
+          <tr><td class="path">NAV</td><td>20</td><td>寻路与移动</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">线程与只读边界</h3>
+      <ul class="tight">
+        <li>采集 + 感知 + 状态估计 + 决策 + 发包都在<b>同一条感知线程</b>里，控制节拍跟观测节拍对齐。</li>
+        <li>Qt UI（HUD + 控制面板）在<b>主线程</b>，只读 10~15Hz 的 <code>UIStateSnapshot</code>。</li>
+        <li>UI → 引擎只有一个入口：<code>ui_tools/commands.py</code> 的 <code>CommandInbox</code> 有界队列，<code>tick()</code> 内单消费者串行执行。</li>
+        <li>UI 保存配置用临时文件 + <code>os.replace</code> 原子写，再 post 一条 <code>reload_*</code> 热重载。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 2 ============ -->
+<section id="tree">
+  <h2><span class="num">02</span>目录结构</h2>
+  <p class="sub">根目录是「组合根 + 契约 + 横切基础设施」，业务按六层分包。</p>
+
+  <div class="tree"><pre>
+Maplebot/
+├── <span class="t-key t-file">runtime.py</span>          <span class="t-comment"># 9169 行：主循环（感知→决策→寻路→运动→仲裁→硬件）+ CLI 入口</span>
+├── <span class="t-key t-file">engine.py</span>           <span class="t-comment"># 808 行：感知组合根，把 L1/L2 串起来并发布只读快照</span>
+├── <span class="t-key t-file">contracts.py</span>        <span class="t-comment"># 266 行：跨层唯一数据契约（ObservationPacket / WorldState / KeyRequest…）</span>
+├── <span class="t-file">logbus.py</span>           <span class="t-comment"># 横切：日志总线（引擎写 / UI 增量读 / 可选落盘）</span>
+├── <span class="t-file">mode_profile.py</span>     <span class="t-comment"># 单机 / 双机运行模式 + 按模式隔离的物理标定</span>
+├── <span class="t-file">mobility_profile.py</span> <span class="t-comment"># 机动能力（瞬移/跳跃）配置加载</span>
+├── <span class="t-file">guard_profile.py</span>    <span class="t-comment"># 防挂机怪物守卫配置加载与校验</span>
+├── <span class="t-file">teleport_policy.py</span>  <span class="t-comment"># 法师瞬移纯逻辑策略（Navigator 与 Combat 共用同一口径）</span>
+├── <span class="t-file">check_vendor.py</span>     <span class="t-comment"># 校验 vendor 基线：文件完整性 + sha256 + 可导入性</span>
+├── <span class="t-file">ARCHITECTURE.md</span>    <span class="t-comment"># 六层职责、单向数据流、各项安全机制的设计说明</span>
+│
+├── <span class="t-dir">perception/</span>   <span class="t-comment"># L1 采集与多路感知（唯一允许碰画面的层）</span>
+├── <span class="t-dir">world/</span>        <span class="t-comment"># L2 世界与状态估计（滤波、延迟补偿、平台/绳梯归属）</span>
+├── <span class="t-dir">planner/</span>      <span class="t-comment"># L3 离线地图编译 + 在线 A*（纯函数，无 IO）</span>
+├── <span class="t-dir">brain/</span>        <span class="t-comment"># L4 行为决策（安全/重连/事件/打怪/巡逻/Buff/看门狗）</span>
+├── <span class="t-dir">motion/</span>       <span class="t-comment"># L5 运动执行（Navigator / 角色动作 / 击退守卫）</span>
+├── <span class="t-dir">input/</span>        <span class="t-comment"># L6 键鼠仲裁与硬件驱动（唯一允许碰键鼠的层）</span>
+├── <span class="t-dir">ui_tools/</span>     <span class="t-comment"># Qt HUD / 控制面板 / 标定 / 回放 / MCP 诊断服务</span>
+├── <span class="t-dir">vendor/</span>       <span class="t-comment"># 上游人物定位源码基线（以 adapter 形式被 perception 消费）</span>
+├── <span class="t-dir">config/</span>       <span class="t-comment"># 全部可调参数（JSON，面板可直接改并热重载）</span>
+├── <span class="t-dir">data/</span>         <span class="t-comment"># client 地图素材 / maps 原始图 / compiled 编译产物 / spawns / skills</span>
+├── <span class="t-dir">assets/</span>       <span class="t-comment"># 人物模板、告警模板、小地图素材等识别资源</span>
+├── <span class="t-dir">logs/</span>         <span class="t-comment"># 运行日志 maplebot_*.log + 现场回放 logs/replays/*.jsonl</span>
+├── <span class="t-dir">tools/</span>        <span class="t-comment"># 零散工具（qa_mem_probe.py 内存探针）</span>
+└── <span class="t-dir">.venv/</span>        <span class="t-comment"># 自带虚拟环境（Python 3.12.1，依赖已装好）</span>
+  </pre></div>
+
+  <div class="tablewrap" style="margin-top:18px">
+    <table>
+      <thead><tr><th style="width:150px">目录</th><th style="width:90px">层</th><th>职责</th><th style="width:200px">输出契约</th></tr></thead>
+      <tbody>
+        <tr><td class="path">perception/</td><td><span class="pill">L1</span></td><td>取帧、提坐标、打单调时间戳；严禁做业务决策</td><td class="pathnw">ObservationPacket</td></tr>
+        <tr><td class="path">world/</td><td><span class="pill">L2</span></td><td>滤波去抖、延迟补偿、平台与绳梯归属、人怪相对坐标</td><td class="pathnw">WorldState</td></tr>
+        <tr><td class="path">planner/</td><td><span class="pill">L3</span></td><td>离线编译地图与六类有向边；在线纯函数 A*</td><td class="pathnw">RoutePlan</td></tr>
+        <tr><td class="path">brain/</td><td><span class="pill">L4</span></td><td>Safety &gt; Event &gt; Combat &gt; Patrol，同一时刻只一个掌权</td><td class="pathnw">目标点 / KeyRequest</td></tr>
+        <tr><td class="path">motion/</td><td><span class="pill">L5</span></td><td>把 RouteStep 一步步走稳，异常动作兜底</td><td class="pathnw">KeyRequest(NAV)</td></tr>
+        <tr><td class="path">input/</td><td><span class="pill">L6</span></td><td>优先级仲裁、原子差量发包、急停全松</td><td class="pathnw">desired_keys → 硬件</td></tr>
+        <tr><td class="path">ui_tools/</td><td><span class="pill off">旁路</span></td><td>只读快照 + 原子写配置 + 异步指令队列，绝不 import runtime/engine</td><td class="pathnw">UIStateSnapshot 消费</td></tr>
+        <tr><td class="path">vendor/</td><td><span class="pill off">外部</span></td><td>人物定位源码基线，内部命名不进入本工程契约</td><td class="pathnw">adapter 调用</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 3 ============ -->
+<section id="modules">
+  <h2><span class="num">03</span>主要模块</h2>
+  <p class="sub">按层列出「看哪个文件能看懂什么」。文件名即职责，绝大多数文件顶部有设计说明。</p>
+
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th style="width:70px">层</th><th style="width:300px">关键文件</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="pill" style="color:#7fc4ff;border-color:rgba(74,163,255,.4)">L1</span></td>
+          <td class="pathnw">perception/pump.py</td>
+          <td>感知泵：单条视觉线程内完成取帧 → 小地图 → OCR → 状态估计 → 平台归属 → 发布快照</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">perception/capture_source.py</td>
+          <td>采集源抽象：采集卡（dshow）与 WGC 窗口抓取，带窗口几何自动定位与重试</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">perception/minimap.py<br>perception/minimap_geometry.py</td>
+          <td>小地图视口段解算（模板匹配求卷轴 offset）+ 像素↔世界坐标换算</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">perception/cv_player.py<br>perception/vision.py<br>perception/interframe_bridge.py</td>
+          <td>人物定位：模板/特征 + YOLO 适配层 + 光流帧间桥接（渲染连续性与攻击判定解耦）</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">perception/map_name.py<br>perception/status_bar.py<br>perception/alerts.py<br>perception/rune.py</td>
+          <td>地图名 OCR、HP/MP 快慢双通道、告警模板（死亡/测谎/掉线）、符文小地图模板检测</td>
+        </tr>
+        <tr>
+          <td><span class="pill" style="color:#39d98a;border-color:rgba(57,217,138,.4)">L2</span></td>
+          <td class="pathnw">world/state_estimator.py</td>
+          <td>运动学状态估计：raw → 滤波后的 wx/wy/vx/vy 与延迟补偿坐标 eff_x</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">world/platform.py</td>
+          <td>平台 / 绳梯归属状态机（粘滞、挂绳两帧确认、换图重归属）</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">world/monster_fusion.py<br>world/monster_tracker.py<br>world/targeting.py</td>
+          <td>多源怪物框融合、MOT 跟踪、目标选择与攻击范围判定</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">world/exp_tracker.py<br>world/phantom_filter.py</td>
+          <td>EXP OCR 收益统计；幻影/误检过滤</td>
+        </tr>
+        <tr>
+          <td><span class="pill" style="color:#b98cff;border-color:rgba(185,140,255,.4)">L3</span></td>
+          <td class="pathnw">planner/map_compiler.py</td>
+          <td>离线编译：平台提取 + 六类有向边（含 ↓+跳 下跳），产物落 <code>data/compiled</code></td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">planner/path_planner.py<br>planner/topology_cache.py</td>
+          <td>在线纯函数 A*（支持禁用危险边）+ 按配置签名自动重建的拓扑缓存</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">planner/map_import.py<br>planner/skill_catalog.py<br>planner/spawn_waypoints.py<br>planner/bundle_lite/</td>
+          <td>地图导入、技能目录、刷怪点→航点生成、WZ 资源解析</td>
+        </tr>
+        <tr>
+          <td><span class="pill" style="color:#ffb547;border-color:rgba(255,181,71,.4)">L4</span></td>
+          <td class="pathnw">brain/brain.py</td>
+          <td>决策仲裁：按优先级选出唯一掌权模块，产出 BattleDecision / KeyRequest</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">brain/safety.py<br>brain/reconnect.py</td>
+          <td>安全锁（死亡/测谎/掉线/血条遮挡，两帧确认）与断线重连步骤机</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">brain/event.py<br>brain/combat.py<br>brain/patrol.py</td>
+          <td>红点避人/符文/掉落拾取；打怪与技能编排；航点巡逻</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">brain/buff.py<br>brain/watchdog.py<br>brain/override_guard.py<br>brain/skills.py<br>brain/guard_handler.py</td>
+          <td>Buff 安全窗口续杯、软卡死/心跳看门狗、外部接管租约、技能解析、怪物守卫</td>
+        </tr>
+        <tr>
+          <td><span class="pill" style="color:#ff7a8a;border-color:rgba(255,122,138,.4)">L5</span></td>
+          <td class="pathnw">motion/navigator.py</td>
+          <td>消费 RouteStep：走位、跳跃、下跳、爬绳、瞬移，输出 NAV 键请求</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">motion/character_actions.py<br>motion/knockback.py</td>
+          <td>角色动作原语；击退守卫（位置/速度突变时暂停判定与重规划）</td>
+        </tr>
+        <tr>
+          <td><span class="pill" style="color:#57d9d9;border-color:rgba(87,217,217,.4)">L6</span></td>
+          <td class="pathnw">input/arbiter.py</td>
+          <td>命令行唯一出口：优先级仲裁、原子差量、<code>emergency_stop()</code> 全松</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">input/input_service.py<br>input/transport_hid.py<br>input/transport_sendinput.py</td>
+          <td>差量发包服务 + 两条硬件通道（CH9329 串口 / SendInput）</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">input/keymap.py<br>input/hotkey.py<br>input/manual_control.py</td>
+          <td>键名归一化；F12 全局急停热键（被占用时退 Ctrl+F12）；HUD 人工接管</td>
+        </tr>
+        <tr>
+          <td><span class="pill off">UI</span></td>
+          <td class="pathnw">ui_tools/hud.py<br>ui_tools/control_panel.py</td>
+          <td>拓扑 HUD（平台/绳梯/边/视野叠加）+ 五业务 Tab 配置面板与物理标定页</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">ui_tools/commands.py<br>ui_tools/config_io.py</td>
+          <td>唯一 UI→引擎指令通道（有界队列）；JSON 原子读写</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">ui_tools/calibration.py<br>ui_tools/measure_physics.py</td>
+          <td>物理半自动标定状态机（跑速/obs_lag/跳跃/重力）</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">ui_tools/mcp_server.py<br>ui_tools/mcp_bridge.py</td>
+          <td>MCP 诊断服务（127.0.0.1:8765，只读快照 + 白名单指令），供 AI 客户端接入</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td class="pathnw">ui_tools/replay.py<br>ui_tools/recording.py</td>
+          <td>现场 .jsonl 录制与离线回放（不启动引擎、不碰游戏）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 4 ============ -->
+<section id="config">
+  <h2><span class="num">04</span>配置与数据</h2>
+  <p class="sub">
+    工程里没有硬编码的怪物名 / 坐标 / 平台 ID，全部来自 <code>config/</code> 与 <code>data/</code>。
+    面板保存即为原子写 JSON，能在热重载边界内的立刻生效。
+  </p>
+
+  <div class="grid2">
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">config/ 关键文件</h3>
+      <table>
+        <tbody>
+          <tr><td class="pathnw">hardware_profile.json</td><td>运行模式（single/dual）、串口 COM3、波特率、窗口标题</td></tr>
+          <tr><td class="pathnw">capture_profile.json</td><td>采集分辨率 1920×1080、ROI 1366×768、后端 dshow</td></tr>
+          <tr><td class="pathnw">physics_profile.json</td><td>obs_lag、跑速、跳跃/重力标定值</td></tr>
+          <tr><td class="pathnw">mode_profiles/</td><td>单机独立标定覆盖层 <code>single.json</code> → 生成 <code>active_single.json</code></td></tr>
+          <tr><td class="pathnw">character_profile.json</td><td>职业与机动能力（当前：牧师 230 + 瞬移）</td></tr>
+          <tr><td class="pathnw">combat_profile.json</td><td>打怪与技能编排</td></tr>
+          <tr><td class="pathnw">safety_profile.json</td><td>安全阈值、重连步骤、告警宽限</td></tr>
+          <tr><td class="pathnw">event_profile.json</td><td>红点/符文/高价值掉落策略</td></tr>
+          <tr><td class="pathnw">watchdog_profile.json</td><td>软卡死判定、脱困次数、心跳兜底</td></tr>
+          <tr><td class="pathnw">buff_profile.json</td><td>Buff 续杯安全窗口与冷却</td></tr>
+          <tr><td class="pathnw">guard_profile.json</td><td>防挂机怪物守卫规则</td></tr>
+          <tr><td class="pathnw">vision_profile.json</td><td>YOLO 模型、掉落类别、符文模板</td></tr>
+          <tr><td class="pathnw">waypoints.json</td><td>按 map_id 分组的巡逻航点（<code>plat_id</code> + <code>x</code>）</td></tr>
+          <tr><td class="pathnw">edge_blacklist.json</td><td>按 map_id 禁用危险有向边，A* 直接跳过</td></tr>
+          <tr><td class="pathnw">mcp_profile.json</td><td>MCP 服务开关/端口 8765/token</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">data/ 与资源</h3>
+      <ul class="tight">
+        <li><code>data/client/</code>：客户端导出的地图素材（<code>catalog.json</code>、<code>local_maps.json</code>、2213 张 <code>minimap_images</code>）。</li>
+        <li><code>data/maps/</code>：地图原始 JSON 输入（3097 个）。</li>
+        <li><code>data/compiled/</code>：<code>map_compiler</code> 的编译产物（53 张图，平台 + 六类有向边），HUD 与 A* 都读它。</li>
+        <li><code>data/spawns/</code>（1959 个刷怪点文件）、<code>data/skills/</code>：刷怪点与技能目录。</li>
+        <li><code>data/manifest.json</code>：素材清单（路径 + 字节数 + sha256）。</li>
+        <li><code>assets/templates/</code>：人物模板集与标定参数（<code>player_*.png</code> / <code>player_profile.json</code>）。</li>
+        <li><code>logs/</code>：<code>maplebot_*.log</code> 运行日志、<code>logs/replays/*.jsonl</code> 现场片段。</li>
+      </ul>
+      <div class="callout blue" style="margin-top:14px">
+        <b>热重载边界：</b>打怪/技能、安全阈值、事件、航点、禁用边保存后即时生效；
+        YOLO 模型、采集卡、状态栏 ROI、告警模板、硬件串口/接管端口要下次启动才生效（面板上有标注）。
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 5 ============ -->
+<section id="run">
+  <h2><span class="num">05</span>怎么把项目跑起来</h2>
+  <p class="sub">
+    只有 Windows 能跑（依赖 WGC 抓屏、RegisterHotKey、串口）。仓库已带 <code>.venv</code>，
+    依赖都装在里面了，直接用它的解释器即可。
+  </p>
+
+  <div class="card">
+    <div class="step">
+      <div class="idx">1</div>
+      <div>
+        <h3>进入项目并用自带虚拟环境</h3>
+        <pre><code><span class="kw">cd</span> P:\trae\Maplebot
+.\.venv\Scripts\python.exe -V
+<span class="cmt"># Python 3.12.1</span></code></pre>
+        <p class="note">
+          仓库<b>没有 requirements.txt</b>，依赖已在 <code>.venv</code> 里：
+          PySide6、opencv-python、numpy、onnxruntime-directml、windows-capture、
+          pyserial、rapidocr-onnxruntime、shapely、pyclipper、comtypes、psutil、PyYAML。
+          换机器时按这份清单 <code>pip install</code> 即可。
+        </p>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="idx">2</div>
+      <div>
+        <h3>先跑一遍离线自测（不需要游戏）</h3>
+        <pre><code>.\.venv\Scripts\python.exe -m world.self_test
+.\.venv\Scripts\python.exe -m perception.self_test
+.\.venv\Scripts\python.exe -m planner.self_test
+.\.venv\Scripts\python.exe -m brain.self_test
+.\.venv\Scripts\python.exe -m motion.self_test
+.\.venv\Scripts\python.exe -m ui_tools.self_test
+.\.venv\Scripts\python.exe check_vendor.py        <span class="cmt"># 校验 vendor 基线</span></code></pre>
+        <p class="note">全部输出 <code>[PASS]</code> 即环境正常。<b>input/self_test.py</b> 含真实发键用例，要在交互式终端跑（非交互会 EOF 报错）。</p>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="idx">3</div>
+      <div>
+        <h3>确认模式与硬件配置</h3>
+        <p style="margin:0 0 6px;font-size:13.5px;color:#bfd0de">
+          <code>config/hardware_profile.json</code> 决定 <code>--mode auto</code> 解析成哪种链路：
+        </p>
+        <pre><code>{
+  <span class="kw">"mode"</span>: "single",              <span class="cmt">// single = 本机窗口 WGC + SendInput；dual = 采集卡 + CH9329 串口</span>
+  <span class="kw">"transport"</span>: "ch9329",
+  <span class="kw">"port"</span>: "COM3",
+  <span class="kw">"baudrate"</span>: 115200,
+  <span class="kw">"single_window_title"</span>: "北斗"
+}</code></pre>
+        <p class="note">单机模式下 <code>transport</code> 会自动切成 <code>sendinput</code>；串口/窗口改动只在下次启动生效。</p>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="idx">4</div>
+      <div>
+        <h3>启动主程序（同时打开 HUD 与控制面板）</h3>
+        <pre><code><span class="cmt"># 默认进入待命：面板上点「恢复运行」才开始巡逻/打怪</span>
+.\.venv\Scripts\python.exe runtime.py --hud
+
+<span class="cmt"># 联调最安全的跑法：立即开跑 + 不真发包 + 60 秒自动收工</span>
+.\.venv\Scripts\python.exe runtime.py --hud --autostart --dry --seconds 60
+
+<span class="cmt"># 只跑图不打怪（关掉 Combat 抢占）</span>
+.\.venv\Scripts\python.exe runtime.py --hud --no-combat
+
+<span class="cmt"># 无显示器环境（自检/截图）</span>
+.\.venv\Scripts\python.exe runtime.py --offscreen --seconds 10</code></pre>
+        <p class="note">启动后会打印一行 <code>[run] mode=… source=… transport=… obs_lag=… 航点=N 个</code>，用来自查链路。</p>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="idx">5</div>
+      <div>
+        <h3>在面板里收尾</h3>
+        <ul class="tight">
+          <li>右侧五个 Tab 改配置 → 保存即热重载（边界见上一节）。</li>
+          <li>标定页跑一次物理标定，结果写入 <code>physics_profile.json</code>（单机写入 <code>mode_profiles/single.json</code>）后重建导航。</li>
+          <li><b>F12</b> 全局急停（被占用时自动退到 <b>Ctrl+F12</b>），急停会全松并清空当前路线。</li>
+          <li>关掉 HUD 窗口即请求退出，现场片段存到 <code>logs/replays</code>。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <h3 style="margin:30px 0 10px;font-size:16px">常用启动参数</h3>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th style="width:230px">参数</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td class="pathnw">--hud</td><td>同步打开只读 HUD 与控制面板（日常都用这个）</td></tr>
+        <tr><td class="pathnw">--autostart</td><td>启动后立即巡逻/打怪；不加则进入待命，等面板「恢复运行」</td></tr>
+        <tr><td class="pathnw">--dry</td><td>硬件空跑：不真正发包，纯联调</td></tr>
+        <tr><td class="pathnw">--seconds N</td><td>跑 N 秒自动收工（0 = 一直跑）</td></tr>
+        <tr><td class="pathnw">--mode auto|dual|single</td><td>运行模式，auto 取 <code>hardware_profile.mode</code></td></tr>
+        <tr><td class="pathnw">--source auto|card|wgc</td><td>采集源：采集卡 / WGC 窗口抓取</td></tr>
+        <tr><td class="pathnw">--transport auto|ch9329|sendinput</td><td>发键通道</td></tr>
+        <tr><td class="pathnw">--map-id N</td><td>预绑定地图（OCR 失败时兜底）</td></tr>
+        <tr><td class="pathnw">--no-vision / --no-cv</td><td>关 YOLO 适配层 / 关 CV 人物定位（缺模板本来就会降级）</td></tr>
+        <tr><td class="pathnw">--no-combat</td><td>只跑图不打怪</td></tr>
+        <tr><td class="pathnw">--no-safety / --no-event / --no-watchdog / --no-buff</td><td>逐项关闭安全锁、地图事件、看门狗、Buff</td></tr>
+        <tr><td class="pathnw">--no-override / --no-mcp / --no-shm</td><td>关外部接管服务、MCP 诊断服务、共享内存输出</td></tr>
+        <tr><td class="pathnw">--no-hotkey</td><td>不注册 F12 / Ctrl+F12 急停热键</td></tr>
+        <tr><td class="pathnw">--offscreen</td><td>无显示器环境（自检用，设 <code>QT_QPA_PLATFORM=offscreen</code>）</td></tr>
+        <tr><td class="pathnw">--waypoints / --profile / --combat-profile …</td><td>覆盖航点与各类 profile 路径</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 6 ============ -->
+<section id="tooling">
+  <h2><span class="num">06</span>自测与配套工具</h2>
+  <p class="sub">工程把「不依赖游戏实机」的验证都做成了可直接运行的模块，共 37 个 <code>*_self_test.py</code>。</p>
+
+  <div class="grid2">
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">离线回放现场片段</h3>
+      <pre><code>.\.venv\Scripts\python.exe -m ui_tools.replay logs/replays/211041300_20261230_234653_hud_closed.jsonl</code></pre>
+      <p class="note" style="font-size:12.5px;color:var(--muted)">
+        复用 HUD 画布，空格播放、左右键单帧步进；不启动引擎、不碰游戏与硬件。
+      </p>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">离线查看/重建地图编译产物</h3>
+      <pre><code>.\.venv\Scripts\python.exe -m planner.map_compiler --map-id 100000203
+.\.venv\Scripts\python.exe -m planner.map_compiler --all
+.\.venv\Scripts\python.exe -m ui_tools.hud --offline-map-id 100000203</code></pre>
+      <p class="note" style="font-size:12.5px;color:var(--muted)">
+        <code>--no-write</code> 只打印统计；<code>ui_tools.hud</code> 可脱离引擎单独查看拓扑与六类边。
+      </p>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">MCP 诊断服务</h3>
+      <p style="margin:0;font-size:13.5px;color:#bfd0de">
+        <code>runtime.py --hud</code> 启动后默认在 <code>127.0.0.1:8765</code> 开一个 MCP（Streamable HTTP）服务，
+        让 AI 客户端只读快照/日志，或投递白名单指令（与面板同一条 <code>CommandInbox</code> 通道）。
+        不需要时加 <code>--no-mcp</code>。
+      </p>
+      <pre style="margin-top:10px"><code><span class="cmt"># stdio 客户端可经 bridge 代理</span>
+.\.venv\Scripts\python.exe -m ui_tools.mcp_bridge</code></pre>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">其它</h3>
+      <ul class="tight">
+        <li><code>python check_vendor.py</code>：校验 vendor 基线文件与 sha256。</li>
+        <li><code>python tools/qa_mem_probe.py</code>：内存探针。</li>
+        <li><code>python -m ui_tools.measure_physics</code>：单独量测链路/物理参数。</li>
+        <li>各层 <code>self_test.py</code> 里带层级守卫断言（例如 world 层不允许 import cv2 / input）。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 7 ============ -->
+<section id="notes">
+  <h2><span class="num">07</span>上机前的注意事项</h2>
+
+  <div class="grid2">
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">默认不会自己动</h3>
+      <ul class="tight">
+        <li>不加 <code>--autostart</code> 就停在待命状态，必须在面板点「恢复运行」。</li>
+        <li>急停（F12）后会保留真实暂停原因，恢复后 1.5s 未解除会提示「恢复未生效」。</li>
+        <li>先 <code>--dry</code> 空跑确认拓扑、航点、定位都对，再接真实发键。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">缺数据时的降级行为</h3>
+      <ul class="tight">
+        <li>没有告警模板 → 不产生对应告警，安全模块永不误触发。</li>
+        <li>没有符文模板 → <code>rune_pos=None</code>，事件自然降级。</li>
+        <li>当前地图没配航点 → 先按 <code>spawn_profile</code> 从 <code>data/spawns</code> 自动生成，仍无则 <code>no_waypoint</code> 停手。</li>
+        <li>单机未做独立标定 → 启动时 warn，暂时沿用共享 <code>obs_lag</code>。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">排错入口</h3>
+      <ul class="tight">
+        <li>控制台输出 <code>[run] …</code> 自查链路：模式 / 采集源 / 发键通道 / obs_lag / 航点数。</li>
+        <li><code>logs/maplebot_&lt;时间&gt;.log</code> 运行日志；<code>logs/combat_trace.log</code>、<code>player_trace.log</code> 专项轨迹。</li>
+        <li>HUD 顶栏看 <code>map_id / ready / measurement_step_px</code> 与耗时；快照过期会显式提示。</li>
+        <li>回放 <code>logs/replays/*.jsonl</code> 复现现场。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px">改动代码时的红线</h3>
+      <ul class="tight">
+        <li><code>world/ planner/ motion/ brain/</code> 不得 import 截图库与硬件 IO 库。</li>
+        <li>层间只通过 <code>contracts.py</code> 的结构体传递数据，禁止逆流回写。</li>
+        <li>UI 线程严禁直接调用 <code>Navigator</code> / <code>StateEstimator</code> / <code>InputService</code>。</li>
+        <li>不写死怪物名、坐标、平台 ID——全部进配置。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  Maplebot · 本页由代码与 ARCHITECTURE.md 实测整理 · 生产代码 ≈6.0 万行 / 自测 ≈3.3 万行 / Python 3.12 + PySide6
+</footer>
+
+</body>
+</html>

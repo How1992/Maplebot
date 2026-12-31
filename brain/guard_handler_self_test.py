@@ -1181,6 +1181,7 @@ def guard_profile_rope_and_active_clear_validation() -> str:
         "press_sec": 0.08,
         "gap_sec": 0.25,
         "cooldown_sec": 15.0,
+        "active_clear_retry_cooldown_sec": 15.0,
         "workflow": {
             "enabled": False,
             "targets_by_map": {},
@@ -2348,6 +2349,8 @@ def guard_clear_done_sticky_across_track_loss() -> str:
     # 策略列是 evade / 消除后策略继承：有效语义仍应默认消除后优先击杀
     if handler.mark_active_clear_done("guard_shield", 1, 0.1) is not True:
         raise AssertionError("clear_before_kill+clear_steps 完成应默认移交击杀")
+    if handler.cleared_count != 1:
+        raise AssertionError(f"主动消除完成应累计消除 1 次: {handler.cleared_count}")
     if handler.state != GuardState.ENGAGING_KILL:
         raise AssertionError(f"消除完成应切入 ENGAGING_KILL: {handler.state}")
     # 目标暂时消失但仍在宽限期内回来：不能退回 ALERT_PAUSED
@@ -2364,6 +2367,10 @@ def guard_clear_done_sticky_across_track_loss() -> str:
     handler.update(_world([]), 0.8)
     if handler.state != GuardState.IDLE or handler._locked_identity is not None:
         raise AssertionError("离开视野超过宽限期后应清空当前锁")
+    if handler.cleared_count != 1:
+        raise AssertionError(
+            f"击杀途中离开视野不得增加累计消除次数: {handler.cleared_count}"
+        )
     guard2 = _guard("guard_shield", track_id=2, dx=70.0)
     if not handler.is_active_clear_done("guard_shield", 2):
         raise AssertionError("MOT 新 track_id 应视为同一 guard_key 已完成消除")
@@ -2388,7 +2395,149 @@ def guard_clear_done_sticky_across_track_loss() -> str:
         raise AssertionError(
             f"新刷新守卫应重新等待消除步骤: {fresh.state}"
         )
-    return "消除完成标记跨 track_id/暂失视野保持，重现直接击杀；仅在 dying/dead 或复位后重置"
+    handler.mark_active_clear_done("guard_shield", 3, 1.6)
+    if handler.cleared_count != 2:
+        raise AssertionError(
+            f"新刷新守卫完成消除后累计次数应 +1: {handler.cleared_count}"
+        )
+    return "消除完成标记跨 track_id/暂失视野保持，重现直接击杀；仅在 dying/dead 或复位后重置；暂失视野不虚增累计消除"
+
+
+def guard_last_seen_pending_chase_after_lock_cleared() -> str:
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        clear_grace_sec=0.2,
+        active_clear={"enabled": False},
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="evade",
+                clear_before_kill=True,
+                post_clear_strategy="",
+                clear_steps=[
+                    {
+                        "type": "press_key",
+                        "timeout_sec": 1.0,
+                        "key": "a",
+                        "press_sec": 0.08,
+                        "gap_sec": 0.25,
+                    }
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+    handler = GuardHandler(profile=profile)
+    guard1 = _guard("guard_shield", track_id=1, dx=80.0)
+    handler.update(_world([guard1], wx=1000.0, plat_id=1), 0.0)
+    expected_x = handler._last_seen_targets["guard_shield"]["world_x"]
+    if abs(expected_x - 1080.0) > 1e-6:
+        raise AssertionError(f"last_seen world_x 记录错误: {expected_x}")
+    # 消除过程中目标走出视野 -> CLEARING -> 清锁
+    handler.update(_world([]), 0.2)
+    handler.update(_world([]), 0.5)
+    if handler._locked_identity is not None or handler._target is not None:
+        raise AssertionError("目标持续离开视野后锁应已清空")
+    # 锁清空后消除完成：仍登记标记并保留待追击目标
+    if handler.mark_active_clear_done("guard_shield", 1, 0.6) is not False:
+        raise AssertionError("锁已清空时 mark 应返回 False 但保留完成标记")
+    if not handler.is_active_clear_done("guard_shield", 2):
+        raise AssertionError("锁清空后仍应保留 guard_key 级已消除标记")
+    pending = handler.pending_chase_target("guard_shield", 0.6)
+    if not isinstance(pending, dict) or abs(
+        float(pending.get("world_x", 0.0)) - expected_x
+    ) > 1e-6:
+        raise AssertionError(f"应暴露最后已知坐标供追击: {pending}")
+    if not isinstance(handler.state_dict().get("pending_chase_target"), dict):
+        raise AssertionError("state_dict 应暴露 pending_chase_target")
+    # 新 track_id 重现：直接进击杀并清掉待追击目标
+    guard2 = _guard("guard_shield", track_id=2, dx=60.0)
+    reappear = handler.update(_world([guard2]), 0.7)
+    if reappear.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"重现应直接进入 ENGAGING_KILL: {reappear}")
+    if handler.pending_chase_target("guard_shield", 0.7) is not None:
+        raise AssertionError("重新识别守卫后应清除待追击目标")
+    # dying/dead 才清除标记与 last_seen
+    dead = dict(guard2)
+    dead["state"] = "dying"
+    handler.update(_world([dead]), 0.8)
+    if handler.is_active_clear_done("guard_shield", 2):
+        raise AssertionError("dying 后应清除已消除标记")
+    if "guard_shield" in handler._last_seen_targets:
+        raise AssertionError("dying 后应清除 last_seen_target")
+    return "锁清空后 mark 仍保留最后已知坐标与 key 级标记，重现直接击杀，dying/dead 后清理"
+
+
+def guard_search_chase_after_handover() -> str:
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        clear_grace_sec=0.2,
+        active_clear={"enabled": False, "cooldown_sec": 0.0},
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="evade",
+                clear_before_kill=True,
+                post_clear_strategy="",
+                clear_steps=[
+                    {
+                        "type": "press_key",
+                        "timeout_sec": 1.0,
+                        "key": "a",
+                        "press_sec": 0.08,
+                        "gap_sec": 0.25,
+                    }
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+    rt, handler, _transport, _arbiter = _light_guard_runtime(profile)
+    rt._active_clear_matcher = None
+    rt._active_clear_last_retries = 0
+    clock = [0.6]
+    rt._clock = lambda: clock[0]
+    guard = _guard("guard_shield", track_id=1, dx=80.0)
+    handler.update(_world([guard], wx=1000.0, plat_id=1), 0.0)
+    handler.update(_world([]), 0.2)
+    handler.update(_world([], wx=1000.0, plat_id=1), 0.5)
+    if handler._locked_identity is not None:
+        raise AssertionError("搜寻用例前应已清锁")
+    if not rt._start_active_clear(
+        "auto",
+        0.6,
+        manual=True,
+        guard_key="guard_shield",
+        track_id=1,
+        clear_steps=[
+            {
+                "type": "press_key",
+                "timeout_sec": 1.0,
+                "key": "a",
+                "press_sec": 0.08,
+                "gap_sec": 0.25,
+            }
+        ],
+    ):
+        raise AssertionError("搜寻用例主动消除启动失败")
+    rt._steps_handover(rt._active_clear, 0.6)
+    search_state = rt._active_clear
+    if (
+        not isinstance(search_state, dict)
+        or not search_state.get("search_only")
+        or search_state.get("mode") != "steps"
+    ):
+        raise AssertionError(f"handover 后应发起最后已知位置搜寻: {search_state}")
+    step = (search_state.get("steps") or [{}])[0]
+    target = (step.get("targets_by_map") or {}).get("1") or {}
+    if abs(float(target.get("target_x", 0.0)) - 1080.0) > 1e-6:
+        raise AssertionError(f"搜寻导航目标坐标错误: {target}")
+    if handler.clear_retry_cooldown_remaining("guard_shield", 0.6) > 0.0:
+        raise AssertionError("消除完成后的搜寻不应触发失败冷却")
+    rt._finish_active_clear("cleanup", 0.61, release=True)
+    return "锁清空后消除完成会自动发起最后已知坐标搜寻导航，不触发失败冷却"
 
 
 def clear_steps_config_validation() -> str:
@@ -2655,6 +2804,189 @@ def clear_steps_config_validation() -> str:
             continue
         raise AssertionError(f"非法配置应被拒绝: {raw}")
     return "7 种 clear_steps 步骤类型合法/非法校验与 drop_norm 0~1 限制通过"
+
+
+def attack_timeout_fail_cooldown_guard() -> str:
+    from types import SimpleNamespace
+
+    import runtime as runtime_mod
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        max_engage_sec=3.0,
+        active_clear={
+            "enabled": False,
+            "cooldown_sec": 0.0,
+            "active_clear_retry_cooldown_sec": 5.0,
+        },
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="evade",
+                clear_before_kill=True,
+                post_clear_strategy="",
+                active_clear_retry_cooldown_sec=5.0,
+                clear_steps=[
+                    {
+                        "type": "attack_until_gone",
+                        "timeout_sec": 0.20,
+                        "attack_key": "a",
+                        "target_template": "box.png",
+                        "threshold": 0.9,
+                        "missing_frames": 4,
+                        "missing_confirm_sec": 0.1,
+                        "on_timeout": "fail",
+                        "press_sec": 0.05,
+                        "gap_sec": 0.05,
+                    }
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+
+    class _LowScoreMatcher:
+        def __init__(self) -> None:
+            self.last_score = None
+
+        def match(self, frame, template_path, *, threshold=0.75):
+            self.last_score = 0.42
+            return None
+
+    rt, handler, _transport, _arbiter = _light_guard_runtime(profile)
+    rt._active_clear_matcher = _LowScoreMatcher()
+    rt._active_clear_last_retries = 0
+    clock = [0.0]
+    rt._clock = lambda: clock[0]
+    guard = _guard("guard_shield", track_id=1, dx=80.0)
+    handler.update(_world([guard]), 0.0)
+    if not rt._maybe_auto_start_active_clear(
+        0.0, guard_key="guard_shield", track_id=1
+    ):
+        raise AssertionError("attack 超时冷却用例启动失败")
+    world = SimpleNamespace(
+        wx=1000.0, wy=300.0, vx=0.0, vy=0.0, plat_id=1, rope_id=None
+    )
+    frame = SimpleNamespace(shape=(200, 320, 3))
+    events: list[tuple] = []
+    original_log = runtime_mod._LOG.log_event
+
+    def _spy(level, source, message, **fields):
+        events.append((message, dict(fields)))
+        return original_log(level, source, message, **fields)
+
+    runtime_mod._LOG.log_event = _spy  # type: ignore[method-assign]
+    try:
+        t = 0.0
+        for _ in range(200):
+            if rt._active_clear is None:
+                break
+            t = round(t + 0.02, 4)
+            clock[0] = t
+            rt._pump_active_clear(t, world=world, frame=frame)
+        else:
+            raise AssertionError("attack_until_gone 应超时结束")
+    finally:
+        runtime_mod._LOG.log_event = original_log
+    if rt._active_clear_last_result != "timeout":
+        raise AssertionError(f"超时应以 timeout 结束: {rt._active_clear_last_result}")
+    timeout_logs = [
+        fields for msg, fields in events if msg == "主动消除步骤超时"
+    ]
+    if not timeout_logs:
+        raise AssertionError(f"缺少步骤超时日志: {events[-10:]}")
+    diag = timeout_logs[-1]
+    if (
+        diag.get("target_seen") is not False
+        or abs(float(diag.get("best_score", 0.0)) - 0.42) > 1e-6
+        or int(diag.get("missing_streak", 0)) < 4
+        or int(diag.get("attacks_sent", 0)) < 1
+    ):
+        raise AssertionError(f"超时诊断字段不完整: {diag}")
+    if handler.can_start_active_clear("guard_shield", t + 1.0):
+        raise AssertionError("失败冷却期内不应允许重新启动")
+    if rt._maybe_auto_start_active_clear(
+        t + 1.0, guard_key="guard_shield", track_id=1
+    ):
+        raise AssertionError("冷却期内守卫重新出现不得立即重启步骤流")
+    if not handler.can_start_active_clear("guard_shield", t + 6.0):
+        raise AssertionError("失败冷却过期后应允许重试")
+    if not rt._maybe_auto_start_active_clear(
+        t + 6.0, guard_key="guard_shield", track_id=1
+    ):
+        raise AssertionError("冷却过期后应允许重新启动步骤流")
+    rt._finish_active_clear("cleanup", t + 6.01, release=True)
+    return "attack_until_gone 超时输出诊断字段并触发 guard_key 失败冷却，冷却后允许重试"
+
+
+def attack_timeout_handover_guard() -> str:
+    from types import SimpleNamespace
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        max_engage_sec=3.0,
+        active_clear={"enabled": False, "cooldown_sec": 0.0},
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="evade",
+                clear_before_kill=True,
+                post_clear_strategy="",
+                clear_steps=[
+                    {
+                        "type": "attack_until_gone",
+                        "timeout_sec": 0.20,
+                        "attack_key": "a",
+                        "target_template": "box.png",
+                        "threshold": 0.75,
+                        "missing_frames": 4,
+                        "missing_confirm_sec": 0.1,
+                        "on_timeout": "handover",
+                        "press_sec": 0.05,
+                        "gap_sec": 0.05,
+                    }
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+    rt, handler, _transport, _arbiter = _light_guard_runtime(profile)
+    rt._active_clear_matcher = None
+    rt._active_clear_last_retries = 0
+    clock = [0.0]
+    rt._clock = lambda: clock[0]
+    guard = _guard("guard_shield", track_id=1, dx=80.0)
+    handler.update(_world([guard]), 0.0)
+    if not rt._maybe_auto_start_active_clear(
+        0.0, guard_key="guard_shield", track_id=1
+    ):
+        raise AssertionError("attack 超时移交用例启动失败")
+    world = SimpleNamespace(
+        wx=1000.0, wy=300.0, vx=0.0, vy=0.0, plat_id=1, rope_id=None
+    )
+    frame = SimpleNamespace(shape=(200, 320, 3))
+    t = 0.0
+    for _ in range(200):
+        if rt._active_clear is None:
+            break
+        t = round(t + 0.02, 4)
+        clock[0] = t
+        rt._pump_active_clear(t, world=world, frame=frame)
+    else:
+        raise AssertionError("on_timeout=handover 步骤流未结束")
+    if rt._active_clear_last_result != "done":
+        raise AssertionError(
+            f"handover 超时应以 done 结束: {rt._active_clear_last_result}"
+        )
+    if handler.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(
+            f"handover 超时应 mark_active_clear_done 并切入 ENGAGING_KILL: {handler.state}"
+        )
+    if not handler.is_active_clear_done("guard_shield", 1):
+        raise AssertionError("handover 超时应登记已消除")
+    return "attack_until_gone on_timeout=handover 超时正确移交并进入 kill_priority"
 
 
 def clear_steps_simple_click_press_handover() -> str:
@@ -3130,6 +3462,87 @@ def active_clear_inventory_close_nonblocking() -> str:
     return "自动关背包改为非阻塞收起子相位：按住 press_sec 后再抬起并清 EVENT"
 
 
+def guard_chase_foot_y_and_no_anchor_position() -> str:
+    from types import SimpleNamespace
+
+    profile = _profile(
+        confirm_frames=1,
+        guards=[
+            dict(_profile()["guards"][1], strategy="kill_priority"),
+        ],
+    )
+    handler = GuardHandler(profile=profile)
+    guard = _guard("guard_heishan", track_id=7, dx=-902.3, dy=134.0)
+    guard["bbox"] = (1530.0, 250.0, 1568.0, 398.0)  # h=148 -> 半高 74
+    world = SimpleNamespace(
+        wx=2441.0,
+        wy=94.0,
+        vx=0.0,
+        vy=0.0,
+        plat_id=6,
+        rope_id=None,
+        map_id=211041300,
+        monsters=[guard],
+        active_guards=[],
+    )
+    decision = handler.update(world, 1.0)
+    if not decision.active or decision.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"守卫应进入击杀: {decision} / {handler.state}")
+    target = decision.target or {}
+    if abs(float(target.get("world_y", 0.0)) - 34.0) > 1e-6:
+        raise AssertionError(
+            f"守卫世界坐标应换算到脚底平台 Y=34: {target}"
+        )
+    if target.get("position_valid") is not True:
+        raise AssertionError(f"有效锚点候选应标 position_valid=True: {target}")
+    expected_x = 2441.0 - 902.3
+    if (
+        abs(float(handler._last_seen_targets["guard_heishan"]["world_x"]) - expected_x)
+        > 1e-6
+        or abs(float(handler._last_seen_targets["guard_heishan"]["world_y"]) - 34.0)
+        > 1e-6
+    ):
+        raise AssertionError(
+            f"last_seen 应记录脚底世界坐标: {handler._last_seen_targets}"
+        )
+    # 无玩家锚点帧：dx/dy=0 只是占位，不能覆盖 last_seen，也不能作为追击坐标。
+    no_anchor = dict(
+        guard,
+        dx=0.0,
+        dy=0.0,
+        attackable=False,
+        gate_reason="no_player_anchor",
+        player_source="none",
+    )
+    world.monsters = [no_anchor]
+    decision2 = handler.update(world, 1.1)
+    if not decision2.active or decision2.target is None:
+        raise AssertionError(f"无锚点帧仍应保持守卫锁定: {decision2}")
+    if decision2.target.get("position_valid") is not False:
+        raise AssertionError(f"无锚点候选应标 position_valid=False: {decision2.target}")
+    last_seen = handler._last_seen_targets["guard_heishan"]
+    if (
+        abs(float(last_seen["world_x"]) - expected_x) > 1e-6
+        or abs(float(last_seen["world_y"]) - 34.0) > 1e-6
+    ):
+        raise AssertionError(f"无锚点帧不得覆盖 last_seen: {last_seen}")
+    rt, _handler2, _transport, _arbiter = _light_guard_runtime(profile)
+    rt._trace_combat = lambda *_args, **_kwargs: None
+    tick_decision = SimpleNamespace(
+        guard=decision2,
+        combat=SimpleNamespace(active=False, reason="out_of_range", skill=None),
+        request=None,
+        safety_request=None,
+        reason="guard:engaging_kill:out_of_range",
+    )
+    rt._tick_guard(None, world, tick_decision, 1.1, 0.016)
+    if rt._guard_route_active or rt._navigator.plan is not None:
+        raise AssertionError(
+            f"无锚点守卫不得发起跨平台追击: active={rt._guard_route_active} plan={rt._navigator.plan}"
+        )
+    return "守卫世界坐标换算到脚底平台 Y；无锚点占位不覆盖 last_seen 且不触发追击"
+
+
 def move_to_replans_after_nav_failure() -> str:
     from types import SimpleNamespace
 
@@ -3392,14 +3805,19 @@ TESTS = (
     ("workflow_config", active_clear_workflow_config_validation),
     ("workflow_handover", guard_mark_active_clear_done_handover),
     ("guard_clear_done_sticky", guard_clear_done_sticky_across_track_loss),
+    ("guard_last_seen_chase", guard_last_seen_pending_chase_after_lock_cleared),
+    ("guard_search_chase", guard_search_chase_after_handover),
     ("arbiter_mouse", arbiter_safety_mouse_channels),
     ("workflow_state_machine", active_clear_workflow_state_machine),
     ("clear_steps_config", clear_steps_config_validation),
+    ("attack_timeout_fail", attack_timeout_fail_cooldown_guard),
+    ("attack_timeout_handover", attack_timeout_handover_guard),
     ("clear_steps_simple", clear_steps_simple_click_press_handover),
     ("clear_steps_complex", clear_steps_complex_move_drag_attack),
     ("clear_steps_override", clear_steps_drag_override_forces_mouse_up),
     ("active_clear_close_inventory", active_clear_inventory_close_nonblocking),
     ("test_guard_clear_payload", test_guard_clear_steps_payload),
+    ("guard_chase_foot_y", guard_chase_foot_y_and_no_anchor_position),
     ("unicode_template_path", unicode_template_path_matching),
     ("move_to_replan", move_to_replans_after_nav_failure),
 )

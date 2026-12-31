@@ -1,0 +1,923 @@
+12-31 01:30:48.732 [INFO ] [runtime] 进程启动 argv=['--hud']
+12-31 01:30:48.734 [INFO ] [runtime] OpenCV 线程数 = 1（MAPLEBOT_CV_THREADS 可覆盖）
+12-31 01:30:49.114 [INFO ] [stdout] [ScreenCapture] GPU 独立进程捕获已启用：1366x768，上限60FPS
+12-31 01:30:49.774 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 54x75, 特征: 31x25
+12-31 01:30:49.776 [INFO ] [stdout] [run] YOLO 推理执行器: DmlExecutionProvider+CPUExecutionProvider
+12-31 01:30:49.776 [INFO ] [stdout] [run] 状态栏读取: HSV 10Hz 快通道已启用（OCR 未接时自动降级）
+12-31 01:30:49.776 [INFO ] [stdout] [info] 测谎/掉线弹窗模板缺失（降级）: []
+12-31 01:30:49.776 [INFO ] [stdout] [info] 小地图符文模板缺失（降级）: template_missing:rune_minimap.png
+12-31 01:30:49.786 [INFO ] [stdout] [run] 异常看门狗已启用: {'enabled': True, 'reason': 'init', 'escapes': 0, 'stopped': False, 'replans_in_window': 0, 'samples': 0, 'zero_kill': True, 'heartbeat': {'enabled': True, 'fired': False, 'seen_tick': False, 'tick_stall_sec': 6.0}}
+12-31 01:30:49.786 [INFO ] [stdout] [run] 断线重连: 8 步 auto=False
+12-31 01:30:49.786 [INFO ] [runtime] 主循环启动
+12-31 01:30:49.787 [INFO ] [stdout] [run] LKVM 共享内存输出: name='LocalKVM_Frame_v1' pid=12704 slot=6221824B @ 30fps
+12-31 01:30:49.826 [INFO ] [mcp] MCP 诊断服务已启动 http://127.0.0.1:8765/mcp
+12-31 01:30:49.826 [INFO ] [stdout] [run] MCP 诊断服务: http://127.0.0.1:8765/mcp （只读快照/日志/画面 + 白名单指令）
+12-31 01:30:49.827 [INFO ] [stdout] [run] 已进入待命状态：采集/共享内存/外部接管已启动；点控制面板“恢复运行”开始巡逻/打怪（或下次加 --autostart）
+12-31 01:30:49.978 [INFO ] [stdout] [run] 急停热键 = Ctrl+F12
+12-31 01:30:49.978 [INFO ] [stdout] [run] OverrideGuard 监听 127.0.0.1:47653 (NDJSON, OVERRIDE=90 租约)
+12-31 01:30:49.979 [INFO ] [stdout] [run] 采集源协商: wgc:wgc-process 1366x768@60（实测取帧见 MCP capture_status.pump_fps）
+12-31 01:30:49.979 [INFO ] [stdout] [run] mode=single source=wgc transport=sendinput obs_lag=0.12 dry=False hud=True 航点=0 个
+12-31 01:30:49.979 [INFO ] [stdout] [run] 单机标定文件: P:\trae\Maplebot\config\mode_profiles\single.json（生效 profile: active_single.json）
+12-31 01:30:49.979 [WARN ] [stdout] [warn] 当前地图没有配置航点（config/waypoints.json）；识别到地图后将优先按 spawn_profile 从 data/spawns 自动生成，仍无数据则按 no_waypoint 停手
+12-31 01:30:51.298 [INFO ] [stdout] [状态OCR] 独立进程已启动 pid=17888，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-31 01:30:51.412 [INFO ] [stdout] [地图OCR] 独立进程已启动 pid=4228，below-normal,cpu=[27],threads=1,engine=RapidOCR,det-max=960
+12-31 01:30:52.341 [INFO ] [stdout] [MapResolver] 本地地图表正式名称命中：'死亡之林Ⅲ' -> 211041300
+12-31 01:30:52.349 [INFO ] [map_ocr] 地图识别: 死亡之林Ⅲ -> 211041300（3x精识别兜底）
+12-31 01:31:01.956 [INFO ] [runtime] 恢复运行
+12-31 01:31:01.978 [INFO ] [command] resume
+12-31 01:31:01.978 [INFO ] [map] 地图切换 new_map=211041300
+12-31 01:31:02.000 [INFO ] [stdout] [run] 状态栏识别: HP 34.67% MP 100.0% rects={'hp': (219, 749, 107, 16), 'mp': (327, 749, 107, 16), 'exp': (440, 749, 117, 16)}
+12-31 01:31:02.001 [INFO ] [combat] 启动诊断：当前启用技能配置 detail=群体治愈(mode=aoe_only, aoe_min_targets=1, target_names=空)
+12-31 01:31:02.001 [WARN ] [combat] 当前技能无 target_names 限制（适配所有目标；若技能只对特定怪物生效请配置白名单，否则无效目标会计入 aoe_min_targets） skills=群体治愈
+12-31 01:31:02.001 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:31:02.001 [INFO ] [cluster] 聚怪状态切换 state=off | reason=no_target | detail=- | cooldown_sec=0.0 | target_names=0
+12-31 01:31:02.001 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:02.001 [INFO ] [patrol] 航点#6 plat=4 x=701 距上次=0.0s 到达坐标=(787,-356)
+12-31 01:31:02.001 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=6 | steps=2 | first_action=ROPE_GRAB
+12-31 01:31:02.001 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/2
+12-31 01:31:02.033 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'glyph_rejected': 3}
+12-31 01:31:02.166 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=- | potion_kind=HP | hp_pct=34.7 | mp_pct=100.0 | potion_value_pct=34.7 | potion_threshold_pct=40.0
+12-31 01:31:02.280 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:31:02.281 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-31 01:31:03.628 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=1/2
+12-31 01:31:03.652 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=1/2
+12-31 01:31:03.750 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_confirm_wait | action=ROPE_GRAB | step=1/2
+12-31 01:31:03.803 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=1/2
+12-31 01:31:04.299 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=rope_grab_failed | action=ROPE_GRAB | step=1/2
+12-31 01:31:04.299 [WARN ] [nav] 导航重规划 reason=rope_grab_failed | action=ROPE_GRAB | attempt=1
+12-31 01:31:04.319 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_GRAB | step=1/2
+12-31 01:31:04.964 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=off_src_platform | action=ROPE_GRAB | step=1/2
+12-31 01:31:04.964 [WARN ] [nav] 导航重规划 reason=off_src_platform | action=ROPE_GRAB | attempt=2
+12-31 01:31:04.988 [INFO ] [patrol] 航点#7 plat=5 x=174 距上次=3.0s 到达坐标=(482,34)
+12-31 01:31:04.988 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=7 | steps=2 | first_action=DROP
+12-31 01:31:04.988 [INFO ] [nav] 导航状态切换 state=EXEC | reason=drop_walk | action=DROP | step=1/2
+12-31 01:31:05.062 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:05.081 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:05.145 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ALERT_PAUSED | strategy=kill_priority | priority=80 | track_id=3 | dx=372.0 | dy=66.9 | distance=377.9
+12-31 01:31:05.145 [INFO ] [guard] 主动消除流程开始 origin=auto | manual=False | mode=steps | guard_key=guard_heishan | track_id=3 | step_count=7 | step_type=move_to
+12-31 01:31:11.169 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=784.1 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.25
+12-31 01:31:11.259 [INFO ] [guard] 守卫目标消失 guard_key=guard_heishan | display_name=黑山老妖 | strategy=alert_pause | elapsed_sec=6.11
+12-31 01:31:11.611 [INFO ] [guard] 主动消除步骤执行点击模板 step_index=2 | step_type=click_template | abs_x=2794 | abs_y=1514 | button=left | count=1 | score=0.523
+12-31 01:31:11.735 [INFO ] [guard] 主动消除步骤拖拽丢弃点击完成 step_index=3 | step_type=drag_item_drop | item_abs=[2498, 1687] | drop_abs=[3098, 1687]
+12-31 01:31:12.188 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 1, 'glyph_rejected': 3}
+12-31 01:31:22.845 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 2, 'glyph_rejected': 3}
+12-31 01:31:27.455 [WARN ] [guard] 攻击步骤超时按配置移交后置策略 reason=timeout | step_index=6 | step_type=attack_until_gone | timeout_sec=10.0 | target_seen=True | best_score=0.6038 | missing_streak=0 | attacks_sent=14
+12-31 01:31:27.455 [INFO ] [guard] 记录消除后待追击目标 guard_key=guard_heishan | world_x=706.6 | world_y=-91.9 | plat_id=1 | seen_age_sec=17.0
+12-31 01:31:27.455 [INFO ] [guard] 主动消除流程结束 origin=auto | reason=done | phase=HANDOVER_KILL | retries=0 | duration_sec=22.29 | mouse_forced_up=False | step_index=6 | step_type=-
+12-31 01:31:27.455 [INFO ] [guard] 主动消除流程开始 origin=guard_chase | manual=True | mode=steps | guard_key=guard_heishan | track_id=0 | step_count=1 | step_type=move_to
+12-31 01:31:27.455 [INFO ] [guard] 消除完成后前往最后已知位置搜寻守卫 guard_key=guard_heishan | world_x=706.6 | world_y=-91.9 | plat_id=1 | timeout_sec=10.0
+12-31 01:31:28.349 [INFO ] [guard] 主动消除步骤已停稳 step_index=0 | step_type=move_to | x=719.4 | y=-356.0 | vx=0.0 | vy=0.0 | settle_sec=0.2
+12-31 01:31:28.349 [INFO ] [guard] 主动消除流程结束 origin=guard_chase | reason=done | phase=HANDOVER_KILL | retries=0 | duration_sec=0.91 | mouse_forced_up=False | step_index=0 | step_type=-
+12-31 01:31:28.349 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:31:28.349 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=7 | steps=3 | first_action=ROPE_GRAB
+12-31 01:31:28.349 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/3
+12-31 01:31:29.318 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=1/3
+12-31 01:31:29.335 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=1/3
+12-31 01:31:29.452 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=1/3
+12-31 01:31:29.968 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=rope_grab_failed | action=ROPE_GRAB | step=1/3
+12-31 01:31:29.968 [WARN ] [nav] 导航重规划 reason=rope_grab_failed | action=ROPE_GRAB | attempt=1
+12-31 01:31:29.992 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=ROPE_GRAB | step=1/3
+12-31 01:31:30.717 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=off_src_platform | action=ROPE_GRAB | step=1/3
+12-31 01:31:30.717 [WARN ] [nav] 导航重规划 reason=off_src_platform | action=ROPE_GRAB | attempt=2
+12-31 01:31:30.734 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=7 | steps=2 | first_action=DROP
+12-31 01:31:30.734 [INFO ] [nav] 导航状态切换 state=EXEC | reason=drop_walk | action=DROP | step=1/2
+12-31 01:31:30.837 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:30.858 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:31.445 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-31 01:31:31.484 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:31:31.484 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-31 01:31:31.792 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-31 01:31:31.862 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:31:31.862 [INFO ] [cluster] 聚怪状态切换 state=off | reason=out_of_range | detail=disabled | cooldown_sec=0.0 | target_names=0
+12-31 01:31:31.862 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-31 01:31:32.095 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:32.110 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:32.706 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:32.723 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:33.326 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-31 01:31:33.730 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:31:33.989 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DROP | step=1/2
+12-31 01:31:34.143 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DROP | step=1/2
+12-31 01:31:34.494 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=DROP | step=2/2
+12-31 01:31:34.533 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-31 01:31:34.570 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-31 01:31:34.590 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-31 01:31:34.590 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-31 01:31:34.636 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-31 01:31:34.656 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-31 01:31:34.658 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 1, 'glyph_rejected': 3}
+12-31 01:31:34.690 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:31:34.854 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:34.879 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:35.004 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:35.459 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:35.478 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:36.064 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:36.081 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:36.675 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:31:36.675 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-31 01:31:36.813 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=2/2
+12-31 01:31:36.997 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/2
+12-31 01:31:37.222 [INFO ] [patrol] 航点#0 plat=2 x=1805 距上次=32.2s 到达坐标=(178,94)
+12-31 01:31:37.222 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=0 | steps=3 | first_action=ROPE_GRAB
+12-31 01:31:37.222 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/3
+12-31 01:31:37.374 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:37.398 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:37.975 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-31 01:31:38.392 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:31:38.392 [INFO ] [cluster] 聚怪状态切换 state=off | reason=out_of_range | detail=nav_rooted | cooldown_sec=0.0 | target_names=0
+12-31 01:31:38.392 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-31 01:31:39.777 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=1/3
+12-31 01:31:39.792 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=1/3
+12-31 01:31:39.910 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_confirm_wait | action=ROPE_GRAB | step=1/3
+12-31 01:31:39.934 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=1/3
+12-31 01:31:40.002 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=grab_failed | action=ROPE_GRAB | step=1/3
+12-31 01:31:40.003 [WARN ] [nav] 导航重规划 reason=grab_failed | action=ROPE_GRAB | attempt=1
+12-31 01:31:40.010 [INFO ] [patrol] 航点#5 plat=4 x=1247 距上次=2.8s 到达坐标=(398,34)
+12-31 01:31:40.010 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=5 | steps=1 | first_action=WALK
+12-31 01:31:40.010 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:31:40.145 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:31:40.175 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:31:40.192 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-31 01:31:40.192 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:31:40.243 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:31:40.259 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-31 01:31:40.383 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:31:40.453 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:40.469 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:40.595 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:41.058 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:41.081 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:41.667 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:41.682 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:42.278 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-31 01:31:42.667 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-31 01:31:42.667 [INFO ] [cluster] 聚怪状态切换 state=off | reason=combat:teleport_pre | detail=disabled | cooldown_sec=0.0 | target_names=0
+12-31 01:31:42.667 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:42.687 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:31:42.696 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-31 01:31:42.719 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:31:42.786 [INFO ] [combat] 战斗动作切换 reason=chase | owner=Combat | skill=- | handover_from=-
+12-31 01:31:42.786 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.31
+12-31 01:31:42.864 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Combat | skill=- | handover_from=-
+12-31 01:31:42.951 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:42.967 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:43.099 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:43.569 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-31 01:31:43.962 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:31:43.962 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-31 01:31:43.962 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:31:43.997 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:31:44.014 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-31 01:31:44.014 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:31:44.063 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:31:44.079 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-31 01:31:44.116 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:31:44.196 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-31 01:31:44.411 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:44.432 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:31:44.464 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:31:44.479 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-31 01:31:44.479 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:31:44.521 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:31:44.529 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.36
+12-31 01:31:44.674 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:44.696 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:44.894 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:45.280 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-31 01:31:45.370 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:45.388 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:31:45.982 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-31 01:31:46.383 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:31:46.383 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:31:46.414 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:31:46.430 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-31 01:31:46.431 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:31:46.475 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:31:46.483 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.36
+12-31 01:31:46.496 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_right 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_identity_rejected': 1, 'glyph_rejected': 3}
+12-31 01:31:46.499 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:31:46.846 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:47.256 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:31:47.283 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:31:47.306 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-31 01:31:47.306 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:31:47.356 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:31:47.368 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.32
+12-31 01:31:47.634 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-31 01:31:47.688 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:47.800 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=47 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:31:47.800 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:48.268 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x9)
+12-31 01:31:48.292 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:31:48.308 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:31:48.517 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:31:48.517 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:48.656 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:31:48.684 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:31:48.758 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:31:48.759 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:48.902 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:31:48.940 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:50.074 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x35)
+12-31 01:31:50.103 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:31:50.103 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:50.133 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:31:50.470 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:31:50.953 [INFO ] [guard] 守卫处置状态 state=CLEARING | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=3.15
+12-31 01:31:51.754 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=3.95 | timed_out=False
+12-31 01:31:51.803 [WARN ] [knockback] 击退守卫触发 action=WALK | recent_action=- | nav_state=EXEC | wx=1442.2 | dx=31.8 | dy=21.6 | vx=56.8 | vy=342.8 | exempt_rem=0.0 | replan_grace=0.5
+12-31 01:31:51.886 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-31 01:31:51.954 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:31:51.979 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:31:51.998 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.42
+12-31 01:31:51.998 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:31:52.056 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:31:52.082 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-31 01:31:52.087 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=56 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:31:52.087 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:52.105 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:31:52.142 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:52.238 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x4)
+12-31 01:31:52.336 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:31:52.376 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:52.403 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:31:52.425 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=settle | key=m | available=True | cooldown_sec=0.0
+12-31 01:31:52.436 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:52.467 [INFO ] [guard] 守卫处置状态 state=ENGAGING_KILL | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=0.37
+12-31 01:31:52.610 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:52.621 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:31:52.643 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:31:53.088 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:31:53.088 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:53.262 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x6)
+12-31 01:31:53.337 [WARN ] [knockback] 击退守卫触发 action=WALK | recent_action=- | nav_state=SETTLE | wx=1389.6 | dx=11.1 | dy=8.9 | vx=42.2 | vy=276.1 | exempt_rem=0.0 | replan_grace=0.5
+12-31 01:31:53.352 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:53.435 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:31:53.474 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:31:53.474 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:54.536 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x31)
+12-31 01:31:54.556 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:31:54.579 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:54.644 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x3)
+12-31 01:31:54.722 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:31:54.812 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:31:54.840 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:54.872 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:31:54.888 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:31:55.005 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:56.523 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x46)
+12-31 01:31:56.530 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'ui_excluded_peak': 1, 'glyph_rejected': 3}
+12-31 01:31:56.557 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:56.583 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:31:56.606 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:31:56.631 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:31:56.748 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:31:56.822 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:31:56.958 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:31:57.649 [INFO ] [guard] 守卫处置状态 state=CLEARING | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=5.56
+12-31 01:31:58.461 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=6.37 | timed_out=False
+12-31 01:31:58.551 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=713.0 | handover_from=-
+12-31 01:31:58.708 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-31 01:31:58.791 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=69 | dx=-303.2 | dy=88.9 | distance=316.0
+12-31 01:31:58.791 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=Combat
+12-31 01:31:59.945 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:00.003 [INFO ] [guard] 守卫处置状态 state=ENGAGING_KILL | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=1.2
+12-31 01:32:00.111 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Guard | skill=- | handover_from=-
+12-31 01:32:00.111 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-31 01:32:00.135 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Guard | skill=- | handover_from=-
+12-31 01:32:00.142 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Guard | skill=- | handover_from=-
+12-31 01:32:00.159 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Guard | skill=- | handover_from=-
+12-31 01:32:00.228 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:00.228 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-31 01:32:00.345 [INFO ] [combat] 战斗动作切换 reason=teleport_eval | owner=Guard | skill=- | handover_from=-
+12-31 01:32:00.411 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:00.427 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:00.566 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:32:01.032 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:01.408 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:01.428 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:01.481 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:01.637 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:01.712 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:01.870 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:02.011 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=700.0 | handover_from=-
+12-31 01:32:02.296 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Guard | skill=- | handover_from=-
+12-31 01:32:02.412 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:02.412 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:02.514 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x3)
+12-31 01:32:02.530 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=685.7 | handover_from=-
+12-31 01:32:02.597 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:02.597 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:02.861 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x4)
+12-31 01:32:02.897 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:02.921 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:03.444 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:03.444 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:03.513 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x3)
+12-31 01:32:03.594 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:03.668 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:03.815 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=680.0 | handover_from=-
+12-31 01:32:04.329 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:04.965 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=659.1 | handover_from=-
+12-31 01:32:05.047 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:05.138 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:05.214 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:05.282 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=654.0 | handover_from=-
+12-31 01:32:05.350 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:05.515 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=658.0 | handover_from=-
+12-31 01:32:05.838 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:06.364 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:06.532 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x6)
+12-31 01:32:06.534 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'glyph_rejected': 3}
+12-31 01:32:06.567 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:06.722 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:32:06.751 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:06.751 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:06.891 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:32:06.914 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:06.915 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:06.983 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:07.125 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:07.290 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=665.0 | handover_from=-
+12-31 01:32:07.705 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:07.852 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:07.874 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:08.300 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:08.301 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:08.433 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:32:08.457 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=644.0 | handover_from=-
+12-31 01:32:08.535 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:08.702 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Guard | skill=- | handover_from=-
+12-31 01:32:08.852 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:10.358 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:10.503 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:10.553 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:10.644 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:10.787 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:11.087 [INFO ] [guard] 守卫处置状态 state=CLEARING | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=12.3
+12-31 01:32:11.887 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=13.1 | timed_out=False
+12-31 01:32:11.888 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=700.0 | handover_from=Guard
+12-31 01:32:11.911 [INFO ] [patrol] 航点#4 plat=4 x=1638 距上次=31.9s 到达坐标=(1820,34)
+12-31 01:32:11.911 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=4 | steps=1 | first_action=WALK
+12-31 01:32:12.077 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:12.098 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:12.221 [WARN ] [knockback] 击退守卫触发 action=WALK | recent_action=- | nav_state=EXEC | wx=1886.8 | dx=1.8 | dy=0.0 | vx=0.0 | vy=319.1 | exempt_rem=0.0 | replan_grace=0.5
+12-31 01:32:12.222 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=92 | dx=-299.4 | dy=105.4 | distance=317.4
+12-31 01:32:12.222 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:12.525 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:12.697 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Guard | skill=- | handover_from=-
+12-31 01:32:13.088 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:13.347 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:13.760 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:15.187 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:15.274 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:15.323 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:15.439 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:15.596 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:16.376 [INFO ] [guard] 守卫处置状态 state=ENGAGING_KILL | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=4.14
+12-31 01:32:16.538 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'global_search_throttled': 1, 'glyph_identity_rejected': 2}
+12-31 01:32:16.783 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:17.158 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:17.547 [INFO ] [guard] 守卫处置状态 state=CLEARING | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=5.33
+12-31 01:32:17.699 [INFO ] [guard] 守卫处置状态 state=CLEARING | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=5.47
+12-31 01:32:18.358 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=6.14 | timed_out=False
+12-31 01:32:18.358 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=704.0 | handover_from=Guard
+12-31 01:32:18.567 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:32:18.567 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-31 01:32:18.567 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=4 | steps=2 | first_action=JUMP
+12-31 01:32:18.567 [INFO ] [nav] 导航状态切换 state=EXEC | reason=runup | action=JUMP | step=1/2
+12-31 01:32:18.790 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:18.809 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:19.025 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=99 | dx=-61.1 | dy=141.5 | distance=154.2
+12-31 01:32:19.415 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:19.580 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Guard | skill=- | handover_from=-
+12-31 01:32:19.791 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:20.108 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:20.259 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:20.332 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:20.494 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:21.446 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:21.777 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x11)
+12-31 01:32:22.601 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=3.58 | timed_out=False
+12-31 01:32:22.601 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=JUMP | step=1/2
+12-31 01:32:22.681 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:22.700 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:22.934 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=101 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:32:23.296 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:23.297 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:23.429 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:32:23.453 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:23.464 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:23.694 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x8)
+12-31 01:32:23.738 [WARN ] [knockback] 击退守卫触发 action= | recent_action=- | nav_state=IDLE | wx=1836.0 | dx=0.0 | dy=0.0 | vx=0.0 | vy=316.7 | exempt_rem=0.0 | replan_grace=0.5
+12-31 01:32:23.738 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:23.864 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:32:24.684 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=1.75 | timed_out=False
+12-31 01:32:24.685 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Guard
+12-31 01:32:24.685 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-31 01:32:24.805 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_insufficient | action=JUMP | step=1/2
+12-31 01:32:24.812 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=runup_align | action=JUMP | step=1/2
+12-31 01:32:25.029 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=105 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:32:25.029 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:25.029 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:25.115 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:25.231 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:25.270 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:32:25.281 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:25.297 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:25.328 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:32:25.371 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:25.371 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:25.480 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:32:25.527 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:25.527 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:26.182 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x21)
+12-31 01:32:26.628 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'glyph_rejected': 3}
+12-31 01:32:26.663 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:27.067 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:27.224 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:27.414 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x7)
+12-31 01:32:28.261 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=3.23 | timed_out=False
+12-31 01:32:28.261 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=Guard
+12-31 01:32:28.276 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:28.585 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=106 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:32:28.652 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:28.652 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:28.701 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x3)
+12-31 01:32:28.717 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:32:28.868 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:28.868 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:29.231 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x12)
+12-31 01:32:30.085 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=1.5 | timed_out=False
+12-31 01:32:30.086 [INFO ] [patrol] 航点#2 plat=6 x=2102 距上次=18.2s 到达坐标=(1833,94)
+12-31 01:32:30.086 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=2 | steps=1 | first_action=WALK
+12-31 01:32:30.086 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:32:30.192 [WARN ] [knockback] 击退守卫触发 action=WALK | recent_action=- | nav_state=EXEC | wx=1836.0 | dx=3.1 | dy=0.0 | vx=127.5 | vy=291.9 | exempt_rem=0.0 | replan_grace=0.5
+12-31 01:32:30.337 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-31 01:32:30.337 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:32:30.368 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:32:30.384 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-31 01:32:30.384 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:32:30.426 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=107 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:32:30.426 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:30.435 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=settle | key=m | available=True | cooldown_sec=0.38
+12-31 01:32:30.533 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:30.632 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x4)
+12-31 01:32:30.826 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-31 01:32:31.509 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:31.651 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:31.720 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:31.887 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:33.277 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:33.418 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:33.555 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:33.695 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:35.389 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=4.96 | timed_out=False
+12-31 01:32:35.389 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:32:35.711 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=- | potion_kind=HP | hp_pct=37.4 | mp_pct=99.0 | potion_value_pct=37.4 | potion_threshold_pct=40.0
+12-31 01:32:35.740 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=111 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:32:35.740 [INFO ] [guard] 守卫处置状态 state=ENGAGING_KILL | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=0.0
+12-31 01:32:35.755 [INFO ] [guard] 守卫处置状态 state=ENGAGING_KILL | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=0.02
+12-31 01:32:35.873 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:35.873 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:36.706 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x25)
+12-31 01:32:36.712 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'ui_excluded_peak': 1, 'glyph_rejected': 3}
+12-31 01:32:36.741 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:37.507 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x24)
+12-31 01:32:37.529 [WARN ] [knockback] 击退守卫触发 action=WALK | recent_action=- | nav_state=SETTLE | wx=2188.4 | dx=16.0 | dy=0.0 | vx=0.0 | vy=-329.7 | exempt_rem=0.0 | replan_grace=0.5
+12-31 01:32:37.529 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:37.541 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:37.580 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:32:37.606 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:37.606 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:37.674 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:37.907 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:40.350 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:40.752 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:43.483 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:43.872 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:44.996 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:46.490 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x45)
+12-31 01:32:46.513 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:46.513 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:46.555 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x2)
+12-31 01:32:46.582 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:46.583 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:32:46.738 [INFO ] [guard] 守卫处置状态 state=CLEARING | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=11.0
+12-31 01:32:47.551 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=11.81 | timed_out=False
+12-31 01:32:47.551 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=Guard | potion_kind=HP | hp_pct=30.2 | mp_pct=100.0 | potion_value_pct=30.2 | potion_threshold_pct=40.0
+12-31 01:32:47.718 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=1102.0 | handover_from=-
+12-31 01:32:47.881 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=116 | dx=-1117.0 | dy=136.9 | distance=1125.3
+12-31 01:32:47.881 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=Combat
+12-31 01:32:49.219 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:49.452 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:49.535 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:50.353 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 3, 'glyph_identity_rejected': 2}
+12-31 01:32:50.426 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=2.55 | timed_out=False
+12-31 01:32:50.426 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Guard
+12-31 01:32:50.426 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-31 01:32:50.426 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:32:50.453 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:32:50.470 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-31 01:32:50.470 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:32:50.517 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:32:50.534 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.37
+12-31 01:32:50.703 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:50.720 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:50.909 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:32:51.676 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:51.689 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:32:51.767 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=127 | dx=-902.3 | dy=134.0 | distance=912.2
+12-31 01:32:52.293 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Guard | skill=- | handover_from=-
+12-31 01:32:52.687 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:54.140 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:54.303 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:54.460 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:54.538 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:32:57.192 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:32:57.560 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:00.261 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:00.408 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:00.544 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:00.588 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'ui_excluded_peak': 1, 'candidate_outside_frame': 1, 'glyph_rejected': 2, 'glyph_identity_rejected': 2}
+12-31 01:33:00.632 [WARN ] [knockback] 击退守卫触发 action= | recent_action=- | nav_state=IDLE | wx=1171.4 | dx=-1517.5 | dy=-662.1 | vx=0.0 | vy=-596.0 | exempt_rem=0.0 | replan_grace=0.5
+12-31 01:33:01.445 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=9.68 | timed_out=False
+12-31 01:33:01.446 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Guard
+12-31 01:33:01.446 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-31 01:33:01.446 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=2 | steps=3 | first_action=CLIMB_DOWN
+12-31 01:33:01.446 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=CLIMB_DOWN | step=1/3
+12-31 01:33:01.752 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=CLIMB_DOWN | step=1/3
+12-31 01:33:01.866 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=CLIMB_DOWN | step=1/3
+12-31 01:33:01.943 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=CLIMB_DOWN | step=1/3
+12-31 01:33:01.961 [INFO ] [nav] 导航状态切换 state=EXEC | reason=climb | action=CLIMB_DOWN | step=1/3
+12-31 01:33:02.244 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=climb_align_retry | action=CLIMB_DOWN | step=1/3
+12-31 01:33:02.261 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=CLIMB_DOWN | step=1/3
+12-31 01:33:02.311 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=CLIMB_DOWN | step=1/3
+12-31 01:33:02.392 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_walk | action=CLIMB_DOWN | step=1/3
+12-31 01:33:02.460 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=align_coast | action=CLIMB_DOWN | step=1/3
+12-31 01:33:02.504 [INFO ] [nav] 导航状态切换 state=EXEC | reason=climb | action=CLIMB_DOWN | step=1/3
+12-31 01:33:05.432 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=climb_disembark | action=CLIMB_DOWN | step=1/3
+12-31 01:33:05.754 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=CLIMB_DOWN | step=1/3
+12-31 01:33:05.762 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=CLIMB_DOWN | step=2/3
+12-31 01:33:05.781 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:05.782 [INFO ] [nav] 导航状态切换 state=EXEC | reason=drop_walk | action=DROP | step=2/3
+12-31 01:33:05.833 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=152 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:33:05.833 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:05.926 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:05.947 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:06.048 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x4)
+12-31 01:33:06.064 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:06.133 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:06.199 [WARN ] [knockback] 击退守卫触发 action=WALK | recent_action=- | nav_state=SETTLE | wx=1012.3 | dx=-6.9 | dy=0.0 | vx=-71.9 | vy=325.0 | exempt_rem=0.0 | replan_grace=0.5
+12-31 01:33:06.222 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:06.330 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x3)
+12-31 01:33:06.354 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:06.376 [INFO ] [guard] 守卫处置状态 state=ENGAGING_KILL | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=0.53
+12-31 01:33:06.539 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:07.332 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x25)
+12-31 01:33:07.367 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:07.368 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:07.505 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:33:07.765 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:08.952 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:09.043 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:09.186 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:09.267 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:09.640 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:10.303 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x21)
+12-31 01:33:10.336 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:10.336 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:10.469 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:33:10.491 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:10.632 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:10.675 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:10.702 [INFO ] [guard] 守卫处置状态 state=CLEARING | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=4.87
+12-31 01:33:10.703 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'ui_excluded_peak': 1, 'glyph_rejected': 3}
+12-31 01:33:10.892 [INFO ] [guard] 守卫处置状态 state=CLEARING | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=5.05
+12-31 01:33:11.035 [INFO ] [guard] 守卫处置状态 state=CLEARING | guard_key=guard_heishan | display_name=黑山老妖 | strategy=kill_priority | prefer_skill_mode=coexist | keys=- | need_reposition=False | timed_out=False | elapsed=5.2
+12-31 01:33:11.504 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=5.67 | timed_out=False
+12-31 01:33:11.504 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Guard
+12-31 01:33:11.504 [INFO ] [patrol] 掉落到新平台：当前航点重锚到所在平台 trigger=knockback_end | plat_id=4 | waypoint_index=4
+12-31 01:33:11.504 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-31 01:33:11.504 [INFO ] [patrol] 航点#4 plat=4 x=1638 距上次=41.4s 到达坐标=(1052,12)
+12-31 01:33:11.504 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=4 | steps=1 | first_action=WALK
+12-31 01:33:11.504 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:33:11.538 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:33:11.552 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.43
+12-31 01:33:11.552 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:33:11.605 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:33:11.617 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.37
+12-31 01:33:11.834 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=160 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:33:11.834 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:11.989 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:12.742 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=0.91 | timed_out=False
+12-31 01:33:12.742 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=514.8 | handover_from=Guard
+12-31 01:33:12.742 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:12.763 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:33:12.770 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-31 01:33:12.786 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:33:12.836 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:12.836 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.35
+12-31 01:33:12.854 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:13.068 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=165 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:33:13.188 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:13.438 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:13.439 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:14.169 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x23)
+12-31 01:33:14.213 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:14.213 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:14.462 [WARN ] [knockback] 击退守卫触发 action= | recent_action=- | nav_state=IDLE | wx=1001.5 | dx=-10.7 | dy=21.6 | vx=-26.0 | vy=281.7 | exempt_rem=0.0 | replan_grace=0.5
+12-31 01:33:14.462 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:14.602 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x3)
+12-31 01:33:14.623 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:14.646 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:15.638 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x31)
+12-31 01:33:15.662 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:15.673 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:15.773 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x4)
+12-31 01:33:15.803 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:15.804 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:17.309 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x44)
+12-31 01:33:17.347 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:17.347 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:17.483 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:33:17.881 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:19.158 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=6.09 | timed_out=False
+12-31 01:33:19.159 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Guard
+12-31 01:33:19.159 [INFO ] [knockback] 击退守卫结束，重置导航瞬态并重新规划
+12-31 01:33:19.159 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:33:19.201 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:33:19.214 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-31 01:33:19.214 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:33:19.263 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:33:19.279 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-31 01:33:19.484 [INFO ] [combat] 战斗动作切换 reason=potion_hold | owner=Combat | skill=- | handover_from=- | potion_kind=HP | hp_pct=39.2 | mp_pct=99.9 | potion_value_pct=39.2 | potion_threshold_pct=40.0
+12-31 01:33:19.626 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:19.626 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:19.650 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:33:19.677 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:33:19.699 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.38
+12-31 01:33:19.700 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:33:19.744 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:33:19.766 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.31
+12-31 01:33:19.948 [INFO ] [guard] 守卫确认触发处置 guard_key=guard_heishan | display_name=黑山老妖 | state=ENGAGING_KILL | strategy=kill_priority | priority=80 | track_id=172 | dx=0.0 | dy=0.0 | distance=0.0
+12-31 01:33:19.948 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:20.077 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=settle | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:20.143 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:20.310 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x6)
+12-31 01:33:20.742 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'ui_excluded_peak': 1, 'glyph_rejected': 3}
+12-31 01:33:21.282 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:21.360 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:21.427 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x3)
+12-31 01:33:21.793 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:21.843 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-31 01:33:21.867 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:21.912 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-31 01:33:22.012 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:22.251 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:22.309 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.37
+12-31 01:33:22.360 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.32
+12-31 01:33:22.398 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=828.5 | handover_from=-
+12-31 01:33:22.484 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:22.505 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:22.679 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:23.087 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:23.106 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:23.697 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Guard | skill=群体治愈 | aoe_stand_x=747.0 | handover_from=-
+12-31 01:33:23.772 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:23.788 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:24.379 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:24.401 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:24.914 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:25.002 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Guard | skill=- | handover_from=-
+12-31 01:33:25.080 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:25.147 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:25.236 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:25.922 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:27.115 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x37)
+12-31 01:33:27.155 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:27.155 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK
+12-31 01:33:27.284 [INFO ] [guard] 守卫跨平台追击请求临时路线 guard_key=guard_heishan | steps=1 | first_action=WALK (x5)
+12-31 01:33:27.299 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:27.381 [INFO ] [combat] 战斗动作切换 reason=not_grounded | owner=Guard | skill=- | handover_from=-
+12-31 01:33:27.534 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:27.550 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Guard | skill=群体治愈 | handover_from=-
+12-31 01:33:28.155 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Guard | skill=- | handover_from=-
+12-31 01:33:29.466 [INFO ] [guard] 守卫已消除 guard_key=guard_heishan | display_name=黑山老妖 | elapsed_sec=9.52 | timed_out=False
+12-31 01:33:29.466 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=702.0 | handover_from=Guard
+12-31 01:33:29.576 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:29.594 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:30.350 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:30.491 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-31 01:33:30.568 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=741.0 | handover_from=-
+12-31 01:33:30.967 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:30.987 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:31.578 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:31.594 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:31.721 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=nametag_text 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 3}
+12-31 01:33:32.185 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:32.185 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-31 01:33:32.209 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=1/1
+12-31 01:33:32.371 [INFO ] [patrol] 航点#5 plat=4 x=1247 距上次=20.9s 到达坐标=(1670,34)
+12-31 01:33:32.371 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=5 | steps=1 | first_action=WALK
+12-31 01:33:32.371 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:33:32.409 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:33:32.423 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-31 01:33:32.423 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:33:32.477 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:33:32.485 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-31 01:33:32.842 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:32.843 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:33:32.872 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:33:32.894 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-31 01:33:32.894 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:33:32.959 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:33:32.969 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-31 01:33:33.309 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:33.439 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:33:33.477 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:33:33.497 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-31 01:33:33.497 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:33:33.538 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:33:33.555 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.34
+12-31 01:33:33.902 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:34.045 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:34.066 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:34.653 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:34.963 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-31 01:33:35.192 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:35.209 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:35.804 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:35.825 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=1/1
+12-31 01:33:36.006 [INFO ] [patrol] 航点#6 plat=4 x=701 距上次=3.6s 到达坐标=(1218,-1)
+12-31 01:33:36.006 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=6 | steps=1 | first_action=WALK
+12-31 01:33:36.006 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:33:36.038 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:33:36.057 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.39
+12-31 01:33:36.057 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:33:36.107 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:33:36.123 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.32
+12-31 01:33:36.463 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:36.464 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:33:36.490 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:33:36.505 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.41
+12-31 01:33:36.505 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:33:36.555 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:33:36.578 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.33
+12-31 01:33:36.924 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:37.064 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=1/1
+12-31 01:33:37.092 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=1/1
+12-31 01:33:37.118 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.38
+12-31 01:33:37.118 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=1/1
+12-31 01:33:37.178 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:33:37.191 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.3
+12-31 01:33:37.499 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:37.624 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:37.644 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:38.225 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:38.242 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:38.840 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:39.326 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:39.343 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:39.942 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:39.965 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:40.542 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-31 01:33:40.941 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:40.941 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=out_of_range
+12-31 01:33:41.419 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=1/1
+12-31 01:33:41.550 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:41.561 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=1/1
+12-31 01:33:41.720 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:41.725 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_left 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'glyph_rejected': 3, 'glyph_identity_rejected': 2}
+12-31 01:33:41.734 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:42.327 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:42.327 [INFO ] [patrol] 航点#7 plat=5 x=174 距上次=6.3s 到达坐标=(715,34)
+12-31 01:33:42.327 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=7 | steps=2 | first_action=DROP
+12-31 01:33:42.327 [INFO ] [nav] 导航状态切换 state=EXEC | reason=drop_walk | action=DROP | step=1/2
+12-31 01:33:42.766 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:43.655 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=548.0 | handover_from=-
+12-31 01:33:43.864 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:43.885 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:44.488 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:44.504 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:45.094 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-31 01:33:45.206 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:45.206 [INFO ] [nav] 轻微交还保留当前路线继续导航 from_layer=Combat | reason=no_target
+12-31 01:33:45.416 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:45.435 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:46.032 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:46.052 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:46.638 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:46.654 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:47.247 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:47.515 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:47.532 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:48.116 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:48.136 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:48.717 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:48.733 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:49.317 [INFO ] [combat] 战斗动作切换 reason=hold_attack | owner=Combat | skill=- | handover_from=-
+12-31 01:33:49.453 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=663.0 | handover_from=-
+12-31 01:33:49.527 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:49.546 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:50.143 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:33:50.308 [INFO ] [combat] 战斗动作切换 reason=aoe_reposition | owner=Combat | skill=群体治愈 | aoe_stand_x=639.0 | handover_from=-
+12-31 01:33:50.838 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:50.860 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:51.585 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:51.727 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=crest_air | action=DROP | step=1/2
+12-31 01:33:53.571 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=DROP | step=1/2
+12-31 01:33:53.600 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=two_stage_left 原因={'no_glyph_peak': 1, 'feature_requires_identity_anchor': 1, 'ui_excluded_peak': 1, 'glyph_rejected': 3, 'glyph_identity_rejected': 2}
+12-31 01:33:53.813 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:53.927 [INFO ] [nav] 导航状态切换 state=ALIGN | reason=next_step | action=DROP | step=2/2
+12-31 01:33:53.938 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_pre_hold | action=WALK | step=2/2
+12-31 01:33:53.971 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport | action=WALK | step=2/2
+12-31 01:33:53.993 [INFO ] [teleport] 瞬移状态切换 state=active | reason=teleport | key=m | available=True | cooldown_sec=0.4
+12-31 01:33:53.993 [INFO ] [nav] 导航状态切换 state=EXEC | reason=teleport_hold | action=WALK | step=2/2
+12-31 01:33:54.021 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=2/2
+12-31 01:33:54.046 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=walk | key=m | available=True | cooldown_sec=0.35
+12-31 01:33:54.123 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:54.216 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:54.395 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=walk | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:54.505 [INFO ] [nav] 导航状态切换 state=SETTLE | reason=settle | action=WALK | step=2/2
+12-31 01:33:54.695 [INFO ] [nav] 导航状态切换 state=IDLE | reason=done | action=WALK | step=2/2
+12-31 01:33:54.915 [INFO ] [patrol] 航点#6 plat=4 x=701 距上次=12.6s 到达坐标=(174,94)
+12-31 01:33:54.916 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=6 | steps=2 | first_action=ROPE_GRAB
+12-31 01:33:54.916 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_runup | action=ROPE_GRAB | step=1/2
+12-31 01:33:55.069 [INFO ] [cluster] 聚怪状态切换 state=off | reason=out_of_range | detail=nav_rooted | cooldown_sec=0.0 | target_names=0
+12-31 01:33:55.814 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:55.887 [INFO ] [combat] 战斗动作切换 reason=out_of_range | owner=Patrol | skill=- | handover_from=-
+12-31 01:33:56.459 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump | action=ROPE_GRAB | step=1/2
+12-31 01:33:56.481 [INFO ] [nav] 导航状态切换 state=EXEC | reason=grab_jump_hold | action=ROPE_GRAB | step=1/2
+12-31 01:33:56.596 [INFO ] [nav] 导航状态切换 state=CRESTING | reason=grab_air | action=ROPE_GRAB | step=1/2
+12-31 01:33:56.823 [INFO ] [nav] 导航状态切换 state=REPLAN | reason=grab_failed | action=ROPE_GRAB | step=1/2
+12-31 01:33:56.847 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:56.867 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:57.459 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=828.0 | handover_from=-
+12-31 01:33:57.459 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:57.482 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:33:57.489 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-31 01:33:57.505 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:33:57.572 [INFO ] [combat] 战斗动作切换 reason=chase | owner=Combat | skill=- | handover_from=-
+12-31 01:33:57.572 [INFO ] [cluster] 聚怪状态切换 state=off | reason=chase | detail=disabled | cooldown_sec=0.0 | target_names=0
+12-31 01:33:57.572 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.33
+12-31 01:33:57.642 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-31 01:33:57.809 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:57.826 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:57.913 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:58.416 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:58.430 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:59.030 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:59.050 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:59.651 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=群体治愈 | aoe_stand_x=737.0 | handover_from=-
+12-31 01:33:59.651 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-31 01:33:59.667 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:33:59.692 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-31 01:33:59.715 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:33:59.769 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:33:59.769 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.35
+12-31 01:33:59.783 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:34:00.133 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-31 01:34:00.377 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:34:00.400 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:34:00.994 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:34:01.017 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:34:01.595 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre | owner=Combat | skill=- | handover_from=-
+12-31 01:34:01.595 [INFO ] [teleport] 瞬移状态切换 state=active | reason=combat:teleport_pre | key=m | available=True | cooldown_sec=0.0
+12-31 01:34:01.614 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_pre_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:34:01.636 [INFO ] [combat] 战斗动作切换 reason=combat:teleport | owner=Combat | skill=- | handover_from=-
+12-31 01:34:01.652 [INFO ] [combat] 战斗动作切换 reason=combat:teleport_hold | owner=Combat | skill=- | handover_from=-
+12-31 01:34:01.702 [INFO ] [combat] 战斗动作切换 reason=chase | owner=Combat | skill=- | handover_from=-
+12-31 01:34:01.702 [INFO ] [teleport] 瞬移状态切换 state=cooldown | reason=- | key=m | available=True | cooldown_sec=0.34
+12-31 01:34:01.725 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-31 01:34:01.884 [INFO ] [combat] 战斗动作切换 reason=cast:群体治愈 | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:34:01.900 [INFO ] [combat] 战斗动作切换 reason=cast_lock | owner=Combat | skill=群体治愈 | handover_from=-
+12-31 01:34:02.042 [INFO ] [teleport] 瞬移状态切换 state=ready | reason=- | key=m | available=True | cooldown_sec=0.0
+12-31 01:34:02.503 [INFO ] [combat] 战斗动作切换 reason=hold_attack_empty | owner=Combat | skill=- | handover_from=-
+12-31 01:34:02.636 [INFO ] [combat] 战斗动作切换 reason=no_target | owner=Patrol | skill=- | handover_from=Combat
+12-31 01:34:02.637 [INFO ] [route] 路线规划成功 map_id=211041300 | waypoint_index=6 | steps=1 | first_action=WALK
+12-31 01:34:02.637 [INFO ] [nav] 导航状态切换 state=EXEC | reason=walk | action=WALK | step=1/1
+12-31 01:34:02.667 [WARN ] [runtime] 单机游戏窗口失去焦点：已全松键并暂停；聚焦游戏窗口后手动点“恢复运行”
+12-31 01:34:02.698 [INFO ] [runtime] 进入待命（允许外部/人工接管）
+12-31 01:34:02.698 [INFO ] [command] standby
+12-31 01:50:27.021 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 51x73, 特征: 32x26
+12-31 01:50:27.050 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 51x73, 特征: 32x26 (x2)
+12-31 01:50:27.051 [INFO ] [config] 配置热重载成功 command=reload_cv | payload=-
+12-31 01:50:37.894 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 51x73, 特征: 32x26
+12-31 01:50:37.923 [INFO ] [stdout] [MainViewDetector] 成功载入两段式标定特征! 全身: 51x73, 特征: 32x26 (x2)
+12-31 01:50:37.924 [INFO ] [config] 配置热重载成功 command=reload_cv | payload=-
+12-31 01:51:30.324 [INFO ] [manual] 人工接管开始（单机预览页置顶操作：键盘直入前台游戏，鼠标经预览转发）
+12-31 01:51:43.431 [ERROR] [command] start_calibration: ValueError: 当前平台仅 260px 宽，至少要 400px，请换底部大平地
+12-31 01:51:57.872 [ERROR] [command] start_calibration: ValueError: 当前平台仅 350px 宽，至少要 400px，请换底部大平地
+12-31 01:52:08.948 [INFO ] [command] start_calibration
+12-31 01:52:08.977 [INFO ] [cv] 🔎 [名牌诊断] 真实匹配=否 输出=none 原因={'glyph_rejected': 1}
+12-31 01:52:18.061 [INFO ] [config] 配置热重载成功 command=reload_physics | payload=-
+12-31 01:52:35.520 [INFO ] [config] 配置热重载成功 command=reload_combat | payload=-
+12-31 01:52:35.526 [INFO ] [teleport] 热重载瞬移配置 enabled=True | key=m | available=True | job_supported=True | error=-
+12-31 01:52:35.527 [INFO ] [config] 配置热重载成功 command=reload_teleport | payload=-
+12-31 01:52:44.503 [ERROR] [runtime] 急停 reason=hud_closed
+12-31 01:52:44.728 [INFO ] [mcp] MCP 诊断服务已停止
+12-31 01:52:44.728 [INFO ] [runtime] 主循环停止
+12-31 01:52:45.391 [INFO ] [stdout] [replay] 已保存 1794 帧 -> logs\replays\211041300_20261231_015245_hud_closed.jsonl
+12-31 01:52:45.391 [INFO ] [stdout] [exit] tag=hud_closed plans=29 ticks=10721

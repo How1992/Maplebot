@@ -2112,6 +2112,14 @@ class BotRuntime:
         if self._active_clear is not None:
             return False
         if not manual:
+            if rule_steps and guard_key:
+                checker = getattr(handler, "can_start_active_clear", None)
+                if callable(checker):
+                    try:
+                        if not checker(str(guard_key), moment):
+                            return False
+                    except Exception:
+                        pass
             try:
                 cooldown = float(cfg.get("cooldown_sec", 15.0))
             except (TypeError, ValueError):
@@ -2273,6 +2281,14 @@ class BotRuntime:
             return False
         if self._active_clear is not None:
             return False
+        if rule_steps and guard_key:
+            checker = getattr(self._guard_handler, "can_start_active_clear", None)
+            if callable(checker):
+                try:
+                    if not checker(str(guard_key), float(now)):
+                        return False
+                except Exception:
+                    pass
         try:
             cooldown = float(cfg.get("cooldown_sec", 15.0))
         except (TypeError, ValueError):
@@ -3071,11 +3087,19 @@ class BotRuntime:
     def _steps_handover(self, state: dict, moment: float) -> None:
         self._workflow_release_event_keys()
         handler = self._guard_handler
+        guard_key = str(state.get("guard_key") or "")
+        if state.get("search_only"):
+            # 追击最后已知位置的导航完成/超时，正常结束并恢复巡逻。
+            state["step_type"] = ""
+            state["phase"] = "HANDOVER_KILL"
+            self._active_clear_phase = "HANDOVER_KILL"
+            self._finish_active_clear("done", moment)
+            return
         mark_done = getattr(handler, "mark_active_clear_done", None)
         if callable(mark_done):
             try:
                 mark_done(
-                    str(state.get("guard_key") or ""),
+                    guard_key,
                     int(state.get("track_id", 0) or 0),
                     float(moment),
                 )
@@ -3090,6 +3114,90 @@ class BotRuntime:
         state["phase"] = "HANDOVER_KILL"
         self._active_clear_phase = "HANDOVER_KILL"
         self._finish_active_clear("done", moment)
+        pending_fn = getattr(handler, "pending_chase_target", None)
+        if callable(pending_fn):
+            try:
+                target = pending_fn(guard_key, moment)
+            except Exception:
+                target = None
+            if isinstance(target, dict):
+                self._start_guard_search_chase(guard_key, target, moment)
+
+    def _start_guard_search_chase(
+        self, guard_key: str, target: dict, moment: float
+    ) -> bool:
+        key = str(guard_key or "")
+        if not key or not isinstance(target, dict):
+            return False
+        map_id = self._current_map_id()
+        target_map = target.get("map_id")
+        if (
+            target_map is not None
+            and map_id is not None
+            and str(target_map) != str(map_id)
+        ):
+            return False
+        try:
+            tx = float(target.get("world_x"))
+            ty = float(target.get("world_y"))
+        except (TypeError, ValueError):
+            return False
+        plat_raw = target.get("plat_id")
+        try:
+            plat_id = None if plat_raw is None else int(plat_raw)
+        except (TypeError, ValueError):
+            plat_id = None
+        map_key = str(map_id if map_id is not None else (target_map or ""))
+        if not map_key:
+            return False
+        wf = self._active_clear_workflow_config()
+        try:
+            nav_timeout = max(
+                0.1, float(wf.get("nav_timeout_sec", 10.0) or 10.0)
+            )
+        except (TypeError, ValueError):
+            nav_timeout = 10.0
+        step = {
+            "type": "move_to",
+            "timeout_sec": nav_timeout,
+            "targets_by_map": {
+                map_key: {
+                    "target_plat_id": plat_id,
+                    "target_x": tx,
+                    "target_y": ty,
+                    "arrive_tol_px": 30.0,
+                }
+            },
+            "settle_sec": 0.2,
+            "settle_vx_px": 15.0,
+            "settle_vy_px": 25.0,
+            "replan_interval_sec": 0.25,
+        }
+        prev_started_at = self._active_clear_last_started_at
+        started = self._start_active_clear(
+            "guard_chase",
+            moment,
+            manual=True,
+            guard_key=key,
+            track_id=0,
+            clear_steps=[step],
+        )
+        # 搜寻导航不能占用主动消除失败/重试的启动冷却时间戳。
+        self._active_clear_last_started_at = prev_started_at
+        if not started or self._active_clear is None:
+            return False
+        self._active_clear["search_only"] = True
+        _LOG.log_event(
+            INFO,
+            "guard",
+            "消除完成后前往最后已知位置搜寻守卫",
+            guard_key=key,
+            world_x=round(tx, 1),
+            world_y=round(ty, 1),
+            plat_id=plat_id,
+            timeout_sec=round(nav_timeout, 2),
+        )
+        return True
 
     def _steps_advance(self, state: dict, moment: float) -> None:
         steps = state.get("steps") or []
@@ -3124,6 +3232,11 @@ class BotRuntime:
             or step.get("target_template")
             or ""
         )
+        step_vars = state.get("step_vars") or {}
+        try:
+            best_score = float(step_vars.get("best_score", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            best_score = 0.0
         _LOG.log_event(
             WARN,
             "guard",
@@ -3134,8 +3247,15 @@ class BotRuntime:
             timeout_sec=round(timeout, 2),
             retries=int(state.get("retries", 0) or 0),
             template=template_hint or "-",
+            target_seen=bool(step_vars.get("target_seen", False)),
+            best_score=round(best_score, 4),
+            missing_streak=int(step_vars.get("missing_streak", 0) or 0),
+            attacks_sent=int(step_vars.get("attacks_sent", 0) or 0),
         )
         self._workflow_release_event_keys()
+        if state.get("search_only"):
+            self._finish_active_clear("done", moment)
+            return
         self._finish_active_clear("timeout", moment)
 
     def _steps_mouse_failed(
@@ -3800,6 +3920,28 @@ class BotRuntime:
             hit = self._active_clear_match(
                 frame, target_template, threshold
             )
+            raw_score = None
+            if isinstance(hit, dict) and hit.get("score") is not None:
+                try:
+                    raw_score = float(hit.get("score"))
+                except (TypeError, ValueError):
+                    raw_score = None
+            if raw_score is None:
+                matcher = getattr(self, "_active_clear_matcher", None)
+                candidate_score = getattr(matcher, "last_score", None)
+                if candidate_score is not None:
+                    try:
+                        raw_score = float(candidate_score)
+                    except (TypeError, ValueError):
+                        raw_score = None
+            if raw_score is not None:
+                try:
+                    prev_best = float(step_vars.get("best_score", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    prev_best = 0.0
+                step_vars["best_score"] = round(
+                    max(prev_best, raw_score), 4
+                )
             if hit is None:
                 streak = int(step_vars.get("missing_streak", 0) or 0) + 1
                 step_vars["missing_streak"] = streak
@@ -3846,13 +3988,30 @@ class BotRuntime:
         except (TypeError, ValueError):
             timeout = 0.0
         timeout_hit = timeout > 0.0 and elapsed >= timeout - 1e-9
+        timeout_action = str(
+            step.get("on_timeout", "fail") or "fail"
+        ).strip().lower()
         if not target_template:
             if timeout_hit:
                 self._workflow_release_event_keys()
                 step_vars["attack_holding"] = False
+                if timeout_action == "handover":
+                    self._log_attack_timeout_handover(
+                        state, step, moment, "no_target_template"
+                    )
+                    self._steps_handover(state, moment)
+                    return
                 self._steps_advance(state, moment)
                 return
         elif timeout_hit:
+            if timeout_action == "handover":
+                self._workflow_release_event_keys()
+                step_vars["attack_holding"] = False
+                self._log_attack_timeout_handover(
+                    state, step, moment, "timeout"
+                )
+                self._steps_handover(state, moment)
+                return
             self._steps_fail_timeout(state, step, moment)
             return
         holding = bool(step_vars.get("attack_holding"))
@@ -3876,6 +4035,38 @@ class BotRuntime:
         self._workflow_submit_keys((attack_key,), press + 0.05)
         step_vars["attack_holding"] = True
         step_vars["attack_release_at"] = moment + press
+        step_vars["attacks_sent"] = int(step_vars.get("attacks_sent", 0) or 0) + 1
+
+    def _log_attack_timeout_handover(
+        self,
+        state: dict,
+        step: dict,
+        moment: float,
+        reason_text: str,
+    ) -> None:
+        del moment
+        sv = state.get("step_vars") or {}
+        try:
+            best = float(sv.get("best_score", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            best = 0.0
+        try:
+            timeout = float(step.get("timeout_sec", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            timeout = 0.0
+        _LOG.log_event(
+            WARN,
+            "guard",
+            "攻击步骤超时按配置移交后置策略",
+            reason=reason_text,
+            step_index=int(state.get("step_index", 0) or 0),
+            step_type="attack_until_gone",
+            timeout_sec=round(timeout, 2),
+            target_seen=bool(sv.get("target_seen", False)),
+            best_score=round(best, 4),
+            missing_streak=int(sv.get("missing_streak", 0) or 0),
+            attacks_sent=int(sv.get("attacks_sent", 0) or 0),
+        )
 
     def _pump_step_wait(
         self, state: dict, step: dict, moment: float
@@ -4049,6 +4240,42 @@ class BotRuntime:
             if state.get("mode") == "steps"
             else ""
         )
+        search_only = bool(state.get("search_only"))
+        reason_text = str(reason)
+        guard_key_for_failure = str(state.get("guard_key") or "")
+        external_interrupt = (
+            reason_text
+            in (
+                "override",
+                "override_end",
+                "paused",
+                "pause",
+                "emergency",
+                "stop",
+                "map_change",
+                "release_all",
+                "reload_guard",
+                "resume",
+                "safety",
+                "event",
+                "search_found",
+            )
+            or reason_text.startswith("soft:")
+        )
+        if (
+            not search_only
+            and reason_text != "done"
+            and not external_interrupt
+            and guard_key_for_failure
+        ):
+            mark_failed = getattr(
+                self._guard_handler, "mark_active_clear_failed", None
+            )
+            if callable(mark_failed):
+                try:
+                    mark_failed(guard_key_for_failure, moment)
+                except Exception:
+                    pass
         mouse_held = bool(state.get("mouse_held"))
         mouse_forced_up = False
         # 任何非正常完成的中断都强制抬一次左键，覆盖点击/拖拽步骤中途被打断的情况。
@@ -5653,6 +5880,7 @@ class BotRuntime:
             in ("workflow", "steps", "closing")
         ):
             safety_or_event = False
+            search_found = False
             workflow_decision = None
             if self._brain is not None:
                 try:
@@ -5661,6 +5889,24 @@ class BotRuntime:
                     )
                 except Exception:
                     workflow_decision = None
+            if (
+                active_clear_state.get("search_only")
+                and workflow_decision is not None
+            ):
+                found_guard = getattr(workflow_decision, "guard", None)
+                if found_guard is not None and bool(
+                    getattr(found_guard, "active", False)
+                ):
+                    found_key = str(
+                        getattr(found_guard, "guard_key", "") or ""
+                    )
+                    if found_key == str(
+                        active_clear_state.get("guard_key") or ""
+                    ):
+                        # 搜寻途中重新识别到已消除守卫：立即结束搜寻，
+                        # 交还 Guard/Combat 直接进入 ENGAGING_KILL。
+                        self._finish_active_clear("search_found", now)
+                        search_found = True
             if workflow_decision is not None and str(
                 getattr(workflow_decision, "owner", "")
             ) in ("Safety", "Event"):
@@ -5668,7 +5914,7 @@ class BotRuntime:
                 self._finish_active_clear(
                     str(workflow_decision.owner).lower(), now
                 )
-            if not safety_or_event:
+            if not safety_or_event and not search_found:
                 try:
                     self._arbiter.clear_priority(COMBAT)
                     safety_req = (
@@ -6844,11 +7090,35 @@ class BotRuntime:
         keep_evade_route = bool(
             guard.state == GuardState.EVADING and guard.need_reposition
         )
+        combat_obj = getattr(getattr(self, "_brain", None), "combat", None)
+        try:
+            chase_stand_vy = float(
+                getattr(combat_obj, "stand_max_vy_px", 40.0)
+                if combat_obj is not None
+                else 40.0
+            )
+        except (TypeError, ValueError):
+            chase_stand_vy = 40.0
+        try:
+            chase_vy = abs(float(getattr(world, "vy", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            chase_vy = 0.0
+        chase_grounded = (
+            chase_vy <= chase_stand_vy + 1e-9
+            and not bool(getattr(self, "_knockback_hold", False))
+        )
+        chase_target_valid = (
+            bool(guard.target.get("position_valid", True))
+            if isinstance(guard.target, dict)
+            else True
+        )
         keep_chase_route = bool(
             guard.state == GuardState.ENGAGING_KILL
             and combat_decision is not None
             and not combat_decision.active
             and guard.target is not None
+            and chase_target_valid
+            and chase_grounded
             and getattr(world, "plat_id", None) is not None
             and getattr(world, "rope_id", None) is None
         )
@@ -7115,6 +7385,8 @@ class BotRuntime:
         target = getattr(guard, "target", None)
         if planner is None or not isinstance(target, dict):
             return None
+        if target.get("position_valid") is False:
+            return None
         try:
             tx = float(target["world_x"])
             ty = float(target["world_y"])
@@ -7123,8 +7395,38 @@ class BotRuntime:
         try:
             plan = planner.plan(world, (tx, ty))
         except Exception:
+            plan = None
+        if plan is not None and getattr(plan, "steps", None):
+            return plan
+        # 守卫框中心换算/精灵高度误差可能让目标 Y 略偏离平台表面；精确 plan 无目标时
+        # 回退到水平范围内垂直最近的平台，再走 plan_to_plat 追击，避免原地空等。
+        compiled = getattr(planner, "compiled", None)
+        main_platforms = getattr(compiled, "main_platforms", None)
+        if not callable(main_platforms):
             return None
-        return plan if plan is not None and getattr(plan, "steps", None) else None
+        best = None
+        for platform in main_platforms():
+            try:
+                px_min = float(platform.x_min)
+                px_max = float(platform.x_max)
+            except (TypeError, ValueError):
+                continue
+            if not (px_min - 24.0 <= tx <= px_max + 24.0):
+                continue
+            try:
+                clamped_x = min(max(tx, px_min), px_max)
+                delta = abs(float(platform.surface_y_at(clamped_x)) - ty)
+            except (TypeError, ValueError):
+                continue
+            if best is None or delta < best[0]:
+                best = (delta, int(platform.plat_id))
+        if best is None or best[0] > 160.0:
+            return None
+        try:
+            fallback = planner.plan_to_plat(world, best[1], tx)
+        except Exception:
+            return None
+        return fallback if fallback is not None and getattr(fallback, "steps", None) else None
 
     def _plan_guard_escape_route(self, world: WorldState, guard):
         """选择离守卫较远/易到达的其它主平台，交给 PathPlanner 出临时路线。"""

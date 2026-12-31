@@ -3,7 +3,8 @@
 单机与双机兼容的关键（与 CH9329 等价）：
 - 键位表由 ``input/keymap`` 唯一派生：相同的键名/别名、6KRO 上限、未知键报错；
 - 内部维护“期望按住集合”，按差量同步（与 InputService 的差量语义叠加后一致）；
-- ``click`` 与 CH9329 一样按下保持 30ms；``key_up_all`` 全量补发释放（含全部键位与鼠标三键）；
+- ``click`` 与 CH9329 一样按下保持 30ms；``key_up_all`` 全量补发释放键位，鼠标只释放
+  实际按下的按键（未按键时补发 RIGHTUP 会被游戏当成一次右键点击）；
 - ``wire_delay_sec``：模拟串口帧发送 + HID 轮询耗时（默认 2ms，单机模式由配置开启），
   避免单机本地直出比双机快一截导致参数在双机上出现时序偏差；
 - 焦点守卫：绑定本机游戏窗口后，注入前必须确认目标窗口在前台；不在前台则尝试安全聚焦，
@@ -443,12 +444,15 @@ class SendInputTransport(Transport):
         x, y = self._bg_pos()
         self._post(WM_MOUSEMOVE, self._mouse_mask, self._mouse_lparam(x, y))
 
-    def _post_release_all(self) -> None:
+    def _post_release_all(self, mouse_mask: int | None = None) -> None:
         for key in sorted(set(self._pressed) | set(CANONICAL_KEYS)):
             self._post_key(key, up=True)
         x, y = self._bg_pos()
-        for _button, (_down, up_msg, _bit) in _BG_BUTTONS.items():
-            self._post(up_msg, 0, self._mouse_lparam(x, y))
+        mask = self._mouse_mask if mouse_mask is None else int(mouse_mask)
+        # 只补发确实按下的鼠标键，避免无按键关闭/退出时把 RIGHTUP 当成右键点击。
+        for _button, (_down, up_msg, bit) in _BG_BUTTONS.items():
+            if mask & bit:
+                self._post(up_msg, 0, self._mouse_lparam(x, y))
         self._pressed.clear()
         self._mouse_mask = 0
 
@@ -550,6 +554,7 @@ class SendInputTransport(Transport):
             self._ensure_target()
             self._ensure_cursor_in_client()
             self._deliver([_mouse_event(flags[0])])
+            self._mouse_mask |= _BG_BUTTONS[key][2]
 
     def mouse_up(self, button: str = "left") -> None:
         key = str(button).lower()
@@ -566,6 +571,7 @@ class SendInputTransport(Transport):
                 return
             # 松开按键永远允许（即使焦点刚丢失也不能留粘键）。
             self._deliver([_mouse_event(flags[1])])
+            self._mouse_mask &= ~_BG_BUTTONS[key][2]
 
     def wheel(self, steps: int) -> None:
         value = int(steps)
@@ -607,9 +613,12 @@ class SendInputTransport(Transport):
                 return
             self._ensure_target()
             self._ensure_cursor_in_client()
+            bit = _BG_BUTTONS[key][2]
             for _ in range(max(1, int(count))):
+                self._mouse_mask |= bit
                 self._deliver([_mouse_event(flags[0])])
                 time.sleep(_CLICK_HOLD)  # 与 CH9329 一致的按下保持时长
+                self._mouse_mask &= ~bit
                 self._deliver([_mouse_event(flags[1])])
 
     def key_up_all(self) -> None:
@@ -623,14 +632,14 @@ class SendInputTransport(Transport):
                     pass
                 return
             # 防御性全量释放：不信任历史 _pressed，所有映射键位补发 keyup；
-            # 鼠标三键也补发 up，避免外部接管/拖动时急停留下粘键。
+            # 鼠标只对实际按下的键补发 up，避免未按键关闭 UI 时 RIGHTUP 被游戏
+            # 当成一次右键点击。
+            mouse_mask = self._mouse_mask
             keys = sorted(set(self._pressed) | set(CANONICAL_KEYS))
             events = [_key_event(key, up=True) for key in keys]
-            events += [
-                _mouse_event(MOUSEEVENTF_LEFTUP),
-                _mouse_event(MOUSEEVENTF_RIGHTUP),
-                _mouse_event(MOUSEEVENTF_MIDDLEUP),
-            ]
+            for button, (_down_flag, up_flag) in _MOUSE_FLAGS.items():
+                if mouse_mask & _BG_BUTTONS[button][2]:
+                    events.append(_mouse_event(up_flag))
             try:
                 self._send_events(events, best_effort=True, wire_delay=0.0)
             except Exception:
@@ -644,7 +653,7 @@ class SendInputTransport(Transport):
             hwnd = self._current_hwnd()
             if hwnd is not None and _is_window(hwnd) and _get_foreground_window() != hwnd:
                 try:
-                    self._post_release_all()
+                    self._post_release_all(mouse_mask=mouse_mask)
                 except Exception:
                     pass
 

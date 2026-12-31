@@ -62,7 +62,22 @@ def _test_keymap_and_local_transport() -> str:
     transport.key_up_all()
     if transport.pressed_keys:
         raise AssertionError("key_up_all 后仍有残留")
-    return f"keymap 一致 / 别名 / 6KRO / click={cost * 1000:.0f}ms / 全松干净"
+    sent = []
+    transport._send_events = lambda events, **_kwargs: sent.extend(events)  # type: ignore[method-assign]
+    transport.key_up_all()
+    mouse_flags = [int(e.mi.dwFlags) for e in sent if e.type == ts.INPUT_MOUSE]
+    if mouse_flags:
+        raise AssertionError(
+            f"未按住鼠标键时全松不应补发鼠标 up（会把 RIGHTUP 当右键点击）: {mouse_flags}"
+        )
+    sent.clear()
+    transport.mouse_down("right")
+    sent.clear()
+    transport.key_up_all()
+    mouse_flags = [int(e.mi.dwFlags) for e in sent if e.type == ts.INPUT_MOUSE]
+    if mouse_flags != [ts.MOUSEEVENTF_RIGHTUP]:
+        raise AssertionError(f"按住右键时全松应只补发 RIGHTUP: {mouse_flags}")
+    return f"keymap 一致 / 别名 / 6KRO / click={cost * 1000:.0f}ms / 全松干净且未按键不补发鼠标 UP"
 
 
 def _test_focus_guard() -> str:

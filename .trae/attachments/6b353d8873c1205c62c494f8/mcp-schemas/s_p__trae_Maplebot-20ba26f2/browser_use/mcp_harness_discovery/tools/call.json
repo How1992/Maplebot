@@ -1,0 +1,27 @@
+{
+  "name": "call",
+  "description": "Call a tool returned by discover. Revalidates discovery and uses the normal MCP permission flow. Authorized server IDs: mcp.config.plugin.global.trae-remote-official:code-review-report-plugin.review-report, mcp.config.plugin.global.trae-remote-official:deployment.deployment, mcp.config.plugin.global.trae-remote-official:trae-capabilities.trae-capabilities",
+  "arguments": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "CallArgs",
+    "type": "object",
+    "properties": {
+      "server_name": {
+        "type": "string"
+      },
+      "tool_name": {
+        "description": "Exact tool name returned by discover, not its display alias.",
+        "type": "string"
+      },
+      "args": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "required": [
+      "server_name",
+      "tool_name",
+      "args"
+    ]
+  }
+}
