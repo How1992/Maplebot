@@ -246,6 +246,10 @@ class Combat:
         self._turn_block_until = 0.0
         self._last_skill = ""
         self.last_reason = ""
+        # 贴边击退安全边距导致「整轮拒战」的最近时刻（-inf=未触发）。
+        # Patrol 据此跳过同平台清怪等待，避免在贴边航点上空耗 platform_clear_max_wait_sec。
+        self._edge_guard_blocked_at = float("-inf")
+        self._edge_guard_hit = False
         # 法师瞬移（打怪位移加速）：配置/可用性由组合根注入；缺省关闭。
         self._teleport_cfg: dict = {}
         self._teleport_enabled = False
@@ -589,6 +593,11 @@ class Combat:
         """是否处于瞬移位移屏蔽窗（含确认完成后的短暂余震宽限）。"""
         return now < self._teleport_guard_until
 
+    def teleport_sequence_active(self, now: float) -> bool:
+        """瞬移按键相位（方向前置/按压/保持）是否进行中；进行中不得被 nav_busy 让位打断。"""
+        del now
+        return bool(self._teleport_active)
+
     def recently_engaged(self, now: float) -> bool:
         """近期是否真实出过招：供组合根在目标闪白时暂缓离台。
 
@@ -805,6 +814,8 @@ class Combat:
         self._aoe_turn_started_at = 0.0
         self._turn_block_until = 0.0
         self._last_skill = ""
+        self._edge_guard_blocked_at = float("-inf")
+        self._edge_guard_hit = False
         self._cooldowns.clear()
         self._clear_teleport_active()
         self._teleport_cooldown_until = 0.0
@@ -862,6 +873,8 @@ class Combat:
 
     def update(self, world: WorldState, now: float, dt: float = 0.0) -> CombatDecision:
         """返回本帧是否掌权、以及要提交的键位（可能为空键=只锁不按）。"""
+        # 每帧重新判定贴边拒战标记：仅当本帧 _targets 真的因安全边距清空才刷新时刻。
+        self._edge_guard_hit = False
         # 前摇锁到期即清零，避免只读属性 cast_locked 在首次出招后永远为 True。
         if self._cast_lock_until > 0.0 and now >= self._cast_lock_until:
             self._cast_lock_until = 0.0
@@ -875,6 +888,8 @@ class Combat:
             return self._decision(False, None, "not_grounded")
 
         targets = self._targets(world)
+        if self._edge_guard_hit:
+            self._edge_guard_blocked_at = float(now)
         if any(self._alive_target_clue(target) for target in targets):
             # 只认真实存活线索；dying/dead/过期/漏检超限框不得刷新目标时间与评估窗。
             self._last_target_seen_at = float(now)
@@ -1321,37 +1336,38 @@ class Combat:
         是否真的在框内由 ``SkillBook.select`` 的 ``in_skill_box`` 判定。
 
         守卫焦点激活时只保留匹配的守卫目标，避免常规怪抢技能/切换锁定。
+
+        贴边接战保护（``edge_knockback_margin_px``）：角色处在平台某侧安全边距
+        以内时，只要同层还存在「受击会把角色往近侧台沿推」的怪，本轮整体不接战
+        （返回空列表交给 Patrol 先走离边缘）。注意不能只把那只危险怪过滤掉：
+        AoE 仍会命中它、它也能主动贴上来碰人——实机 211041400 绳 3 顶落 P3 左沿
+        66px 处，目标列表只剩左侧怪被允许，右侧怪被过滤但照样把角色往左推下台。
         """
-        result: list[MonsterTarget] = []
-        bounds = self._current_platform_bounds(world)
+        all_targets: list[MonsterTarget] = []
         for item in world.monsters or ():
             try:
-                target = MonsterTarget.from_dict(item)
+                all_targets.append(MonsterTarget.from_dict(item))
             except (KeyError, TypeError, ValueError):
                 continue
-            if (
-                bounds is not None
-                and self._guard_focus is None
-                and self.edge_knockback_margin_px > 0.0
-                and abs(target.dx) > 12.0
+        bounds = self._current_platform_bounds(world)
+        if (
+            all_targets
+            and bounds is not None
+            and self._guard_focus is None
+            and self.edge_knockback_margin_px > 0.0
+        ):
+            lo, hi = bounds
+            # 安全边距按平台半宽收紧：窄平台站在中间时仍允许接战，避免永远不进攻。
+            margin = self._knockback_safe_margin(lo, hi)
+            wx = float(world.wx)
+            near_left = (wx - lo) < margin
+            near_right = (hi - wx) < margin
+            if (near_left or near_right) and self._edge_threat_present(
+                all_targets, near_left=near_left, near_right=near_right
             ):
-                lo, hi = bounds
-                margin = self.edge_knockback_margin_px
-                # 目标在左 → 受击被推向右，需要右侧平台余量；目标在右同理。
-                # 贴边接战容易被接触击退推下台（实机 P13 右缘被僵尸推落到 P14、
-                # P16 左缘被推落到 P17 都是这么来的），先交给 Patrol 走离边缘。
-                # 例外：近身的一击必杀怪（刺蘑菇）立刻打死，比走位更安全。
-                oneshot = (
-                    self.edge_guard_oneshot_max_px > 0.0
-                    and target.name in self.edge_guard_oneshot_names
-                    and abs(target.dx) <= self.edge_guard_oneshot_max_px
-                )
-                if not oneshot:
-                    if target.dx < 0.0 and (hi - float(world.wx)) < margin:
-                        continue
-                    if target.dx > 0.0 and (float(world.wx) - lo) < margin:
-                        continue
-            result.append(target)
+                self._edge_guard_hit = True
+                return []
+        result = all_targets
         focus = self._guard_focus
         if focus is not None:
             key = str(focus.get("guard_key") or "")
@@ -1371,6 +1387,70 @@ class Combat:
                 focused.append(target)
             return focused
         return result
+
+    def _edge_threat_present(
+        self,
+        targets: list[MonsterTarget],
+        *,
+        near_left: bool,
+        near_right: bool,
+    ) -> bool:
+        """是否存在会把角色往近侧台沿推的怪（贴边整轮不接战的判据）。
+
+        - 贴左沿（near_left）：右侧 dx>12 的怪受击会把角色往左推下台；
+        - 贴右沿（near_right）：左侧 dx<-12 的怪同理；
+        - 与角色重叠 |dx|<=12 的怪推离方向不确定，贴边时同样按威胁处理；
+        - 只统计同层附近（追击垂直带略放宽）的怪，避免上下层平台怪误拦；
+        - 保留近身一击必杀例外（刺蘑菇）：贴脸秒掉比退让更安全。
+        """
+        dy_min, dy_max = self._chase_dy_band()
+        dy_min -= 15.0
+        dy_max += 15.0
+        for target in targets:
+            if not target.attackable:
+                continue
+            if not (dy_min <= target.dy <= dy_max):
+                continue
+            if (
+                self.edge_guard_oneshot_max_px > 0.0
+                and target.name in self.edge_guard_oneshot_names
+                and abs(target.dx) <= self.edge_guard_oneshot_max_px
+            ):
+                continue
+            if abs(target.dx) <= 12.0:
+                return True
+            if near_left and target.dx > 12.0:
+                return True
+            if near_right and target.dx < -12.0:
+                return True
+        return False
+
+    def _knockback_safe_margin(self, lo: float, hi: float) -> float:
+        """贴边接战的击退安全边距：配置值按平台半宽收紧。
+
+        ``edge_knockback_margin_px`` 应大于一次接触击退位移（实机 211041400 绳 3
+        顶落 P3 左沿仅 62px，被右侧怪碰一下即掉台）。窄平台半宽不足时取半宽，
+        这样站在平台中点（wx-lo == half_width）仍可正常接战，不会整张平台挂机。
+        """
+        configured = max(0.0, float(self.edge_knockback_margin_px))
+        if configured <= 0.0:
+            return 0.0
+        half_width = max(0.0, (float(hi) - float(lo)) * 0.5)
+        return min(configured, half_width)
+
+    def edge_guard_blocking(
+        self, now: float | None = None, *, max_age_sec: float = 0.4
+    ) -> bool:
+        """最近一帧是否因贴边击退安全边距整轮拒战（Patrol 据此跳过原地等清怪）。"""
+        stamp = float(self._edge_guard_blocked_at)
+        if stamp == float("-inf"):
+            return False
+        if now is None:
+            return True
+        try:
+            return (float(now) - stamp) <= max(0.0, float(max_age_sec)) + 1e-9
+        except (TypeError, ValueError):
+            return False
 
     def _current_platform_bounds(self, world: WorldState) -> tuple[float, float] | None:
         provider = self._platform_bounds
@@ -1737,8 +1817,22 @@ class Combat:
             # 扫描，避免拿错位的边界把全部候选站位钳掉（滚动镜头大图尤其要防）。
             if math.isfinite(wx) and math.isfinite(player_cx) and lo <= wx <= hi:
                 offset = player_cx - wx
-                x_min = lo + offset
-                x_max = hi + offset
+                # 与 world/targeting.py::_cluster_stand() 同口径的安全边距钳位：
+                # 防止走位贴到平台边缘后被怪击退掉台；平台窄于两侧边距时退回中点。
+                # 同时叠加贴边击退安全边距（edge_knockback_margin_px），避免在关闭
+                # 聚怪/仅跑 aoe_reposition 时把角色往台沿引；两套走位共用同一安全边界。
+                margin = max(
+                    0.0, float(getattr(self._cluster_params, "edge_margin_px", 0.0) or 0.0)
+                )
+                margin = max(margin, self._knockback_safe_margin(lo, hi))
+                if hi - lo < 2.0 * margin:
+                    mid = (lo + hi) / 2.0
+                    safe_lo = safe_hi = mid
+                else:
+                    safe_lo = lo + margin
+                    safe_hi = hi - margin
+                x_min = safe_lo + offset
+                x_max = safe_hi + offset
         stand = best_aoe_stand(
             eligible,
             choice.skill.box,
@@ -2187,6 +2281,9 @@ class Combat:
             return None
         params = self._cluster_params
         if not params.enabled:
+            # 早退分支同样清理聚怪瞬态，避免 _cluster_lure_started_at / 锁点残留
+            # 影响后续刚开启聚怪时的切簇保护窗判断。
+            self._clear_cluster_transient()
             self._cluster_diag_reason = "disabled"
             return None
         if now < self._cluster_abort_until:
@@ -2194,9 +2291,11 @@ class Combat:
             return None
         if self._teleport_active or self._in_teleport_eval(now):
             # 瞬移执行 / 落地评估窗内不启动/结算聚怪走位，避免预算/到点判罚误拉失败冷却。
+            self._clear_cluster_transient()
             self._cluster_diag_reason = "teleport_guard"
             return None
         if not self._has_ready_aoe(now):
+            self._clear_cluster_transient()
             self._cluster_diag_reason = "no_ready_aoe"
             return None
         player_cx = _player_cx(targets)

@@ -680,6 +680,193 @@ def aoe_turn_to_best_facing() -> str:
     return "到站转身 left；对齐后直接 cast:aoe"
 
 
+def clustering_early_exit_clears_transient() -> str:
+    """_cluster_lure 的 no_ready_aoe / teleport_guard / disabled 早退分支必须清理瞬态。"""
+    from world.targeting import ClusterParams
+
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_clustering_params(
+        _cluster_params(enabled=True, min_cluster_size=3, use_teleport=False)
+    )
+    targets = [
+        _monster(250.0, track_id=1),
+        _monster(300.0, track_id=2),
+        _monster(350.0, track_id=3),
+    ]
+    targets_mt = [
+        _cluster_mt(250.0, track_id=1),
+        _cluster_mt(300.0, track_id=2),
+        _cluster_mt(350.0, track_id=3),
+    ]
+    world = _world(targets)
+
+    def _assert_cleared(label: str) -> None:
+        if (
+            combat._cluster_lure_started_at != 0.0  # noqa: SLF001
+            or combat._cluster_lure_stand_x != 0.0  # noqa: SLF001
+            or combat._cluster_lure_player_cx != 0.0  # noqa: SLF001
+            or combat._cluster_lure_target_ids != ()  # noqa: SLF001
+            or combat._cluster_world_x is not None  # noqa: SLF001
+        ):
+            raise AssertionError(
+                f"{label} 早退应清理聚怪瞬态: started={combat._cluster_lure_started_at} "  # noqa: SLF001
+                f"stand_x={combat._cluster_lure_stand_x} world_x={combat._cluster_world_x}"  # noqa: SLF001
+            )
+
+    first = combat.update(world, 1.0)
+    if first.reason != "cluster_lure" or combat._cluster_lure_started_at <= 0.0:  # noqa: SLF001
+        raise AssertionError(f"应进入聚怪走位并记录起始快照: {first}")
+    # 1) no_ready_aoe：AoE 全在冷却时早退清瞬态
+    combat._cooldowns["aoe"] = 100.0  # noqa: SLF001
+    combat.update(world, 1.05)
+    if combat._cluster_diag_reason != "no_ready_aoe":  # noqa: SLF001
+        raise AssertionError(f"应命中 no_ready_aoe 分支: {combat._cluster_diag_reason}")  # noqa: SLF001
+    _assert_cleared("no_ready_aoe")
+    # 2) teleport_guard：瞬移执行/评估窗内早退清瞬态
+    combat._cooldowns["aoe"] = 0.0  # noqa: SLF001
+    rearmed = combat._cluster_lure(world, targets_mt, 1.1)  # noqa: SLF001
+    if rearmed is None or combat._cluster_lure_started_at <= 0.0:  # noqa: SLF001
+        raise AssertionError("瞬移分支用例前应重新进入聚怪走位")
+    combat._teleport_active = True  # noqa: SLF001
+    if combat._cluster_lure(world, targets_mt, 1.15) is not None:  # noqa: SLF001
+        raise AssertionError("瞬移保护窗内不应发起聚怪")
+    if combat._cluster_diag_reason != "teleport_guard":  # noqa: SLF001
+        raise AssertionError(f"应命中 teleport_guard 分支: {combat._cluster_diag_reason}")  # noqa: SLF001
+    _assert_cleared("teleport_guard")
+    combat._teleport_active = False  # noqa: SLF001
+    # 3) disabled：聚怪被禁用时早退清瞬态
+    again = combat._cluster_lure(world, targets_mt, 1.2)  # noqa: SLF001
+    if again is None or combat._cluster_lure_started_at <= 0.0:  # noqa: SLF001
+        raise AssertionError("disabled 分支用例前应重新进入聚怪走位")
+    combat._cluster_params = ClusterParams.disabled()  # noqa: SLF001
+    if combat._cluster_lure(world, targets_mt, 1.25) is not None:  # noqa: SLF001
+        raise AssertionError("聚怪禁用后不应发起聚怪")
+    if combat._cluster_diag_reason != "disabled":  # noqa: SLF001
+        raise AssertionError(f"应命中 disabled 分支: {combat._cluster_diag_reason}")  # noqa: SLF001
+    _assert_cleared("disabled")
+    return "no_ready_aoe / teleport_guard / disabled 早退均清空聚怪瞬态（started_at/锁点/目标快照）"
+
+
+def aoe_reposition_edge_margin() -> str:
+    """AoE 走位扫描需按 clustering.edge_margin_px 钳位，不得走到平台边缘贴边。"""
+    targets = [
+        _monster(330.0, track_id=1),
+        _monster(350.0, track_id=2),
+        _monster(360.0, track_id=3),
+        _monster(380.0, track_id=4),
+    ]
+
+    def make(margin: float):
+        combat = _combat()
+        combat.set_platform_bounds(lambda plat_id: (900.0, 1200.0) if plat_id == 1 else None)
+        combat.set_clustering_params(_cluster_params(enabled=False, edge_margin_px=margin))
+        return combat
+
+    # 无边距：最优站位落在画面 x=780（世界 1180，距平台右缘仅 20px）
+    raw = make(0.0).update(_world(targets), 1.0)
+    if raw.reason != "aoe_reposition" or raw.aoe_stand_x is None or abs(raw.aoe_stand_x - 780.0) > 1e-6:
+        raise AssertionError(f"无边距时最优站位应到 780 贴边: {raw}")
+    # edge_margin_px=36（与 _cluster_stand 同口径）：安全区世界 [936,1164]→画面 [536,764]，
+    # 站位被钳到 <=764；此组目标在 760 仍可覆盖 3 只（门槛）→ 走位但不得贴边。
+    margined = make(36.0).update(_world(targets), 1.0)
+    if margined.reason != "aoe_reposition" or margined.aoe_stand_x is None:
+        raise AssertionError(f"安全区内仍达标时应继续走位: {margined}")
+    if margined.aoe_stand_x > 764.0 + 1e-6 or abs(margined.aoe_stand_x - 760.0) > 1e-6:
+        raise AssertionError(f"站位应被安全边距钳到 760（<=764）: {margined.aoe_stand_x}")
+    # 只有贴边（800）才能覆盖 3 只时：安全边距内不达标，不得发起贴边走位。
+    edge_only = [
+        _monster(360.0, track_id=1),
+        _monster(380.0, track_id=2),
+        _monster(400.0, track_id=3),
+    ]
+    blocked = make(36.0).update(_world(edge_only), 1.0)
+    if blocked.reason == "aoe_reposition":
+        raise AssertionError(f"安全边距内无法达标时不得再贴边走位: {blocked}")
+    return "无安全边距最优 780；edge_margin_px=36 时钳到 760，贴边才达标则改常规决策"
+
+
+def edge_knockback_guard() -> str:
+    """贴边接战保护：211041400 绳3 顶落 P3 左沿（距左沿 62px），右侧怪不接战。"""
+    data = _profile()
+    data["combat"]["edge_knockback_margin_px"] = 160.0
+    combat = _combat(profile=data)
+    combat.set_platform_bounds(lambda plat_id: (1310.0, 2200.0) if plat_id == 3 else None)
+
+    def world(wx: float, monsters):
+        return WorldState(
+            wx=wx,
+            wy=-386.0,
+            vx=0.0,
+            vy=0.0,
+            eff_x=wx,
+            plat_id=3,
+            rope_id=None,
+            monsters=list(monsters),
+        )
+
+    # 绳顶落点 x=1372：距 P3 左沿 62px < 160px；怪在右侧（dx>0，受击被推向左）
+    # → 贴边不接战，交给 Patrol 沿路点走离边缘。
+    near_edge = combat.update(world(1372.0, [_monster(48.0, track_id=1)]), 1.0)
+    if near_edge.active or near_edge.reason != "no_target":
+        raise AssertionError(f"绳顶贴边有右侧怪时不应立刻接战: {near_edge}")
+    if not combat.edge_guard_blocking(1.0):
+        raise AssertionError("贴边拒战后应暴露 edge_guard_blocking 供 Patrol 解除清怪空等")
+    if combat.edge_guard_blocking(1.5):
+        raise AssertionError("贴边拒战标记应在 max_age 后过期")
+    # 实机 00:55:41：贴左沿时左侧怪（dx=-46）本来是「击退朝台内」允许出招，
+    # 但右侧仍有怪会被 AoE 命中/贴上来碰人，把角色往左推下台。只要存在右侧
+    # 危险怪，本轮整体不接战（不是只过滤那一只右侧怪）。
+    mixed = combat.update(
+        world(1376.0, [_monster(-46.0, track_id=1), _monster(48.0, track_id=2)]), 1.0
+    )
+    if mixed.active or mixed.reason != "no_target":
+        raise AssertionError(f"左侧怪可打但右侧还有危险怪时应整体不接战: {mixed}")
+    # 同站位怪在左侧（受击被推向右=台内）：允许立即接战/转身。
+    left_monster = combat.update(world(1372.0, [_monster(-15.0, track_id=2)]), 1.0)
+    if not left_monster.active:
+        raise AssertionError(f"怪在左侧、击退方向朝台内时应允许接战: {left_monster}")
+    # 走离边缘到距左沿 160px 处（=== 安全边距）：解除限制正常出招（左右都有怪也可打）。
+    safe = combat.update(
+        world(1470.0, [_monster(-46.0, track_id=1), _monster(48.0, track_id=2)]), 1.0
+    )
+    if not safe.active or not safe.reason.startswith("cast"):
+        raise AssertionError(f"走离安全边距后应恢复接战: {safe}")
+
+    # 窄平台（宽 170）：边距按半宽收紧到 85px，站在平台中点仍可正常出招，
+    # 不会被「两边都小于边距」卡成永不进攻。
+    narrow = _combat(profile=data)
+    narrow.set_platform_bounds(lambda plat_id: (0.0, 170.0) if plat_id == 3 else None)
+    narrow_world = WorldState(
+        wx=85.0,
+        wy=-386.0,
+        vx=0.0,
+        vy=0.0,
+        eff_x=85.0,
+        plat_id=3,
+        rope_id=None,
+        monsters=[_monster(40.0, track_id=1)],
+    )
+    narrow_decision = narrow.update(narrow_world, 1.0)
+    if not narrow_decision.active or not narrow_decision.reason.startswith("cast"):
+        raise AssertionError(f"窄平台站在中点应仍可接战: {narrow_decision}")
+
+    # aoe_reposition 走位扫描同样叠加击退安全边距（关闭聚怪时也不贴边）。
+    aoe_targets = [
+        _monster(330.0, track_id=1),
+        _monster(350.0, track_id=2),
+        _monster(360.0, track_id=3),
+        _monster(380.0, track_id=4),
+    ]
+    aoe_combat = _combat(profile=data)
+    aoe_combat.set_platform_bounds(lambda plat_id: (900.0, 1200.0) if plat_id == 1 else None)
+    aoe_combat.set_clustering_params(_cluster_params(enabled=False, edge_margin_px=36.0))
+    blocked = aoe_combat.update(_world(aoe_targets), 1.0)
+    if blocked.reason == "aoe_reposition":
+        raise AssertionError(f"击退安全边距内不得发起贴边 AoE 走位: {blocked}")
+    return "绳顶 P3 x=1372 右侧怪/混合两侧怪均不接战、走离 160px 后恢复；窄平台按半宽；aoe 走位同受约束"
+
+
 def aoe_reposition_when_threshold_unmet() -> str:
     """AoE 原地不达标但挪位可达标时，先走位聚怪（不再被 select 过滤掉直接追怪）。"""
     combat = _combat()
@@ -3059,6 +3246,9 @@ _OFFLINE_TESTS = (
     ("aoe_turn_at_stand", aoe_turn_to_best_facing),
     ("aoe_pending", aoe_reposition_when_threshold_unmet),
     ("aoe_bounds_guard", aoe_reposition_bounds_guard),
+    ("aoe_edge_margin", aoe_reposition_edge_margin),
+    ("edge_knockback_guard", edge_knockback_guard),
+    ("cluster_early_exit", clustering_early_exit_clears_transient),
     ("nav_rooted_cast", nav_rooted_blocks_reposition_allows_cast),
     ("cluster_lure_guard", cluster_lure_switch_guard),
     ("config", config_loads),

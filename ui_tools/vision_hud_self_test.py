@@ -893,6 +893,99 @@ def topology_ladder_rope_style() -> str:
     return "拓扑画布已区分梯子（双轨横档/暖木色）与绳子（单线端点杠/绿色）"
 
 
+def topology_overlay_controls() -> str:
+    """拓扑画布：未锁定告警不遮挡预设/图例，悬浮胶囊可折叠图例与复位视图。"""
+    from ui_tools.theme import EDGE_COLORS, GUARD
+
+    if len({EDGE_COLORS["ROPE_GRAB"], EDGE_COLORS["ROPE_CHAIN"], EDGE_COLORS["TELEPORT"]}) != 3:
+        raise AssertionError("绳抓/绳链/瞬移边色应互不相同")
+    for key in ("ROPE_GRAB", "ROPE_CHAIN", "TELEPORT"):
+        if EDGE_COLORS[key].lower() == GUARD.lower():
+            raise AssertionError(f"{key} 不应与守卫紫品红撞色")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    map_id = 100000203
+    compiled = load_compiled(_ROOT / "data" / "compiled" / f"{map_id}.json")
+    topology = PlatformMap.load(map_id, _ROOT / "data" / "maps")
+    step = compiled.edges[0].to_route_step()
+    snapshot = UIStateSnapshot(
+        ts=10.0,
+        control_owner="Patrol",
+        pressed_keys=(),
+        world=WorldState(100.0, 200.0, 0.0, 0.0, 100.0, None, None),
+        route=RoutePlan(steps=[step]),
+        nav_state="IDLE",
+        perf={},
+        alerts=(),
+        map_id=map_id,
+    )
+    canvas = TopologyCanvas()
+    canvas.resize(900, 560)
+    try:
+        canvas.set_state(snapshot, topology, compiled)
+        canvas.show()
+        app.processEvents()
+        canvas.grab()
+        banner = canvas._missing_banner_rect  # noqa: SLF001
+        legend = canvas._legend_box  # noqa: SLF001
+        if banner is None or legend is None:
+            raise AssertionError("未锁定平台告警横幅或图例未绘制")
+        if banner.intersects(legend):
+            raise AssertionError(f"告警横幅与图例重叠: {banner} vs {legend}")
+        for rect, _mode in canvas._mode_rects:  # noqa: SLF001
+            if banner.intersects(rect):
+                raise AssertionError(f"告警横幅与精简/全图按钮重叠: {banner} vs {rect}")
+        if len(canvas._view_btn_rects) != 3:  # noqa: SLF001
+            raise AssertionError(f"右下角应有 图例折叠/复位/缩放 3 个悬浮胶囊: {canvas._view_btn_rects}")
+        for rect, action in canvas._view_btn_rects:  # noqa: SLF001
+            if banner.intersects(rect):
+                raise AssertionError(f"告警横幅与悬浮胶囊 {action} 重叠")
+            if legend.intersects(rect):
+                raise AssertionError(f"图例与悬浮胶囊 {action} 重叠")
+
+        def click(point: QtCore.QPointF) -> None:
+            canvas.mousePressEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseButtonPress,
+                    point,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            canvas.mouseReleaseEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseButtonRelease,
+                    point,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            app.processEvents()
+
+        toggle_rect = next(rect for rect, action in canvas._view_btn_rects if action == "legend_toggle")  # noqa: SLF001
+        click(toggle_rect.center())
+        canvas.grab()
+        if not canvas._legend_collapsed or canvas._legend_rects:  # noqa: SLF001
+            raise AssertionError("点击图例胶囊后应折叠图例并清空可点击行")
+        toggle_rect = next(rect for rect, action in canvas._view_btn_rects if action == "legend_toggle")  # noqa: SLF001
+        click(toggle_rect.center())
+        canvas.grab()
+        if canvas._legend_collapsed or not canvas._legend_rects:  # noqa: SLF001
+            raise AssertionError("再次点击图例胶囊应重新展开图例")
+        canvas._zoom = 2.4  # noqa: SLF001
+        canvas._pan_x = 12.0  # noqa: SLF001
+        reset_rect = next(rect for rect, action in canvas._view_btn_rects if action == "reset")  # noqa: SLF001
+        click(reset_rect.center())
+        if abs(canvas._zoom - 1.0) > 1e-6 or abs(canvas._pan_x) > 1e-6:  # noqa: SLF001
+            raise AssertionError(f"复位视图未恢复 zoom/pan: {canvas._zoom}, {canvas._pan_x}")
+    finally:
+        canvas.close()
+        app.processEvents()
+    return "告警横幅不遮挡预设/图例/悬浮胶囊；图例折叠/展开与复位视图可点击"
+
+
+
 _OFFLINE_TESTS = (
     ("snapshot_combat", snapshot_carries_combat),
     ("provider_compat", snapshot_provider_compat),
@@ -906,6 +999,7 @@ _OFFLINE_TESTS = (
     ("vision_compact", vision_compact_and_toolbar),
     ("topology_filters", topology_filters_and_hover),
     ("topology_ladder_rope", topology_ladder_rope_style),
+    ("topology_overlay_controls", topology_overlay_controls),
 )
 
 

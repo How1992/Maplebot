@@ -3127,6 +3127,192 @@ def runtime_teleport_cooldown_sync() -> str:
     return "Combat ↔ Navigator 瞬移剩余冷却双向取最大同步正确"
 
 
+def ui_polish_panel() -> str:
+    """右侧面板/曲线精致化：暂停原因语义配色、保存栏脏状态、SpinBox 单位后缀、趋势图悬停。"""
+    from PySide6 import QtCore, QtGui
+
+    from ui_tools.exp_panel import ExpPanel, ExpTrendChart
+    from ui_tools.theme import ACCENT, DANGER, WARNING
+    from world.exp_history import ExpHistory
+
+    app = _app()
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        snapshot = _snapshot()
+        panel = ControlPanel(
+            snapshot_provider=lambda: snapshot,
+            command_sink=lambda kind, payload: None,
+            penalty_provider=lambda: {},
+            config_dir=root,
+        )
+        panel.show()
+        app.processEvents()
+        try:
+            # 1) 暂停原因横幅语义配色：startup/standby 蓝灰、pause:ui 琥珀、emergency 红。
+            cases = (
+                (
+                    "neutral",
+                    replace(snapshot, control_owner="Idle", runtime={"paused": True, "pause_reason": "startup", "last_error": ""}),
+                    ACCENT,
+                ),
+                (
+                    "neutral",
+                    replace(snapshot, control_owner="Idle", runtime={"paused": True, "pause_reason": "standby", "last_error": ""}),
+                    ACCENT,
+                ),
+                (
+                    "warning",
+                    replace(snapshot, control_owner="Idle", runtime={"paused": True, "pause_reason": "pause:ui", "last_error": ""}),
+                    WARNING,
+                ),
+                (
+                    "danger",
+                    replace(snapshot, control_owner="Emergency", runtime={"paused": True, "last_error": "emergency:state_not_ready"}),
+                    DANGER,
+                ),
+            )
+            for expected_level, snap, tone in cases:
+                panel.refresh(snap)
+                app.processEvents()
+                label = panel._pause_reason_label
+                if label.isHidden():
+                    raise AssertionError("暂停原因横幅应可见")
+                qss = label.styleSheet()
+                if panel._pause_reason_level != expected_level or tone not in qss:
+                    raise AssertionError(
+                        f"暂停原因配色错误: level={panel._pause_reason_level} expected={expected_level}, qss={qss}"
+                    )
+                if "border-left: 3px solid" not in qss or "background:" not in qss:
+                    raise AssertionError(f"暂停原因横幅缺少淡底色/左侧细竖条: {qss}")
+            panel.refresh(snapshot)
+            app.processEvents()
+
+            # 2) 保存栏脏状态：修改字段 → 显示「● 未保存更改」，保存成功 → 清除。
+            save_btn = next(
+                button
+                for button in panel._button_save_bars
+                if isinstance(button, QtWidgets.QPushButton)
+                and button.text().startswith("保存感知")
+            )
+            bar = panel._button_save_bars[save_btn]
+            if panel._is_dirty(bar):
+                raise AssertionError("初始状态不应标记未保存")
+            edit = panel._perception_fields["model_path"]
+            edit.setText("tmp-model.onnx")
+            edit.textEdited.emit("tmp-model.onnx")
+            app.processEvents()
+            if not panel._is_dirty(bar):
+                raise AssertionError("修改字段后保存栏应显示未保存更改")
+            label = panel._dirty_labels[bar]
+            if label.isHidden() or "未保存更改" not in label.text():
+                raise AssertionError(f"脏状态提示文案异常: {label.text()}")
+            save_btn.click()
+            app.processEvents()
+            if panel._is_dirty(bar):
+                raise AssertionError("保存成功后应清除未保存更改提示")
+            if len(panel._dirty_labels) < 6 or len(panel._button_save_bars) < 6:
+                raise AssertionError("各 Tab 保存栏均应绑定脏状态提示")
+
+            # 3) SpinBox 统一单位后缀并清理标签尾部重复单位。
+            if panel._perception_fields["imgsz"].suffix() != " px":
+                raise AssertionError(f"imgsz 缺少 px 后缀: {panel._perception_fields['imgsz'].suffix()!r}")
+            if panel._combat_fields["stand_max_vy_px"].suffix() != " px/s":
+                raise AssertionError("stand_max_vy_px 缺少 px/s 后缀")
+            if panel._combat_fields["hold_attack_sec"].suffix() != " s":
+                raise AssertionError("hold_attack_sec 缺少 s 后缀")
+            if panel._safety_fields["dead_hp_pct"].suffix() != " %":
+                raise AssertionError("dead_hp_pct 缺少 % 后缀")
+            dead_confirm = panel._safety_fields["dead_confirm_sec"]
+            if dead_confirm.suffix() != " s" or "（秒）" in str(dead_confirm.property("fieldCaption") or ""):
+                raise AssertionError(
+                    f"死亡确认应改为后缀 s 且标签去重: {dead_confirm.suffix()!r} / {dead_confirm.property('fieldCaption')}"
+                )
+            spins = [
+                widget
+                for widget in panel.findChildren(QtWidgets.QWidget)
+                if isinstance(widget, (QtWidgets.QSpinBox, QtWidgets.QDoubleSpinBox))
+            ]
+            bad_suffix = [w.suffix() for w in spins if w.suffix().strip() in ("秒", "毫秒")]
+            if bad_suffix:
+                raise AssertionError(f"仍有中文后缀未统一: {bad_suffix}")
+            suffixed = sum(1 for w in spins if w.suffix())
+            if suffixed < len(spins) - 16:
+                raise AssertionError(f"仍有过半数值控件缺少单位后缀: {suffixed}/{len(spins)}")
+        finally:
+            panel.close()
+            app.processEvents()
+
+    # 4) 经验曲线悬停十字准星/Tooltip、主色统一与空状态。
+    base = 1_700_000_040.0
+    wall = [base + 30.0]
+    with tempfile.TemporaryDirectory() as name:
+        history = ExpHistory(Path(name) / "exp_history.json", clock=lambda: wall[0])
+        history.add(4000.0, when=base - 300.0)
+        history.add(3000.0, when=base - 120.0)
+        history.add(2000.0, when=base - 30.0)
+        panel = ExpPanel(
+            clock=lambda: 0.0,
+            wall_clock=lambda: wall[0],
+            history_path=Path(name) / "exp_history.json",
+            history=history,
+        )
+        panel.resize(900, 660)
+        panel.show()
+        panel.render_now(0.0)
+        app.processEvents()
+        try:
+            chart = panel._trend
+            chart._canvas.repaint()
+            app.processEvents()
+            points = chart._plot_points
+            if len(points) < 5:
+                raise AssertionError(f"曲线绘制后应记录可悬停点位: {len(points)}")
+            mid = points[len(points) // 2]
+            chart.set_hover_pos(mid)
+            chart._canvas.repaint()
+            app.processEvents()
+            if chart.hover_index() is None:
+                raise AssertionError("鼠标悬停应命中最近数据点")
+            hover_text = chart.hover_text()
+            if "EXP/m" not in hover_text or "获得" not in hover_text or not chart._hover_time:
+                raise AssertionError(f"悬停 Tooltip 文案缺少时间/收益: {hover_text}")
+            image = chart._canvas.grab().toImage()
+            accent_hits = 0
+            warning_hits = 0
+            for px in range(0, image.width(), 1):
+                for py in range(0, image.height(), 1):
+                    name_color = image.pixelColor(px, py).name().lower()
+                    if name_color == ACCENT.lower():
+                        accent_hits += 1
+                    elif name_color == WARNING.lower():
+                        warning_hits += 1
+            if accent_hits <= 0:
+                raise AssertionError("经验曲线/进度条主色未统一使用 ACCENT")
+            if warning_hits > 0:
+                raise AssertionError(f"经验曲线仍残留 WARNING 主色: {warning_hits}px")
+        finally:
+            panel.close()
+            app.processEvents()
+    empty = ExpTrendChart()
+    empty.resize(420, 200)
+    empty.show()
+    app.processEvents()
+    try:
+        empty._canvas.repaint()
+        app.processEvents()
+        if empty.has_history or empty._plot_points:
+            raise AssertionError("无历史时曲线不应有数据点")
+        empty.set_hover_pos(QtCore.QPointF(100.0, 60.0))
+        empty._canvas.repaint()
+        app.processEvents()
+        if empty._canvas.grab().isNull() or empty.hover_text():
+            raise AssertionError("空状态应可渲染且不产生悬停数据")
+    finally:
+        empty.close()
+        app.processEvents()
+    return "暂停原因三级配色、保存栏脏状态、SpinBox 单位后缀、曲线悬停/统一主色/空状态全部正常"
+
+
 _TESTS = (
     ("command_inbox", command_inbox_thread_safe),
     ("teleport_cooldown_sync", runtime_teleport_cooldown_sync),
@@ -3156,6 +3342,7 @@ _TESTS = (
     ("guard_ui", guard_panel_and_preview),
     ("edge_hit", _point_segment_distance),
     ("theme_contrast", theme_contrast),
+    ("ui_polish_panel", ui_polish_panel),
 )
 
 

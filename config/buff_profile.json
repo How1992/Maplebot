@@ -37,6 +37,7 @@
     "stable_frames": 1,
     "force_exit_sec": 0.25,
     "release_cooldown_sec": 0.45,
+    "vertical_jitter_px": 32.0,
     "ignore_actions": [
       "JUMP",
       "DROP",

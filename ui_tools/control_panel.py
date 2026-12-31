@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import html
 import math
+import re
 import time
 
 from pathlib import Path
@@ -79,14 +80,18 @@ from ui_tools.labels import (
     snapshot_stale_text,
 )
 from ui_tools.theme import (
+    ACCENT,
+    DANGER,
     HEADER_HEIGHT,
     LINK_LEVEL_COLORS,
     OWNER_COLORS,
     SPACE_MD,
     SPACE_SM,
     SPACE_XS,
+    WARNING,
     apply_theme,
     color as theme_color,
+    soft_rgba,
 )
 from ui_tools.widgets import Card, CompactForm, badge_style
 
@@ -218,6 +223,10 @@ class ControlPanel(QtWidgets.QWidget):
         self._last_penalty_at = 0.0
         self._last_owner = ""
         self._last_link_text = ""
+        # 保存栏脏状态：{saveBar: 提示 QLabel}，修改字段后高亮、保存成功后清除。
+        self._dirty_labels: dict[object, QtWidgets.QLabel] = {}
+        self._button_save_bars: dict[object, QtWidgets.QFrame] = {}
+        self._dirty_suppressed = False
         self._key_test_buttons: list[QtWidgets.QPushButton] = []
         self._perception_fields: dict[str, QtWidgets.QWidget] = {}
         self._capture_fields: dict[str, QtWidgets.QWidget] = {}
@@ -264,22 +273,27 @@ class ControlPanel(QtWidgets.QWidget):
         self._header_bar.setMinimumHeight(HEADER_HEIGHT)
         self._header_layout = QtWidgets.QHBoxLayout(self._header_bar)
         self._header_layout.setContentsMargins(SPACE_MD, 6, SPACE_MD, 6)
-        self._header_layout.setSpacing(SPACE_SM)
+        self._header_layout.setSpacing(5)
         self._owner_label = QtWidgets.QLabel("掌权=—")
         self._owner_label.setStyleSheet(badge_style(_MUTED))
+        self._owner_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed
+        )
         self._header_layout.addWidget(self._owner_label)
         # T7.1 连接状态：左边“连接：”标签，右边共享内存/外部接管两行并列显示。
         # 只读快照，不碰引擎。
         self._link_caption = QtWidgets.QLabel("连接：")
-        self._link_caption.setObjectName("summary")
+        self._link_caption.setObjectName("linkBadge")
         self._link_caption.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
         self._link_block = QtWidgets.QWidget()
         link_layout = QtWidgets.QHBoxLayout(self._link_block)
         link_layout.setContentsMargins(0, 0, 0, 0)
-        link_layout.setSpacing(4)
+        link_layout.setSpacing(2)
         link_layout.addWidget(self._link_caption)
+        # 顶栏空间有限：双行徽章点已足够表意，「连接：」仅保留控件与文本供兼容读取。
+        self._link_caption.setVisible(False)
         self._link_label = QtWidgets.QLabel("—")
-        self._link_label.setObjectName("summary")
+        self._link_label.setObjectName("linkBadge")
         self._link_label.setTextFormat(QtCore.Qt.RichText)
         self._link_label.setWordWrap(False)
         self._link_label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
@@ -293,12 +307,20 @@ class ControlPanel(QtWidgets.QWidget):
             QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed
         )
         self._header_layout.addWidget(self._link_block, 1)
+        # 1px 竖线分隔连接徽章与操作按钮区，避免信息与动作混成一片。
+        self._header_divider = QtWidgets.QFrame()
+        self._header_divider.setObjectName("headerDivider")
+        self._header_divider.setFixedWidth(1)
+        self._header_divider.setFixedHeight(26)
+        self._header_divider.setSizePolicy(
+            QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed
+        )
         self._resume_button = QtWidgets.QPushButton("恢复运行")
         self._resume_button.setObjectName("primary")
         self._standby_button = QtWidgets.QPushButton("待命")
-        self._standby_button.setObjectName("secondary")
+        self._standby_button.setObjectName("quiet")
         self._pause_button = QtWidgets.QPushButton("暂停")
-        self._pause_button.setObjectName("ghost")
+        self._pause_button.setObjectName("quiet")
         self._emergency_button = QtWidgets.QPushButton("急停")
         self._emergency_button.setObjectName("danger")
         self._resume_button.setToolTip("解除暂停/急停并重新开始巡逻")
@@ -316,6 +338,9 @@ class ControlPanel(QtWidgets.QWidget):
         self._standby_button.clicked.connect(self._post_standby)
         self._pause_button.clicked.connect(self._post_pause)
         self._emergency_button.clicked.connect(self._post_emergency)
+        self._header_layout.addWidget(
+            self._header_divider, 0, QtCore.Qt.AlignVCenter
+        )
         for button in (
             self._resume_button,
             self._standby_button,
@@ -341,7 +366,7 @@ class ControlPanel(QtWidgets.QWidget):
         self._pause_reason_label.setSizePolicy(
             QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
         )
-        self._pause_reason_label.setStyleSheet(f"color:{_ERROR}; font-size:11px;")
+        self._pause_reason_level = "neutral"
         self._pause_reason_label.hide()
         banner_layout.addWidget(self._pause_reason_label)
         # 采集/感知线程停滞的红色告警：快照超过阈值没更新时必须显式可见。
@@ -377,6 +402,7 @@ class ControlPanel(QtWidgets.QWidget):
         self._root_layout.addWidget(self.status)
 
         self._load_all()
+        self._apply_spin_suffixes()
 
     # ---- 供 HUD 复用顶栏 / 横幅 / 底栏（独立使用时保留在面板内） ---------
 
@@ -412,16 +438,56 @@ class ControlPanel(QtWidgets.QWidget):
 
     def _status(self, text: str, color: str = _OK) -> None:
         self.status.setText(text)
+        self.status.setToolTip(text)
         self.status.setStyleSheet(self._status_qss(color))
 
     @staticmethod
+    def _pause_level(
+        pause_reason: str,
+        last_error: str,
+        *,
+        standby_mode: bool,
+        soft_mode: bool,
+    ) -> str:
+        """按暂停原因分级：neutral 蓝灰 / warning 琥珀 / danger 异常急停红。"""
+        reason_key = str(pause_reason or "").strip().lower()
+        error_key = str(last_error or "").strip().lower()
+        if (
+            error_key.startswith("emergency:")
+            or reason_key.startswith("emergency:")
+            or "exception" in error_key
+        ):
+            return "danger"
+        if reason_key in ("startup", "standby") or standby_mode:
+            return "neutral"
+        if soft_mode or reason_key in ("pause:ui", "ui", "state_not_ready", "patrol_exhausted"):
+            return "warning"
+        return "warning"
+
+    def _apply_pause_reason_style(self, level: str) -> None:
+        """暂停原因横幅：淡底色 + 左侧细竖条，按语义级别着色（token 全部来自 theme）。"""
+        tones = {"neutral": ACCENT, "warning": WARNING, "danger": DANGER}
+        key = level if level in tones else "neutral"
+        tone = tones[key]
+        self._pause_reason_level = key
+        self._pause_reason_label.setProperty("pauseLevel", key)
+        self._pause_reason_label.setStyleSheet(
+            f"color:{tone}; background:{soft_rgba(tone, 0.12)};"
+            f" border-left: 3px solid {tone}; border-radius: 4px;"
+            f" padding: 4px 10px; font-size: 11px; font-weight: 600;"
+        )
+
+    @staticmethod
     def _link_html(shm: Any, override: Any) -> str:
-        """连接摘要：共享内存与外部接管端口各占一行，按级别着色。"""
+        """连接摘要：共享内存与外部接管端口各占一行，用紧凑徽章点着色。"""
         colors = LINK_LEVEL_COLORS
-        lines = [
-            f'<span style="color:{colors.get(level, _MUTED)}">{text}</span>'
-            for text, level in link_status_parts(shm, override)
-        ]
+        lines = []
+        for text, level in link_status_parts(shm, override):
+            tone = colors.get(level, _MUTED)
+            lines.append(
+                f'<span style="color:{tone}">●</span>'
+                f'<span style="color:{tone}"> {html.escape(str(text))}</span>'
+            )
         return "<br>".join(lines)
 
     @staticmethod
@@ -556,19 +622,26 @@ class ControlPanel(QtWidgets.QWidget):
             row.addWidget(button)
         return row
 
-    @staticmethod
-    def _save_bar(*buttons: QtWidgets.QWidget, primary: QtWidgets.QWidget | None = None) -> QtWidgets.QFrame:
-        """吸底保存操作条：主按钮放最右，避免在卡片中间乱塞保存按钮。"""
+    def _save_bar(self, *buttons: QtWidgets.QWidget, primary: QtWidgets.QWidget | None = None) -> QtWidgets.QFrame:
+        """吸底保存操作条：未保存提示 + 次级按钮 + 主按钮（最右）。"""
         bar = QtWidgets.QFrame()
         bar.setObjectName("saveBar")
         row = QtWidgets.QHBoxLayout(bar)
         row.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_SM)
         row.setSpacing(SPACE_SM)
         row.addStretch(1)
+        dirty = QtWidgets.QLabel("● 未保存更改")
+        dirty.setObjectName("dirtyHint")
+        dirty.setToolTip("当前页有字段已修改但尚未保存")
+        dirty.setVisible(False)
+        row.addWidget(dirty)
+        self._dirty_labels[bar] = dirty
         for button in buttons:
             row.addWidget(button)
+            self._button_save_bars[button] = bar
         if primary is not None:
             row.addWidget(primary)
+            self._button_save_bars[primary] = bar
         return bar
 
     @staticmethod
@@ -590,7 +663,153 @@ class ControlPanel(QtWidgets.QWidget):
         box.setSpacing(0)
         box.addWidget(self._scroll(page), 1)
         box.addWidget(save_bar)
+        self._bind_dirty_tracking(page, save_bar)
         return container
+
+    # ---- 保存栏脏状态 & SpinBox 单位后缀 -------------------------------
+
+    def _bind_dirty_tracking(self, page: QtWidgets.QWidget, save_bar: QtWidgets.QFrame) -> None:
+        """把页面内所有可编辑字段接到对应保存条的「未保存更改」提示。"""
+        if save_bar not in self._dirty_labels:
+            return
+
+        def mark(*_args) -> None:
+            self._mark_dirty(save_bar)
+
+        for widget in page.findChildren(QtWidgets.QWidget):
+            if isinstance(widget, QtWidgets.QLineEdit):
+                widget.textEdited.connect(mark)
+            elif isinstance(widget, (QtWidgets.QSpinBox, QtWidgets.QDoubleSpinBox)):
+                def spin_mark(*_args, _w=widget) -> None:
+                    if self._dirty_suppressed or self._filling_tables:
+                        return
+                    if not (_w.hasFocus() or _w.underMouse()):
+                        return
+                    mark()
+
+                widget.valueChanged.connect(spin_mark)
+                widget.editingFinished.connect(spin_mark)
+            elif isinstance(widget, QtWidgets.QComboBox):
+                widget.activated.connect(mark)
+            elif isinstance(widget, QtWidgets.QCheckBox):
+                widget.clicked.connect(mark)
+            elif isinstance(widget, QtWidgets.QTableWidget):
+                widget.itemChanged.connect(mark)
+
+    def _mark_dirty(self, save_bar: QtWidgets.QFrame | None) -> None:
+        if save_bar is None or self._dirty_suppressed or self._filling_tables:
+            return
+        label = self._dirty_labels.get(save_bar)
+        if label is not None and label.isHidden():
+            label.setVisible(True)
+
+    def _clear_dirty(self, save_bar: QtWidgets.QFrame | None) -> None:
+        if save_bar is None:
+            return
+        label = self._dirty_labels.get(save_bar)
+        if label is not None and not label.isHidden():
+            label.setVisible(False)
+
+    def _mark_saved_from_sender(self) -> None:
+        """保存成功后清除本次点击按钮所属保存条的脏提示。"""
+        bar = self._button_save_bars.get(self.sender())
+        if bar is not None:
+            self._clear_dirty(bar)
+
+    def _is_dirty(self, save_bar: QtWidgets.QFrame) -> bool:
+        label = self._dirty_labels.get(save_bar)
+        return bool(label is not None and not label.isHidden())
+
+    @staticmethod
+    def _spin_caption(widget: QtWidgets.QWidget) -> str:
+        caption = str(widget.property("fieldCaption") or "").strip()
+        if caption:
+            return caption
+        parent = widget.parentWidget()
+        if parent is None:
+            return ""
+        labels = [lab for lab in parent.findChildren(QtWidgets.QLabel) if lab.text().strip()]
+        for label in labels:
+            if label.objectName() == "fieldLabel":
+                return label.text().strip()
+        return labels[0].text().strip() if len(labels) == 1 else ""
+
+    _SPIN_UNIT_SUFFIX = (
+        ("px/s", " px/s"),
+        ("px", " px"),
+        ("ms", " ms"),
+        ("毫秒", " ms"),
+        ("秒", " s"),
+        ("%", " %"),
+        ("百分比", " %"),
+        ("Hz", " Hz"),
+        ("帧数", " 帧"),
+        ("确认帧", " 帧"),
+        ("稳定帧", " 帧"),
+        ("帧", " 帧"),
+        ("目标数", " 只"),
+    )
+
+    @classmethod
+    def _suffix_for_caption(cls, caption: str) -> str:
+        text = str(caption or "")
+        if not text:
+            return ""
+        if text.strip() in ("目标 X", "目标 Y"):
+            return " px"
+        for token, suffix in cls._SPIN_UNIT_SUFFIX:
+            if token in text:
+                return suffix
+        return ""
+
+    @staticmethod
+    def _strip_caption_unit(caption: str) -> str:
+        text = str(caption or "")
+        return re.sub(r"[（(]\s*(?:px/s|px|ms|s|秒|%|Hz)\s*[）)]\s*$", "", text).strip()
+
+    def _apply_spin_suffixes(self) -> None:
+        """统一数值 SpinBox 单位后缀（px / s / ms / % 等），并去掉标签尾部重复单位。"""
+        suffix_map = {
+            "秒": " s",
+            "s": " s",
+            "毫秒": " ms",
+            "ms": " ms",
+            "像素": " px",
+            "px": " px",
+            "空格": " ",
+        }
+        caption_special = {
+            "采集宽度": " px",
+            "采集高度": " px",
+            "输入尺寸（imgsz）": " px",
+            "采集帧率": " fps",
+            "丢弃数量": " 个",
+            "点击次数": " 次",
+            "最大检测数": " 个",
+        }
+        for widget in self.findChildren(QtWidgets.QWidget):
+            if not isinstance(widget, (QtWidgets.QSpinBox, QtWidgets.QDoubleSpinBox)):
+                continue
+            caption = self._spin_caption(widget)
+            existing = str(widget.suffix() or "").strip()
+            desired = ""
+            if existing:
+                desired = suffix_map.get(existing, existing if existing.startswith(" ") else f" {existing}")
+            else:
+                desired = self._suffix_for_caption(caption)
+            if caption in caption_special:
+                desired = caption_special[caption]
+            if desired:
+                if desired != widget.suffix():
+                    widget.setSuffix(desired)
+            cleaned = self._strip_caption_unit(caption)
+            if cleaned and cleaned != caption:
+                widget.setProperty("fieldCaption", cleaned)
+                parent = widget.parentWidget()
+                if parent is not None:
+                    for label in parent.findChildren(QtWidgets.QLabel):
+                        if label.text().strip() == caption:
+                            label.setText(cleaned)
 
     def _build_system_tab(self) -> QtWidgets.QWidget:
         """系统：低频配置收容到内嵌子 Tab（感知与采集 / 硬件与双机 / 物理与 CV 标定 / 运行日志）。"""
@@ -743,6 +962,7 @@ class ControlPanel(QtWidgets.QWidget):
         except Exception as exc:
             self._status(f"保存失败: {type(exc).__name__}: {exc}", _ERROR)
             return
+        self._mark_saved_from_sender()
         self._status("已保存感知/采集配置（模型与采集卡：下次启动生效）", _WARN)
 
     def _on_render_toggled(self, checked: bool) -> None:
@@ -1251,6 +1471,7 @@ class ControlPanel(QtWidgets.QWidget):
         except Exception as exc:
             self._status(f"保存失败: {type(exc).__name__}: {exc}", _ERROR)
             return
+        self._mark_saved_from_sender()
         self._command("reload_combat")
         self._command("reload_teleport")
         teleport_text = ""
@@ -2015,6 +2236,7 @@ class ControlPanel(QtWidgets.QWidget):
         except Exception as exc:
             self._status(f"Buff 配置保存失败: {type(exc).__name__}: {exc}", _ERROR)
             return
+        self._mark_saved_from_sender()
         self._command("reload_buff")
         self._status("Buff/击退配置已保存并请求热重载", _OK)
 
@@ -4053,6 +4275,7 @@ class ControlPanel(QtWidgets.QWidget):
             self._status(f"守卫配置保存失败: {type(exc).__name__}: {exc}", _ERROR)
             return
         self._guard_profile_comment = str(data.get("_comment") or self._guard_profile_comment)
+        self._mark_saved_from_sender()
         self._command("reload_guard", {})
         self._status("守卫配置已保存并请求热重载", _OK)
 
@@ -4476,6 +4699,7 @@ class ControlPanel(QtWidgets.QWidget):
         except Exception as exc:
             self._status(f"保存失败: {type(exc).__name__}: {exc}", _ERROR)
             return
+        self._mark_saved_from_sender()
         self._command("reload_safety")
         self._command("reload_event")
         self._status(
@@ -4605,6 +4829,7 @@ class ControlPanel(QtWidgets.QWidget):
             self._status(f"保存失败: {type(exc).__name__}: {exc}", _ERROR)
             return
         mode = str(data.get("mode", "dual"))
+        self._mark_saved_from_sender()
         self._status(
             f"硬件配置已保存（{'单机' if mode == 'single' else '双机'}模式；下次启动生效）", _WARN
         )
@@ -5417,6 +5642,7 @@ class ControlPanel(QtWidgets.QWidget):
         except Exception as exc:
             self._status(f"航点保存失败: {type(exc).__name__}: {exc}", _ERROR)
             return
+        self._mark_saved_from_sender()
         self._command("reload_waypoints", {"map_id": self._map_id})
         self._status(f"已保存 {len(self._waypoints)} 个航点并请求热重载", _OK)
 
@@ -5805,13 +6031,13 @@ class ControlPanel(QtWidgets.QWidget):
         if state_key != self._last_owner:
             self._last_owner = state_key
             if pause_reason == "startup":
-                self._owner_label.setText("待命 · 点“恢复运行”开始自动化")
+                self._owner_label.setText("待命 · 点恢复运行")
             elif pause_reason == "standby":
                 self._owner_label.setText("待命 · 允许外部接管")
             elif soft_mode:
                 self._owner_label.setText("已停手 · 允许外部接管")
             elif paused:
-                self._owner_label.setText("已暂停 / 急停 · 点“恢复运行”")
+                self._owner_label.setText("已暂停")
             else:
                 self._owner_label.setText(
                     f"掌权={owner_label(owner) if owner else '—'}"
@@ -5856,9 +6082,13 @@ class ControlPanel(QtWidgets.QWidget):
             reason_text = _reason_text(reason)
         if paused:
             self._pause_reason_label.setText(f"暂停原因：{reason_text}")
-            self._pause_reason_label.setStyleSheet(
-                f"color:{_MUTED if (standby_mode or soft_mode) else _ERROR}; font-size:11px;"
+            level = self._pause_level(
+                pause_reason,
+                last_error,
+                standby_mode=standby_mode,
+                soft_mode=soft_mode,
             )
+            self._apply_pause_reason_style(level)
             self._pause_reason_label.setToolTip(
                 str(runtime_info.get("last_traceback") or reason or "")
             )

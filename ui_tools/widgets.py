@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ui_tools.theme import FONT_SMALL, MUTED, RADIUS_LG, soft_rgba
+from ui_tools.theme import FONT_SMALL, MUTED, RADIUS_LG, SPACE_LG, SPACE_MD, soft_rgba
 
 
 def badge_style(color_hex: str) -> str:
@@ -86,7 +86,7 @@ class Card(QtWidgets.QFrame):
         self._collapsible = bool(collapsible)
         self._expanded = bool(expanded) if collapsible else True
         outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(RADIUS_LG + 4, RADIUS_LG, RADIUS_LG + 4, RADIUS_LG)
+        outer.setContentsMargins(SPACE_LG, SPACE_MD, SPACE_LG, SPACE_MD)
         outer.setSpacing(8)
 
         header = QtWidgets.QHBoxLayout()
@@ -194,6 +194,7 @@ class CompactForm(QtWidgets.QGridLayout):
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(3)
         text = "" if label is None else str(label)
+        field.setProperty("fieldCaption", text)
         if text:
             caption = QtWidgets.QLabel(text)
             caption.setObjectName("fieldLabel")

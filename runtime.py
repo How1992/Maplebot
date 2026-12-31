@@ -177,6 +177,9 @@ _PRESERVABLE_ROUTE_ACTIONS = frozenset(
 _ROPE_RUNUP_PREEMPT_BLOCK_REASONS = frozenset(
     {"runup_start", "runup_align", "grab_slope_align"}
 )
+# 守卫消除后按最后已知位置搜寻的最大目标时效：超过后坐标已不代表守卫当前位置，
+# 直接跳过搜寻（实机日志 234339 中 seen_age=17.68s 仍发起搜寻并刷 no_goal）。
+_GUARD_SEARCH_MAX_SEEN_AGE_SEC = 10.0
 
 
 def _rope_runup_preempt_blocked(step, nav_reason: str) -> bool:
@@ -530,6 +533,9 @@ class BotRuntime:
         self._occlusion_unstuck_keys: tuple[str, ...] = ()
         self._occlusion_pos_samples: list[tuple[float, float, float]] = []
         self._anchor_diag_log_at = float("-inf")
+        # 最近一次锚点时间轴重置时刻（pause/standby/resume/map_change 等）：用于识别
+        # 待命期间发布、仍携带旧 anchor_lost_sec 的过期快照，避免恢复首帧误触发遮挡脱困。
+        self._anchor_tracking_reset_at = float("-inf")
         self._anchor_diag_last_source = ""
         self._anchor_diag_last_action = ""
         self._last_anchor_diag: dict = {
@@ -1241,6 +1247,13 @@ class BotRuntime:
 
     def _reset_anchor_tracking(self) -> None:
         """清空融合层锚点时间轴（暂停/急停/切图/接管恢复后重新累计丢失时长）。"""
+        clock = getattr(self, "_clock", None)
+        try:
+            self._anchor_tracking_reset_at = (
+                float(clock()) if callable(clock) else time.perf_counter()
+            )
+        except Exception:
+            self._anchor_tracking_reset_at = time.perf_counter()
         engine = getattr(self, "_engine", None)
         try:
             fusion = getattr(engine, "fusion", None) if engine is not None else None
@@ -3365,6 +3378,64 @@ class BotRuntime:
             )
         except (TypeError, ValueError):
             nav_timeout = 10.0
+        # 发起搜寻前校验最后已知位置：过期目标或坐标落不到有效可达主平台时直接跳过，
+        # 避免进入 move_to 后每 0.25s 空规划刷 no_goal（实机 234339 seen_age=17.68s）。
+        try:
+            seen_age = max(0.0, float(moment) - float(target.get("seen_at")))
+        except (TypeError, ValueError):
+            seen_age = None
+        if seen_age is not None and seen_age > _GUARD_SEARCH_MAX_SEEN_AGE_SEC + 1e-9:
+            _LOG.log_event(
+                INFO,
+                "guard",
+                "跳过守卫搜寻：最后已知位置已过期",
+                guard_key=key,
+                reason="target_stale",
+                seen_age_sec=round(seen_age, 2),
+                max_seen_age_sec=round(_GUARD_SEARCH_MAX_SEEN_AGE_SEC, 2),
+                world_x=round(tx, 1),
+                world_y=round(ty, 1),
+                plat_id=plat_id,
+                map_id=map_key,
+            )
+            return False
+        planner = getattr(self, "_planner", None)
+        if planner is None:
+            resolver = getattr(self, "_planner_for", None)
+            if callable(resolver):
+                try:
+                    planner = resolver(int(map_id or 0))
+                except Exception:
+                    planner = None
+        world = None
+        try:
+            snapshot = (
+                self._engine.latest_snapshot()
+                if getattr(self._engine, "latest_snapshot", None) is not None
+                else None
+            )
+        except Exception:
+            snapshot = None
+        if snapshot is not None:
+            world = getattr(snapshot, "world", None)
+        resolved_plat, tx, ty, resolve_reason = self._resolve_guard_search_target(
+            planner, world, tx, ty, plat_id
+        )
+        if resolved_plat is None:
+            _LOG.log_event(
+                INFO,
+                "guard",
+                "跳过守卫搜寻：目标坐标无有效可达平台",
+                guard_key=key,
+                reason=resolve_reason,
+                world_x=round(tx, 1),
+                world_y=round(ty, 1),
+                plat_id=plat_id,
+                map_id=map_key,
+                seen_age_sec=None if seen_age is None else round(seen_age, 2),
+            )
+            return False
+        plat_id = int(resolved_plat)
         step = {
             "type": "move_to",
             "timeout_sec": nav_timeout,
@@ -3408,6 +3479,74 @@ class BotRuntime:
             timeout_sec=round(nav_timeout, 2),
         )
         return True
+
+    def _resolve_guard_search_target(
+        self,
+        planner,
+        world: WorldState | None,
+        tx: float,
+        ty: float,
+        plat_id: int | None,
+    ) -> tuple[int | None, float, float, str]:
+        """把守卫最后已知坐标解析到可规划的主平台，返回 (plat_id, x, y, reason)。
+
+        与 PathPlanner 的终点门禁同口径（goal_x_tolerance_px / y_gate_px）：守卫框
+        中心换算的 world_y 往往偏离平台表面几十像素，精确 plan 会直接 no_goal；
+        解析成功后把坐标贴到平台表面，并校验与当前所站平台处于同一连通分量。
+        """
+        if planner is None:
+            return None, tx, ty, "no_planner"
+        compiled = getattr(planner, "compiled", None)
+        if compiled is None or not callable(getattr(compiled, "main_platforms", None)):
+            return None, tx, ty, "no_compiled"
+        try:
+            y_gate = max(0.0, float(getattr(planner, "_y_gate", 50.0) or 50.0))
+            x_tol = max(0.0, float(getattr(planner, "_goal_tol", 24.0) or 24.0))
+        except (TypeError, ValueError):
+            y_gate, x_tol = 50.0, 24.0
+        platforms: list = []
+        if plat_id is not None:
+            getter = getattr(compiled, "platform", None)
+            try:
+                platform = getter(int(plat_id)) if callable(getter) else None
+            except Exception:
+                platform = None
+            if platform is not None and bool(getattr(platform, "is_main", False)):
+                platforms = [platform]
+        if not platforms:
+            try:
+                platforms = list(compiled.main_platforms())
+            except Exception:
+                platforms = []
+        candidates: list[tuple[float, object, float, float]] = []
+        for platform in platforms:
+            try:
+                px_min = float(platform.x_min)
+                px_max = float(platform.x_max)
+                if not (px_min - x_tol <= tx <= px_max + x_tol):
+                    continue
+                clamped_x = min(max(tx, px_min), px_max)
+                surface_y = float(platform.surface_y_at(clamped_x))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            delta = abs(surface_y - ty)
+            if delta <= y_gate + 1e-9:
+                candidates.append((delta, platform, clamped_x, surface_y))
+        if not candidates:
+            return None, tx, ty, "no_platform"
+        candidates.sort(key=lambda item: (item[0], int(getattr(item[1], "plat_id", 0))))
+        _delta, platform, clamped_x, surface_y = candidates[0]
+        resolved_plat = int(platform.plat_id)
+        component_of = getattr(planner, "component_of", None)
+        if callable(component_of) and world is not None:
+            try:
+                start_comp = component_of(getattr(world, "plat_id", None))
+                goal_comp = component_of(resolved_plat)
+            except Exception:
+                start_comp = goal_comp = None
+            if start_comp is not None and goal_comp is not None and start_comp != goal_comp:
+                return None, tx, ty, "different_component"
+        return resolved_plat, float(clamped_x), float(surface_y), "ok"
 
     def _steps_advance(self, state: dict, moment: float) -> None:
         steps = state.get("steps") or []
@@ -6438,6 +6577,19 @@ class BotRuntime:
             return
         self._ready_at = None
         world = snapshot.world
+        # 待命/暂停期间发布的快照（ts 早于最近一次锚点重置时刻）仍带着待命累计的
+        # anchor_lost_sec：恢复首帧若直接消费它，会把待命耗时当作遮挡时长立即触发
+        # 遮挡脱困（实机 234339/221434 日志）。旧快照的锚点丢失计时视为已重置为 0，
+        # 等下一份 ts>=重置时刻的快照再按真实融合结果评估。
+        try:
+            snapshot_ts = float(getattr(snapshot, "ts", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            snapshot_ts = 0.0
+        reset_at = float(
+            getattr(self, "_anchor_tracking_reset_at", float("-inf")) or float("-inf")
+        )
+        if snapshot_ts > 0.0 and reset_at > 0.0 and snapshot_ts < reset_at - 1e-9:
+            world = replace(world, anchor_lost_sec=0.0)
         self._report_status_bar(world, now)
         try:
             self._trace_player(snapshot, now)
@@ -6962,6 +7114,20 @@ class BotRuntime:
             # 锚点丢失脱困期间强制交还 Navigator，避免旧 Combat/Guard 锁把移动冻住。
             nav_busy = True
             self._combat_handover_walk_hold = False
+        # 已发出的瞬移按键相位（pre/press/hold）必须由 Combat 收尾：短暂失锚/失速帧
+        # 会让 grounded/can_attack 瞬时为假并翻转 nav_busy，Brain 便跳过 Combat.update
+        # 让位 Patrol，release_control() 清掉瞬移相位 → 日志 active→ready 闪烁且瞬移键
+        # 从未按下（实机 23:56:39.573→.588，anchor_source=none 15ms）。除强行让位场景
+        # （抢占超时/遮挡脱困）外保持 Combat 继续推进已有瞬移相位。
+        teleport_seq_fn = getattr(combat, "teleport_sequence_active", None)
+        teleport_sequence = bool(callable(teleport_seq_fn) and teleport_seq_fn(now))
+        if (
+            nav_busy
+            and teleport_sequence
+            and not preempt_starved
+            and not occlusion_active
+        ):
+            nav_busy = False
         decision = (
             self._brain.update(world, now, dt, nav_state=nav_state, nav_busy=nav_busy)
             if self._brain is not None
@@ -9218,6 +9384,24 @@ class BotRuntime:
                 recent_setter(self._combat_recently_engaged)
             except Exception:
                 pass
+        edge_setter = getattr(self._patrol, "set_combat_edge_blocked_provider", None)
+        if callable(edge_setter):
+            try:
+                edge_setter(self._combat_edge_guard_blocked)
+            except Exception:
+                pass
+
+    def _combat_edge_guard_blocked(self, now: float) -> bool:
+        """Combat 最近一帧是否因贴边击退安全边距整轮拒战（供 Patrol 解除清怪空等）。"""
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        fn = getattr(combat, "edge_guard_blocking", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(float(now)))
+        except Exception:
+            return False
 
     def _combat_recently_engaged(self, now: float) -> bool:
         brain = getattr(self, "_brain", None)

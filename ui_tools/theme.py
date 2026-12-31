@@ -51,7 +51,40 @@ WARNING_SOFT = "rgba(255, 179, 71, 0.16)"
 DANGER_SOFT = "rgba(255, 107, 107, 0.15)"
 MUTED_SOFT = "rgba(143, 160, 179, 0.14)"
 
-THEME_VERSION = "maplebot-dark-v3"
+# ---- 颜色令牌：画布悬浮层 / 交互态 ------------------------------------------
+OVERLAY_BG = "#0b1016"
+OVERLAY_BORDER = "#eef3fa"
+SHADOW = "#000000"
+DIVIDER = BORDER_SUBTLE
+TAB_PANE_BG = "#10161e"
+BTN_HOVER = "#223044"
+BTN_PRESSED = "#16202c"
+BTN_DISABLED_BG = "#121821"
+INPUT_DISABLED_BG = "#11171f"
+PRIMARY_BG = "#1c6e4b"
+PRIMARY_HOVER = "#237d57"
+PRIMARY_BORDER = "#2d9464"
+PRIMARY_BORDER_HOVER = "#3aa878"
+PRIMARY_PRESSED = "#155a3d"
+DANGER_BG = "#b23a3a"
+DANGER_HOVER = "#c44444"
+DANGER_BORDER = "#c94a4a"
+DANGER_BORDER_HOVER = "#dc5a5a"
+DANGER_PRESSED = "#933030"
+DANGER_TEXT = "#ffffff"
+DANGER_SOFT_TEXT = "#ff8a8a"
+DANGER_SOFT_TEXT_HOVER = "#ffb0b0"
+STALE_TEXT = "#ff9a9a"
+SELECTION_BG = "#21405f"
+SELECTION_BG_ALT = "#223040"
+SELECTION_TEXT = "#ffffff"
+INPUT_SELECTION_BG = "#2f6ab3"
+CHECK_BORDER = "#3a4a5e"
+SCROLL_HANDLE = "#2b3846"
+SCROLL_HANDLE_HOVER = "#3a4a5e"
+TABLE_HEADER_TEXT = "#9fb0c0"
+
+THEME_VERSION = "maplebot-dark-v4"
 
 # ---- 字体栈 -----------------------------------------------------------------
 FONT_FAMILY_UI = '"Microsoft YaHei UI", "Segoe UI"'
@@ -94,9 +127,10 @@ EDGE_COLORS = {
     "DOWN_JUMP": "#ff5c8a",
     "CLIMB": "#3fbf7f",
     "CLIMB_DOWN": "#2f8f6b",
-    "ROPE_GRAB": "#c56bff",
-    "ROPE_CHAIN": "#ff7ad9",
-    "TELEPORT": "#c084fc",
+    # 绳抓/绳链/瞬移改为青蓝与靛蓝系，避免与守卫紫品红（GUARD）撞色。
+    "ROPE_GRAB": "#22b8cf",
+    "ROPE_CHAIN": "#5eead4",
+    "TELEPORT": "#7c9cff",
 }
 MONSTER_USABLE = "#3fbf7f"
 MONSTER_BRIDGED = "#8a97a6"
@@ -170,6 +204,12 @@ COLORS = {
     "edge_punished": EDGE_PUNISHED,
     "ladder": LADDER,
     "ladder_current": LADDER_CURRENT,
+    "overlay_bg": OVERLAY_BG,
+    "overlay_border": OVERLAY_BORDER,
+    "divider": DIVIDER,
+    "pause_neutral": ACCENT,
+    "pause_warning": WARNING,
+    "pause_danger": DANGER,
 }
 
 
@@ -188,6 +228,38 @@ def soft_rgba(hex_color: str, alpha: float) -> str:
     except ValueError:
         r, g, b = 216, 224, 234
     return f"rgba({r}, {g}, {b}, {max(0.0, min(1.0, float(alpha))):.2f})"
+
+
+def qcolor(token: str, alpha: int | float | None = None) -> QtGui.QColor:
+    """按令牌名或色值创建 ``QColor``；``alpha`` 为 0~1 时自动换算到 0~255。"""
+    raw = COLORS.get(str(token), str(token))
+    color = QtGui.QColor(raw)
+    if alpha is not None:
+        value = float(alpha)
+        if 0.0 <= value <= 1.0:
+            value *= 255.0
+        color.setAlpha(max(0, min(255, int(round(value)))))
+    return color
+
+
+def font(
+    size: int = 9,
+    *,
+    mono: bool = False,
+    bold: bool = False,
+    weight: QtGui.QFont.Weight | None = None,
+) -> QtGui.QFont:
+    """按主题字体栈创建 ``QFont``（UI 走 YaHei/Segoe，等宽走 JetBrains/Cascadia）。"""
+    stack = FONT_FAMILY_MONO if mono else FONT_FAMILY_UI
+    families = [part.strip().strip('"').strip("'") for part in stack.split(",") if part.strip()]
+    result = QtGui.QFont(families[0] if families else "Segoe UI", size)
+    if families:
+        result.setFamilies(families)
+    if weight is not None:
+        result.setWeight(weight)
+    if bold:
+        result.setBold(True)
+    return result
 
 
 QSS = f"""
@@ -220,7 +292,32 @@ QFrame#headerBar QLabel {{
 QLabel#brand {{
     color: {TEXT_STRONG};
     font-weight: 700;
-    font-size: 14px;
+    font-size: 12px;
+    padding-right: 0px;
+}}
+QLabel#mapBadge {{
+    background: {ELEVATED};
+    color: {TEXT_STRONG};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: 9px;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 600;
+}}
+QLabel#linkBadge {{
+    color: {MUTED};
+    font-size: 9px;
+}}
+QFrame#headerDivider {{
+    background: {DIVIDER};
+    border: none;
+    min-width: 1px;
+    max-width: 1px;
+}}
+QLabel#dirtyHint {{
+    color: {WARNING};
+    font-size: 11px;
+    font-weight: 600;
     padding-right: 4px;
 }}
 QLabel#pill {{
@@ -244,8 +341,8 @@ QFrame#headerBar QLabel#vitalsCapsule {{
     color: {TEXT};
     border: 1px solid {BORDER_SUBTLE};
     border-radius: 11px;
-    padding: 3px 11px;
-    font-size: 11px;
+    padding: 2px 8px;
+    font-size: 10px;
     font-weight: 600;
 }}
 QLabel#summary {{
@@ -255,12 +352,14 @@ QLabel#summary {{
 QLabel#pauseReason {{
     color: {MUTED};
     font-size: 11px;
-    padding: 2px 0;
+    padding: 4px 10px;
+    border-radius: 4px;
+    background: transparent;
 }}
 QLabel#staleBanner {{
-    color: #ff9a9a;
+    color: {STALE_TEXT};
     background: {DANGER_SOFT};
-    border: 1px solid rgba(255, 107, 107, 0.38);
+    border: 1px solid {soft_rgba(DANGER, 0.38)};
     border-radius: 6px;
     padding: 5px 10px;
     font-size: 11px;
@@ -284,37 +383,37 @@ QLabel#bottomLabel {{
 QFrame#visionToolbar {{
     background: {SURFACE_ALT};
     border: 1px solid {BORDER_SUBTLE};
-    border-radius: {RADIUS_SM}px;
+    border-radius: {RADIUS_MD}px;
 }}
 QFrame#visionToolbar QLabel {{
     color: {MUTED};
-    font-size: 10px;
+    font-size: {FONT_SMALL}px;
 }}
 QFrame#visionToolbar QPushButton {{
-    padding: 0px 6px;
-    min-height: 20px;
-    max-height: 22px;
-    font-size: 10px;
-    border-radius: 5px;
+    padding: 0px 8px;
+    min-height: 22px;
+    max-height: 24px;
+    font-size: {FONT_SMALL}px;
+    border-radius: 6px;
 }}
 QFrame#visionToolbar QComboBox {{
-    padding: 0px 4px;
-    min-height: 18px;
-    max-height: 22px;
-    font-size: 10px;
-    border-radius: 5px;
+    padding: 0px 5px;
+    min-height: 20px;
+    max-height: 24px;
+    font-size: {FONT_SMALL}px;
+    border-radius: 6px;
 }}
 QFrame#visionToolbar QComboBox::drop-down {{
-    width: 14px;
+    width: 15px;
 }}
 QFrame#visionToolbar QCheckBox {{
     color: {TEXT};
-    font-size: 10px;
+    font-size: {FONT_SMALL}px;
     spacing: 4px;
 }}
 QFrame#visionToolbar QCheckBox::indicator {{
-    width: 12px;
-    height: 12px;
+    width: 13px;
+    height: 13px;
     border-radius: 3px;
 }}
 QFrame#visionFooter {{
@@ -324,15 +423,15 @@ QFrame#visionFooter {{
 }}
 QFrame#visionFooter QLabel {{
     background: transparent;
-    font-size: 11px;
+    font-size: 10px;
 }}
 QLabel#visionFooterLeft {{
     color: {TEXT};
-    font-size: 11px;
+    font-size: 10px;
 }}
 QLabel#visionFooterHint {{
     color: {MUTED};
-    font-size: 11px;
+    font-size: 10px;
 }}
 QWidget#row {{
     background: transparent;
@@ -410,7 +509,7 @@ QFrame#hline {{
 QTabWidget::pane {{
     border: 1px solid {BORDER_SUBTLE};
     border-radius: {RADIUS_LG}px;
-    background: #10161e;
+    background: {TAB_PANE_BG};
     top: 0;
 }}
 QTabWidget#mainTabs::pane {{
@@ -479,34 +578,55 @@ QPushButton {{
     min-height: 30px;
 }}
 QPushButton:hover {{
-    background: #223044;
+    background: {BTN_HOVER};
     border-color: {BORDER_STRONG};
 }}
 QPushButton:pressed {{
-    background: #16202c;
+    background: {BTN_PRESSED};
 }}
 QPushButton:disabled {{
     color: {DISABLED};
-    background: #121821;
+    background: {BTN_DISABLED_BG};
     border-color: {BORDER_SUBTLE};
 }}
 QPushButton#primary {{
-    background: #1f7a52;
-    border-color: #2f9f6a;
+    background: {PRIMARY_BG};
+    border-color: {PRIMARY_BORDER};
     color: #eafff5;
     font-weight: 600;
 }}
 QPushButton#primary:hover {{
-    background: #258a5e;
-    border-color: #3fb37a;
+    background: {PRIMARY_HOVER};
+    border-color: {PRIMARY_BORDER_HOVER};
 }}
 QPushButton#primary:pressed {{
-    background: #186342;
+    background: {PRIMARY_PRESSED};
 }}
 QPushButton#primary:disabled {{
-    background: #121821;
+    background: {BTN_DISABLED_BG};
     border-color: {BORDER_SUBTLE};
     color: {DISABLED};
+}}
+QPushButton#quiet {{
+    background: transparent;
+    border: 1px solid transparent;
+    color: {MUTED};
+    padding: 0px 9px;
+    min-height: 28px;
+    font-weight: 500;
+}}
+QPushButton#quiet:hover {{
+    background: {ELEVATED};
+    border-color: {BORDER_SUBTLE};
+    color: {TEXT};
+}}
+QPushButton#quiet:pressed {{
+    background: {BTN_PRESSED};
+}}
+QPushButton#quiet:disabled {{
+    color: {DISABLED};
+    background: transparent;
+    border-color: transparent;
 }}
 QPushButton#secondary {{
     background: transparent;
@@ -548,27 +668,28 @@ QPushButton#miniGhost:disabled {{
     background: transparent;
 }}
 QPushButton#danger {{
-    background: #b23a3a;
-    border-color: #c94a4a;
-    color: #ffffff;
-    font-weight: 600;
+    background: {DANGER_BG};
+    border-color: {DANGER_BORDER};
+    color: {DANGER_TEXT};
+    font-weight: 700;
+    padding: 0px 14px;
 }}
 QPushButton#danger:hover {{
-    background: #c44444;
-    border-color: #dc5a5a;
+    background: {DANGER_HOVER};
+    border-color: {DANGER_BORDER_HOVER};
 }}
 QPushButton#danger:pressed {{
-    background: #933030;
+    background: {DANGER_PRESSED};
 }}
 QPushButton#ghostDanger {{
     background: transparent;
-    border: 1px solid rgba(255, 107, 107, 0.42);
-    color: #ff8a8a;
+    border: 1px solid {soft_rgba(DANGER, 0.42)};
+    color: {DANGER_SOFT_TEXT};
 }}
 QPushButton#ghostDanger:hover {{
     background: {DANGER_SOFT};
     border-color: {DANGER};
-    color: #ffb0b0;
+    color: {DANGER_SOFT_TEXT_HOVER};
 }}
 
 /* ---- 输入 ---------------------------------------------------------- */
@@ -579,15 +700,15 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     border-radius: {RADIUS_SM}px;
     padding: 4px 8px;
     min-height: 20px;
-    selection-background-color: #2f6ab3;
-    selection-color: #ffffff;
+    selection-background-color: {INPUT_SELECTION_BG};
+    selection-color: {SELECTION_TEXT};
 }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
     border-color: {ACCENT};
 }}
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{
     color: {DISABLED};
-    background: #11171f;
+    background: {INPUT_DISABLED_BG};
 }}
 QComboBox::drop-down {{
     border: none;
@@ -597,8 +718,8 @@ QComboBox QAbstractItemView {{
     background: {SURFACE_RAISED};
     color: {TEXT};
     border: 1px solid {BORDER_STRONG};
-    selection-background-color: #223040;
-    selection-color: #ffffff;
+    selection-background-color: {SELECTION_BG_ALT};
+    selection-color: {SELECTION_TEXT};
     outline: none;
 }}
 QCheckBox {{
@@ -609,7 +730,7 @@ QCheckBox {{
 QCheckBox::indicator {{
     width: 15px;
     height: 15px;
-    border: 1px solid #3a4a5e;
+    border: 1px solid {CHECK_BORDER};
     border-radius: 4px;
     background: {SURFACE};
 }}
@@ -629,8 +750,8 @@ QTableWidget, QTableView, QListWidget, QTreeWidget {{
     gridline-color: {BORDER_SUBTLE};
     border: 1px solid {BORDER_SUBTLE};
     border-radius: {RADIUS_MD}px;
-    selection-background-color: #21405f;
-    selection-color: #ffffff;
+    selection-background-color: {SELECTION_BG};
+    selection-color: {SELECTION_TEXT};
     outline: none;
 }}
 QTableWidget::item, QListWidget::item {{
@@ -638,11 +759,12 @@ QTableWidget::item, QListWidget::item {{
 }}
 QHeaderView::section {{
     background: {CARD};
-    color: #9fb0c0;
+    color: {TABLE_HEADER_TEXT};
     border: none;
     border-right: 1px solid {BORDER_SUBTLE};
     border-bottom: 1px solid {BORDER_SUBTLE};
-    padding: 7px 8px;
+    padding: 6px 8px;
+    min-height: {TABLE_HEADER_HEIGHT - 12}px;
     font-weight: 600;
 }}
 QTableCornerButton::section {{
@@ -650,8 +772,8 @@ QTableCornerButton::section {{
     border: none;
 }}
 QListWidget::item:selected, QTableWidget::item:selected {{
-    background: #21405f;
-    color: #ffffff;
+    background: {SELECTION_BG};
+    color: {SELECTION_TEXT};
 }}
 
 /* ---- 滚动区与滚动条 ------------------------------------------------- */
@@ -661,29 +783,29 @@ QScrollArea {{
 }}
 QScrollBar:vertical {{
     background: transparent;
-    width: 8px;
+    width: 9px;
     margin: 2px;
 }}
 QScrollBar::handle:vertical {{
-    background: #2b3846;
-    min-height: 26px;
+    background: {SCROLL_HANDLE};
+    min-height: 28px;
     border-radius: 4px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: #3a4a5e;
+    background: {SCROLL_HANDLE_HOVER};
 }}
 QScrollBar:horizontal {{
     background: transparent;
-    height: 8px;
+    height: 9px;
     margin: 2px;
 }}
 QScrollBar::handle:horizontal {{
-    background: #2b3846;
-    min-width: 26px;
+    background: {SCROLL_HANDLE};
+    min-width: 28px;
     border-radius: 4px;
 }}
 QScrollBar::handle:horizontal:hover {{
-    background: #3a4a5e;
+    background: {SCROLL_HANDLE_HOVER};
 }}
 QScrollBar::add-line, QScrollBar::sub-line {{
     width: 0;
@@ -737,8 +859,8 @@ QMenu::item {{
     border-radius: 4px;
 }}
 QMenu::item:selected {{
-    background: #223040;
-    color: #ffffff;
+    background: {SELECTION_BG_ALT};
+    color: {SELECTION_TEXT};
 }}
 QMenu::separator {{
     height: 1px;

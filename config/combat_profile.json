@@ -83,7 +83,7 @@
     "chase_dy_min_px": -35.0,
     "chase_dy_max_px": 65.0,
     "attack_recovery_sec": 0.32,
-    "edge_knockback_margin_px": 0.0,
+    "edge_knockback_margin_px": 160.0,
     "same_platform_center_offset_px": 30.0,
     "same_platform_tol_px": 35.0,
     "edge_guard_oneshot_names": [],
@@ -220,5 +220,5 @@
     "travel_stop_min_targets": 1,
     "teleport_eval_flash_window_sec": 0.25
   },
-  "_comment_thresholds": "当前默认口径：群体治愈 mode=aoe_only, aoe_min_targets=1, target_names=[]（纯群攻遇怪即打）；聚怪对 aoe_min_targets=1 无收益，故 clustering.enabled=false 作为干净基线，min_cluster_size=1 与 aoe_min_targets 对齐（不再保留倒挂的 2 vs 1）；如需聚怪协同请同时开启 clustering 并把 min_cluster_size 设为与 aoe_min_targets 一致。hold_attack_sec=0.7 略大于 cast_lock_ms=600ms，减少空平台原地干等；fusion.max_obs_age_sec=0.5 与 vision_profile.max_batch_age_sec=0.5 对齐；聚怪 cluster_lure_max_walk_px=140，聚怪刚进入后 lure_switch_guard_sec 内且目标/距离未实质变化时不切 aoe_reposition；AoE 走位预算耗尽不再连坐聚怪冷却；聚怪遇瞬移冷却碰撞仅退避到瞬移恢复，不罚满 max_walk_cooldown_sec。target_names=[] 表示适配所有地图目标；按地图专用白名单只应放在独立 --combat-profile 文件，不得写进全局默认配置。"
+  "_comment_thresholds": "当前默认口径：仅启用 群体治愈 mode=aoe_only, aoe_min_targets=1, target_names=[]（纯群攻遇怪即打）；聚怪对 aoe_min_targets=1 无收益，故明确设 clustering.enabled=false 作为干净基线（min_cluster_size=1 与 aoe_min_targets 对齐，不再保留倒挂的 2 vs 1）。聚怪启用条件：需搭配 aoe_min_targets>=2 的群攻技能，或启用 single_only/coexist 技能（如 圣箭术/魔法双击）参与协同，同时把 min_cluster_size 设为与 aoe_min_targets 一致；不满足时运行时会自动按无收益禁用聚怪，避免误以为聚怪已开启。hold_attack_sec=0.7 略大于 cast_lock_ms=600ms，减少空平台原地干等；fusion.max_obs_age_sec=0.5 与 vision_profile.max_batch_age_sec=0.5 对齐；聚怪 cluster_lure_max_walk_px=140，聚怪刚进入后 lure_switch_guard_sec 内且目标/距离未实质变化时不切 aoe_reposition；AoE 走位预算耗尽不再连坐聚怪冷却；聚怪遇瞬移冷却碰撞仅退避到瞬移恢复，不罚满 max_walk_cooldown_sec。target_names=[] 表示适配所有地图目标；按地图专用白名单只应放在独立 --combat-profile 文件，不得写进全局默认配置。edge_knockback_margin_px=160：贴边接战保护默认开启（原 0.0 等于关闭）；实机 211041400 绳3 顶落 P3 左沿只有 62px，实测接触击退位移约 120px（player_trace 1149→1270），故取 160px 留缓冲；角色在平台边缘该边距内、且同层仍存在会把角色往近侧台沿推的怪时整轮不接战（不是只忽略那只怪——AoE 仍会打到它、它也会贴上来碰人），先由 Patrol/路点走离边缘（同时约束 aoe_reposition 走位扫描边界；窄平台按半宽收紧，站在中点仍可接战）。"
 }

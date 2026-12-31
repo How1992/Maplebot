@@ -428,7 +428,7 @@ def find_best_cluster(
         return None
     ordered = sorted(eligible, key=lambda item: float(item.cx))
     plans: list[ClusterPlan] = []
-    seen_members: set[tuple[int, ...]] = set()
+    seen_members: set[tuple[tuple[int, ...], float]] = set()
     for window in _cluster_windows(ordered, params.window_half_width_px):
         if len(window) < params.min_cluster_size:
             continue

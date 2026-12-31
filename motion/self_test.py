@@ -1080,44 +1080,85 @@ def knockback_release_cooldown_guard() -> str:
     guard = KnockbackGuard(params)
     guard.observe(_world(600.0, 0.0, vx=0.0, vy=0.0, plat_id=None), 10.0, "WALK")
     if not guard.observe(
-        _world(600.0, 0.0, vx=0.0, vy=400.0, plat_id=None), 10.1, "WALK"
+        _world(600.0, 40.0, vx=0.0, vy=400.0, plat_id=None), 10.1, "WALK"
     ):
-        raise AssertionError("首次速度突变应触发击退守卫")
-    if guard.ready(10.14, _world(600.0, 0.0, vx=0.0, vy=400.0, plat_id=None)):
+        raise AssertionError("首次速度突变（伴随超过噪声门限的位移）应触发击退守卫")
+    if guard.ready(10.14, _world(600.0, 40.0, vx=0.0, vy=400.0, plat_id=None)):
         raise AssertionError("守卫窗刚结束不应立即放行")
-    if not guard.ready(10.40, _world(600.0, 0.0, vx=0.0, vy=400.0, plat_id=None)):
+    if not guard.ready(10.40, _world(600.0, 40.0, vx=0.0, vy=400.0, plat_id=None)):
         raise AssertionError("force_exit_sec 到期应强制释放")
     if guard.release_cooldown_remaining(10.41) <= 0.4 - 1e-9:
         raise AssertionError("守卫释放后应开启最小复入冷却")
     if guard.observe(
-        _world(600.0, 0.0, vx=0.0, vy=670.0, plat_id=None), 10.419, "WALK"
+        _world(600.0, 80.0, vx=0.0, vy=670.0, plat_id=None), 10.419, "WALK"
     ):
         raise AssertionError("释放后 19ms 下落中不得二次触发 knockback")
     if guard.observe(
-        _world(600.0, 0.0, vx=0.0, vy=557.7, plat_id=None), 10.43, "WALK"
+        _world(600.0, 120.0, vx=0.0, vy=557.7, plat_id=None), 10.43, "WALK"
     ):
         raise AssertionError("复入冷却内 30ms 下落中不得二次触发 knockback")
     if not guard.observe(
-        _world(600.0, 0.0, vx=0.0, vy=557.7, plat_id=None), 10.87, "WALK"
+        _world(600.0, 160.0, vx=0.0, vy=557.7, plat_id=None), 10.87, "WALK"
     ):
         raise AssertionError("复入冷却结束后新的速度突变应正常触发")
     # 正常站稳释放路径同样开启复入冷却。
     stable = KnockbackGuard(params)
     stable.observe(_world(600.0, 0.0, vx=0.0, vy=0.0, plat_id=5), 1.0, "WALK")
     if not stable.observe(
-        _world(600.0, 0.0, vx=0.0, vy=400.0, plat_id=5), 1.1, "WALK"
+        _world(600.0, 40.0, vx=0.0, vy=400.0, plat_id=5), 1.1, "WALK"
     ):
         raise AssertionError("站稳路径首次突变应触发守卫")
-    if not stable.ready(1.14, _world(600.0, 0.0, vx=0.0, vy=0.0, plat_id=5)):
+    if not stable.ready(1.14, _world(600.0, 40.0, vx=0.0, vy=0.0, plat_id=5)):
         raise AssertionError("窗内站稳 1 帧应释放守卫")
     if stable.observe(
-        _world(600.0, 0.0, vx=0.0, vy=500.0, plat_id=5), 1.16, "WALK"
+        _world(600.0, 80.0, vx=0.0, vy=500.0, plat_id=5), 1.16, "WALK"
     ):
         raise AssertionError("站稳释放后的复入冷却内不得立即二次触发")
     return (
         f"release_cooldown_sec={params.release_cooldown_sec:g}s；"
         "force_exit/站稳释放后 19ms/30ms 不二次触发，冷却后恢复正常"
     )
+
+
+def knockback_y_quantization_jitter_ignored() -> str:
+    """小地图 y 量化抖动（单帧 dy≈±20.6 或 dx=0 时的 vy≈±300）不得误触发 knockback。"""
+    from motion.knockback import KnockbackGuard, load_knockback_params
+
+    profile = json.loads(
+        (Path(__file__).resolve().parent.parent / "config" / "buff_profile.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    params = load_knockback_params(profile["knockback"])
+    guard = KnockbackGuard(params)
+    t = 10.0
+    x = 1500.0
+    y = 94.0
+    guard.observe(_world(x, y, vx=0.0, vy=0.0, plat_id=5), t, "WALK")
+    # 复现实机 234339 三种误触发形态：dx=0/dy=0 但 vy=314；dy=-20.6 伴随 vy=-310；
+    # 平地行走 dx=24.5 同时 y 单格抖动 dy=-20.6、vy=-330。
+    jitter_cases = (
+        (0.0, 0.0, -72.9, 314.1),
+        (0.0, -20.6, 0.0, -310.2),
+        (24.5, -20.6, 0.0, -330.2),
+        (0.0, -20.6, 0.0, -322.0),
+        (11.8, 0.0, 0.0, -278.3),
+    )
+    for dx, dy, vx, vy in jitter_cases:
+        t += 0.2
+        x += dx
+        y += dy
+        if guard.observe(_world(x, y, vx=vx, vy=vy, plat_id=5), t, "WALK"):
+            raise AssertionError(
+                f"量化抖动不应触发击退: dx={dx} dy={dy} vx={vx} vy={vy}"
+            )
+    # 真实击退：速度尖峰且同帧位移超过量化噪声门限 → 仍正常触发。
+    t += 0.6
+    if not guard.observe(
+        _world(x + 10.0, y + 48.0, vx=0.0, vy=520.0, plat_id=5), t, "WALK"
+    ):
+        raise AssertionError("超过量化噪声位移的垂直速度突变应触发击退")
+    return "dy≈20.6/dx=0 的 vy 尖峰均被噪声门限过滤；真实击退（dy=48,vy=520）仍触发"
 
 
 def teleport_action_contract() -> str:
@@ -2133,6 +2174,7 @@ _TESTS = (
     ("rope_climb_done", rope_grab_climb_ends_at_rope_top),
     ("knockback_air", knockback_ignores_air_actions),
     ("knockback_release_cooldown", knockback_release_cooldown_guard),
+    ("knockback_jitter", knockback_y_quantization_jitter_ignored),
     ("cresting", cresting_band),
     ("wall", wall_reverse_then_replan),
     ("guard", stuck_jump_guard),

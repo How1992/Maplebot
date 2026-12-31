@@ -62,6 +62,7 @@ class _TrendCanvas(QtWidgets.QWidget):
         super().__init__(chart)
         self._chart = chart
         self.setMinimumHeight(150)
+        self.setMouseTracking(True)
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -72,6 +73,14 @@ class _TrendCanvas(QtWidgets.QWidget):
             self._chart.paint_trend(painter, self.rect())
         finally:
             painter.end()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        self._chart.set_hover_pos(event.position())
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._chart.set_hover_pos(None)
+        super().leaveEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         delta = event.angleDelta().y()
@@ -108,6 +117,12 @@ class ExpTrendChart(QtWidgets.QWidget):
         self._view_span_min = 60
         self._bucket_min = 1
         self._values: list[float] = [0.0]
+        self._hover_pos: QtCore.QPointF | None = None
+        self._hover_index: int | None = None
+        self._hover_text: str = ""
+        self._hover_time: str = ""
+        self._plot_rect: QtCore.QRectF | None = None
+        self._plot_points: list[QtCore.QPointF] = []
         self.on_view_changed: Callable[[], None] | None = None
 
         self._canvas = _TrendCanvas(self)
@@ -184,6 +199,69 @@ class ExpTrendChart(QtWidgets.QWidget):
         callback = self.on_view_changed
         if callable(callback):
             callback()
+
+    # ---- 鼠标悬停十字准星 ------------------------------------------------
+
+    def set_hover_pos(self, pos: QtCore.QPointF | None) -> None:
+        """鼠标移动/离开时更新悬停位置并重绘十字准星与 Tooltip。"""
+        if pos is not None:
+            pos = QtCore.QPointF(pos)
+        changed = (self._hover_pos is None) != (pos is None)
+        if self._hover_pos is not None and pos is not None:
+            changed = changed or abs(self._hover_pos.x() - pos.x()) > 0.4 or abs(
+                self._hover_pos.y() - pos.y()
+            ) > 0.4
+        if not changed:
+            return
+        self._hover_pos = pos
+        if pos is None:
+            self._hover_index = None
+            self._hover_text = ""
+            self._hover_time = ""
+        self._canvas.update()
+
+    def hover_index(self) -> int | None:
+        return self._hover_index
+
+    def hover_text(self) -> str:
+        return self._hover_text
+
+    def _update_hover_index(self, pos: QtCore.QPointF) -> int | None:
+        if self._plot_rect is None or not self._plot_points:
+            return None
+        plot = self._plot_rect
+        if (
+            pos.x() < plot.left()
+            or pos.x() > plot.right()
+            or pos.y() < plot.top()
+            or pos.y() > plot.bottom()
+        ):
+            return None
+        best_index = 0
+        best_dist = float("inf")
+        for index, point in enumerate(self._plot_points):
+            dist = abs(point.x() - pos.x())
+            if dist < best_dist:
+                best_dist = dist
+                best_index = index
+        return best_index
+
+    def _format_hover_point(self, index: int) -> tuple[str, str]:
+        values = self._values
+        if index < 0 or index >= len(values):
+            return "", ""
+        start = self._view_start_min or 0
+        unit_min = self._bucket_min
+        minute = start + index * unit_min
+        if unit_min == 1:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(minute * 60))
+            unit = "EXP/m"
+        else:
+            when = time.strftime("%Y-%m-%d %H时", time.localtime(minute * 60))
+            unit = "EXP/h"
+        value = values[index]
+        detail = f"{when}\n本{'分钟' if unit_min == 1 else '小时'}获得 {value:,.0f} {unit}"
+        return f"{when}", detail
 
     def _on_scroll(self, value: int) -> None:
         if self._syncing:
@@ -309,11 +387,47 @@ class ExpTrendChart(QtWidgets.QWidget):
         inner = rect.adjusted(14, 12, -14, -10)
         values = self._values
         if not self.has_history or not values:
+            self._plot_rect = None
+            self._plot_points = []
+            self._hover_index = None
+            self._hover_text = ""
+            # 温和清晰的空状态引导：柔和圆环 + 主提示 + 次级说明 + 虚线基线。
+            center_x = inner.center().x()
+            center_y = inner.center().y()
+            ring_rect = QtCore.QRectF(center_x - 17, center_y - 46, 34, 34)
+            ring_pen = QtGui.QPen(QtGui.QColor(T.ACCENT), 2.0)
+            ring_color = ring_pen.color()
+            ring_color.setAlpha(150)
+            ring_pen.setColor(ring_color)
+            painter.setBrush(QtGui.QColor(T.ACCENT_SOFT if hasattr(T, "ACCENT_SOFT") else T.MUTED))
+            painter.setPen(ring_pen)
+            painter.drawEllipse(ring_rect)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
+            painter.drawLine(
+                QtCore.QPointF(center_x - 8, center_y - 29),
+                QtCore.QPointF(center_x + 8, center_y - 29),
+            )
+            painter.setFont(T.font(10, weight=QtGui.QFont.DemiBold))
+            painter.setPen(QtGui.QPen(QtGui.QColor(T.TEXT_STRONG), 1))
+            painter.drawText(
+                QtCore.QRectF(inner.left(), center_y - 4, inner.width(), 20),
+                int(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop),
+                "暂无经验数据",
+            )
+            painter.setFont(T.font(9))
             painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
             painter.drawText(
-                inner,
-                QtCore.Qt.AlignCenter,
-                "暂无经验数据，开始获得经验后自动绘制",
+                QtCore.QRectF(inner.left(), center_y + 18, inner.width(), 20),
+                int(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop),
+                "开始获得经验后自动绘制曲线 · 最近 7 天记录保存在本地",
+            )
+            baseline_y = inner.bottom() - 16
+            dash_pen = QtGui.QPen(QtGui.QColor(T.BORDER), 1, QtCore.Qt.DashLine)
+            painter.setPen(dash_pen)
+            painter.drawLine(
+                QtCore.QPointF(inner.left() + 10, baseline_y),
+                QtCore.QPointF(inner.right() - 10, baseline_y),
             )
             return
         label_font = QtGui.QFont(T.FONT_FAMILY_UI, 9)
@@ -359,6 +473,8 @@ class ExpTrendChart(QtWidgets.QWidget):
             ratio = max(0.0, min(1.0, value / upper))
             y = plot.bottom() - plot.height() * ratio
             points.append(QtCore.QPointF(x, y))
+        self._plot_rect = plot
+        self._plot_points = points
         # 均值虚线
         mean_value = sum(values) / count
         if mean_value > 0.0:
@@ -401,21 +517,96 @@ class ExpTrendChart(QtWidgets.QWidget):
             area.lineTo(points[0].x(), float(plot.bottom()))
             area.closeSubpath()
             gradient = QtGui.QLinearGradient(0, plot.top(), 0, plot.bottom())
-            top_color = QtGui.QColor(T.WARNING)
+            top_color = QtGui.QColor(T.ACCENT)
             top_color.setAlpha(92)
-            bottom_color = QtGui.QColor(T.WARNING)
+            bottom_color = QtGui.QColor(T.ACCENT)
             bottom_color.setAlpha(6)
             gradient.setColorAt(0.0, top_color)
             gradient.setColorAt(1.0, bottom_color)
             painter.fillPath(area, gradient)
             painter.setBrush(QtCore.Qt.NoBrush)
-            painter.setPen(QtGui.QPen(QtGui.QColor(T.WARNING), 2))
+            painter.setPen(QtGui.QPen(QtGui.QColor(T.ACCENT), 2))
             painter.drawPath(curve)
         else:
-            painter.setBrush(QtGui.QBrush(QtGui.QColor(T.WARNING)))
+            painter.setBrush(QtGui.QBrush(QtGui.QColor(T.ACCENT)))
             painter.setPen(QtCore.Qt.NoPen)
             painter.drawEllipse(points[0], 3.5, 3.5)
         self._paint_time_axis(painter, plot)
+        self._paint_hover(painter, plot)
+
+    def _paint_hover(self, painter: QtGui.QPainter, plot: QtCore.QRectF) -> None:
+        """鼠标悬停：虚线十字准星 + 精确时间/收益 Tooltip。"""
+        self._hover_index = None
+        self._hover_text = ""
+        self._hover_time = ""
+        pos = self._hover_pos
+        if pos is None or not self._plot_points:
+            return
+        index = self._update_hover_index(pos)
+        if index is None:
+            return
+        self._hover_index = index
+        point = self._plot_points[index]
+        when_text, detail = self._format_hover_point(index)
+        self._hover_time = when_text
+        self._hover_text = detail
+        # 竖向虚线准星（横向虚线在悬停点高度）
+        cross_pen = QtGui.QPen(QtGui.QColor(T.MUTED), 1, QtCore.Qt.DashLine)
+        cross_color = cross_pen.color()
+        cross_color.setAlpha(190)
+        cross_pen.setColor(cross_color)
+        painter.setPen(cross_pen)
+        painter.drawLine(
+            QtCore.QPointF(point.x(), plot.top()),
+            QtCore.QPointF(point.x(), plot.bottom()),
+        )
+        painter.drawLine(
+            QtCore.QPointF(plot.left(), point.y()),
+            QtCore.QPointF(plot.right(), point.y()),
+        )
+        # 高亮圆点
+        painter.setPen(QtGui.QPen(QtGui.QColor(T.ACCENT), 1.6))
+        painter.setBrush(QtGui.QColor(T.SURFACE_RAISED))
+        painter.drawEllipse(point, 4.2, 4.2)
+        painter.setBrush(QtCore.Qt.NoBrush)
+        # Tooltip 卡片（自动避开右/上边界）
+        title_font = T.font(9, weight=QtGui.QFont.DemiBold)
+        value_font = T.font(9, mono=True)
+        painter.setFont(title_font)
+        title_metrics = painter.fontMetrics()
+        painter.setFont(value_font)
+        value_metrics = painter.fontMetrics()
+        value_line = detail.split("\n")[-1] if "\n" in detail else detail
+        box_w = max(
+            title_metrics.horizontalAdvance(when_text),
+            value_metrics.horizontalAdvance(value_line),
+        ) + 20.0
+        box_h = 40.0
+        box_x = point.x() + 12.0
+        if box_x + box_w > plot.right() - 2:
+            box_x = point.x() - box_w - 12.0
+        box_x = max(plot.left() + 2, box_x)
+        box_y = point.y() - box_h - 10.0
+        if box_y < plot.top() + 2:
+            box_y = point.y() + 10.0
+        box = QtCore.QRectF(box_x, box_y, box_w, box_h)
+        painter.setPen(QtGui.QPen(QtGui.QColor(T.BORDER_STRONG), 1))
+        painter.setBrush(QtGui.QColor(T.SURFACE_RAISED))
+        painter.drawRoundedRect(box, T.RADIUS_SM, T.RADIUS_SM)
+        painter.setFont(title_font)
+        painter.setPen(QtGui.QPen(QtGui.QColor(T.MUTED), 1))
+        painter.drawText(
+            QtCore.QRectF(box.left() + 10, box.top() + 4, box.width() - 20, 16),
+            int(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter),
+            when_text,
+        )
+        painter.setFont(value_font)
+        painter.setPen(QtGui.QPen(QtGui.QColor(T.TEXT_STRONG), 1))
+        painter.drawText(
+            QtCore.QRectF(box.left() + 10, box.top() + 20, box.width() - 20, 16),
+            int(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter),
+            value_line,
+        )
 
     def _paint_time_axis(self, painter: QtGui.QPainter, plot: QtCore.QRectF) -> None:
         count = len(self._values)
@@ -549,7 +740,7 @@ class ExpPanel(QtWidgets.QWidget):
         title = QtWidgets.QLabel("经验统计")
         title.setObjectName("sectionTitle")
         header.addWidget(title)
-        self._status_label = QtWidgets.QLabel("等待状态栏经验识别…")
+        self._status_label = QtWidgets.QLabel("等待状态栏经验识别…（开始获得经验后自动统计）")
         self._status_label.setProperty("muted", True)
         self._status_label.setSizePolicy(
             QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
@@ -795,7 +986,7 @@ class ExpPanel(QtWidgets.QWidget):
         elif state.paused or paused_override:
             status = "统计已冻结"
         elif state.waiting and not state.has_data:
-            status = "等待状态栏经验识别…"
+            status = "等待状态栏经验识别…（开始获得经验后自动统计）"
         else:
             status = "实时统计中"
         self._status_label.setText(status)

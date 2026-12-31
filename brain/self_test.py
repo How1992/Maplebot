@@ -2030,6 +2030,244 @@ def runtime_resume_resets_anchor_tracking() -> str:
     return "pause/resume/emergency/map_change 清空锚点缓存；恢复首帧 lost_sec=0 且不误触发遮挡脱困"
 
 
+def runtime_standby_resume_first_frame_no_occlusion_unstuck() -> str:
+    """待命>10s 后恢复运行首帧：待命期发布的旧快照不得触发遮挡脱困。"""
+    class _PatrolOnlyBrain:
+        handover_resets_nav = True
+        buff = None
+        combat = None
+        owner = "Patrol"
+
+        def reset(self) -> None:
+            pass
+
+        def update(self, world, now, dt=0.0, *, nav_state="", nav_busy=False):
+            return BrainDecision(owner="Patrol", request=None, reason="patrol")
+
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    clock = [100.0]
+    runtime = BotRuntime(
+        engine,
+        InputService(transport),
+        patrol=Patrol([Waypoint(x=500.0, plat_id=0)], params=_params()),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        brain=_PatrolOnlyBrain(),
+        enable_hotkey=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_override=False,
+        enable_guard=False,
+        enable_watchdog=False,
+        clock=lambda: clock[0],
+    )
+    runtime._watchdog_params = {  # noqa: SLF001
+        "enabled": True,
+        "occlusion_unstuck": {
+            "enabled": True,
+            "trigger_sec": 1.5,
+            "window_sec": 1.5,
+            "move_eps_px": 12.0,
+            "action_hold_sec": 0.2,
+            "cooldown_sec": 0.5,
+            "max_actions": 2,
+            "edge_margin_px": 20.0,
+        },
+    }
+    runtime.start()
+    try:
+        runtime.standby("ui")
+        if not runtime.paused:
+            raise AssertionError("standby 后应处于待命暂停态")
+        # 待命 27.57s：期间没有任何 tick（不触发脱困），但引擎快照里的 anchor_lost_sec
+        # 已随待命时长累计到 27.57（实机 23:44:07.864 复现值）。
+        clock[0] = 100.0 + 27.57
+        stale_world = replace(
+            _world(100.0), anchor_source="none", anchor_lost_sec=27.57
+        )
+        engine.snapshot = replace(_snapshot(stale_world), ts=clock[0] - 0.05)
+        runtime.resume()
+        if runtime.paused:
+            raise AssertionError("resume 后应恢复运行态")
+        # 恢复首帧：latest_snapshot 仍是 resume 之前发布的旧快照（ts < 重置时刻）。
+        engine.pulse()
+        if (
+            runtime._occlusion_unstuck_action != "idle"  # noqa: SLF001
+            or runtime._occlusion_unstuck_count != 0  # noqa: SLF001
+        ):
+            raise AssertionError(
+                "待命>10s 后恢复运行首帧不得用旧快照触发遮挡脱困: "
+                f"action={runtime._occlusion_unstuck_action} "  # noqa: SLF001
+                f"count={runtime._occlusion_unstuck_count}"  # noqa: SLF001
+            )
+        # 恢复后新快照：融合层已重置，lost_sec 从 0 重新累计（0.3s < 1.5s）不触发。
+        clock[0] += 0.3
+        fresh = replace(_world(100.0), anchor_source="none", anchor_lost_sec=0.3)
+        engine.snapshot = replace(_snapshot(fresh), ts=clock[0])
+        engine.pulse()
+        if (
+            runtime._occlusion_unstuck_action != "idle"  # noqa: SLF001
+            or runtime._occlusion_unstuck_count != 0  # noqa: SLF001
+        ):
+            raise AssertionError(
+                "恢复后 lost=0.3s 未达阈值不应触发遮挡脱困: "
+                f"action={runtime._occlusion_unstuck_action}"  # noqa: SLF001
+            )
+        # 恢复后真实持续失锚超过 trigger_sec：仍应正常触发脱困（修复不削弱正常功能）。
+        clock[0] += 1.4
+        real_lost = replace(_world(100.0), anchor_source="none", anchor_lost_sec=1.7)
+        engine.snapshot = replace(_snapshot(real_lost), ts=clock[0])
+        engine.pulse()
+        if (
+            runtime._occlusion_unstuck_action  # noqa: SLF001
+            not in ("move_left", "move_right", "resume_navigation")
+            or runtime._occlusion_unstuck_count != 1  # noqa: SLF001
+        ):
+            raise AssertionError(
+                "恢复后持续失锚超阈值应正常触发一次脱困: "
+                f"action={runtime._occlusion_unstuck_action} "  # noqa: SLF001
+                f"count={runtime._occlusion_unstuck_count}"  # noqa: SLF001
+            )
+    finally:
+        runtime.stop()
+    return "待命 27.57s 后恢复首帧不误触发遮挡脱困；恢复后 lost=0.3s 不触发、1.7s 正常触发一次"
+
+
+def runtime_teleport_sequence_survives_anchor_loss_frame() -> str:
+    """瞬移按键相位进行中遇短暂失锚/失速帧：nav_busy 不得翻转打断，状态不 active→ready 闪烁。"""
+    class _TeleportCombat:
+        stand_max_vy_px = 40.0
+        last_reason = "combat:teleport_pre"
+        attack_recovery_sec = 0.0
+
+        def __init__(self) -> None:
+            self.teleport_active = True
+
+        def can_attack(self, world) -> bool:
+            return (
+                world.plat_id is not None
+                and world.rope_id is None
+                and abs(float(world.vy)) <= self.stand_max_vy_px
+            )
+
+        def active_action_lock(self, now: float) -> bool:
+            del now
+            return bool(self.teleport_active)
+
+        def in_teleport_guard(self, now: float) -> bool:
+            del now
+            return False
+
+        def teleport_sequence_active(self, now: float) -> bool:
+            del now
+            return bool(self.teleport_active)
+
+        def set_teleport_available(self, available: bool) -> None:
+            del available
+
+        def set_nav_rooted(self, active: bool) -> None:
+            del active
+
+        def set_traveling(self, active: bool) -> None:
+            del active
+
+        def set_potion_hold(self, active: bool) -> None:
+            del active
+
+    class _TeleportBrain:
+        handover_resets_nav = True
+        buff = None
+
+        def __init__(self, combat: _TeleportCombat) -> None:
+            self.combat = combat
+            self.owner = "Combat"
+            self.nav_busy_seen: list[bool] = []
+            self.handovers = 0
+
+        def reset(self) -> None:
+            pass
+
+        def update(self, world, now, dt=0.0, *, nav_state="", nav_busy=False):
+            del world, now, dt, nav_state
+            self.nav_busy_seen.append(bool(nav_busy))
+            if nav_busy:
+                # 模拟真实 Brain：nav_busy 时跳过 Combat.update 让位 Patrol，
+                # 交还触发 release_control() 清掉进行中的瞬移相位。
+                if self.owner == "Combat":
+                    self.handovers += 1
+                self.owner = "Patrol"
+                self.combat.teleport_active = False
+                return BrainDecision(
+                    owner="Patrol", request=None, reason="patrol", handover_from="Combat"
+                )
+            self.owner = "Combat"
+            request = KeyRequest(("right",), COMBAT, 0.2)
+            return BrainDecision(
+                owner="Combat",
+                request=request,
+                reason="combat:teleport_pre_hold",
+                combat=CombatDecision(True, request, "combat:teleport_pre_hold"),
+            )
+
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    clock = [1.0]
+    combat = _TeleportCombat()
+    brain = _TeleportBrain(combat)
+    runtime = BotRuntime(
+        engine,
+        InputService(transport),
+        patrol=Patrol([], params=_params()),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        brain=brain,
+        enable_hotkey=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_override=False,
+        enable_guard=False,
+        enable_watchdog=False,
+        clock=lambda: clock[0],
+    )
+    runtime.start()
+    try:
+        # 正常帧：地面站稳，Combat 掌权推进 teleport_pre_hold
+        engine.snapshot = _snapshot(replace(_world(100.0), vy=0.0))
+        engine.pulse()
+        if brain.nav_busy_seen[-1]:
+            raise AssertionError("地面正常帧 nav_busy 不应为真")
+        if not combat.teleport_active or brain.handovers != 0:
+            raise AssertionError("正常帧不应打断瞬移相位")
+        # 短暂失锚/失速帧：实机 23:56:39.588 anchor_source=none + vy 抖动导致
+        # grounded/can_attack 瞬时为假。修复前 nav_busy 翻转 → 让位 Patrol →
+        # release_control 清相位 → 日志 active→ready 15ms 闪烁；修复后应保持掌权。
+        clock[0] += 0.015
+        engine.snapshot = _snapshot(
+            replace(_world(100.0), anchor_source="none", anchor_lost_sec=0.29, vy=-310.2)
+        )
+        engine.pulse()
+        if brain.nav_busy_seen[-1]:
+            raise AssertionError(
+                "瞬移相位进行中遇短暂失锚/失速帧不应翻转 nav_busy（会把相位交给 Patrol 清掉）"
+            )
+        if not combat.teleport_active or brain.handovers != 0:
+            raise AssertionError(
+                f"瞬移相位不应在短暂失锚帧回退: active={combat.teleport_active} handovers={brain.handovers}"
+            )
+        # 对照：瞬移相位已结束后的失速帧，nav_busy 仍应按 can_attack 门禁翻转（修复不放松正常门禁）。
+        combat.teleport_active = False
+        clock[0] += 0.015
+        engine.pulse()
+        if not brain.nav_busy_seen[-1]:
+            raise AssertionError("非瞬移相位的失速帧仍应由 can_attack 门禁置 nav_busy=True")
+        if combat.teleport_active or brain.handovers == 0:
+            raise AssertionError("对照帧应让位 Patrol 并记录 handover")
+    finally:
+        runtime.stop()
+    return "瞬移相位中失锚/失速帧保持 Combat 掌权不 active→ready 闪烁；无相位时门禁照常让位"
+
+
 def runtime_anchor_recovery_log_quiet() -> str:
     """未真正进入脱困动作时，预测锚点切回 cv/yolo 恢复不得刷 INFO 恢复日志。"""
     import runtime as runtime_mod
@@ -2727,6 +2965,49 @@ def patrol_same_platform_clear_guard() -> str:
     if switched.reason != "hotspot_switch" or hp.index != 1:
         raise AssertionError(f"近期交战窗结束后应恢复正常 hotspot_switch: {switched}")
     return "同平台近身存活怪短窗停留并在上限后 force_advance 日志推进；关闭开关恢复原行为；近期交战抑制 hotspot_switch"
+
+
+def patrol_edge_guard_skips_clear_wait() -> str:
+    """贴边拒战（Combat 因击退安全边距整轮拒战）时不在同平台航点空等清怪，直接推进下一航点。"""
+    params = _params(
+        same_platform_clear_guard=True,
+        platform_clear_max_wait_sec=3.5,
+    )
+    pts = [Waypoint(x=1672.0, plat_id=5), Waypoint(x=1417.0, plat_id=5)]
+    world = _world(1674.0, y=94.0, plat_id=5)
+    world.monsters = [
+        {
+            "attackable": True,
+            "name": "僵尸",
+            "dx": -103.0,
+            "dy": 0.0,
+            "obs_age": 0.01,
+            "misses": 0,
+        }
+    ]
+    # 对照：无贴边拒战信号时保持原逻辑（同平台有活怪 → 停留清怪）。
+    baseline = Patrol(pts, params=params)
+    held = baseline.update(world, 0.0)
+    if held.arrived or held.reason != "dwell":
+        raise AssertionError(f"未贴边拒战时应保持原 dwell 清怪等待: {held}")
+    # 贴边拒战：立刻推进到同平台下一航点（不再空等 platform_clear_max_wait_sec）。
+    patrol = Patrol(pts, params=params)
+    patrol.set_combat_edge_blocked_provider(lambda now: True)
+    first = patrol.update(world, 0.0)
+    if not first.arrived or patrol.index != 1 or first.reason != "edge_step_away":
+        raise AssertionError(f"贴边拒战应跳过清怪等待并推进下一航点(edge_step_away): {first} idx={patrol.index}")
+    if abs(float(patrol.current.x) - 1417.0) > 1e-6:
+        raise AssertionError(f"应推进到同平台更靠台内的下一航点: {patrol.current}")
+    # 下一航点跨平台时保持原离台清怪等待（不因贴边拒战直接跨层离开）。
+    cross = Patrol(
+        [Waypoint(x=1672.0, plat_id=5), Waypoint(x=2289.0, plat_id=6)],
+        params=params,
+    )
+    cross.set_combat_edge_blocked_provider(lambda now: True)
+    cross_held = cross.update(world, 0.0)
+    if cross_held.arrived or cross_held.reason != "dwell":
+        raise AssertionError(f"跨平台离台仍应保留清怪等待: {cross_held}")
+    return "贴边拒战同平台立即推进下一航点（不再空等清怪），跨平台仍保留离台清怪等待"
 
 
 def patrol_clear_activity_timeout() -> str:
@@ -3643,10 +3924,12 @@ def runtime_grab_lost_knockback_exempt() -> str:
         extended = False
         hold_at = None
         t = 5.02
+        fall_y = 300.0
         while t <= 7.20 + 1e-9:
             clock3[0] = round(t, 3)
+            fall_y += 40.0  # 持续下落（每帧位移超过 y 量化噪声，满足击退位移佐证）
             engine3.snapshot = _snapshot(
-                _world(1000.0, y=300.0, plat_id=0, vx=0.0, vy=350.0), map_id=1
+                _world(1000.0, y=fall_y, plat_id=0, vx=0.0, vy=350.0), map_id=1
             )
             engine3.pulse()
             if runtime3._knockback_hold:  # noqa: SLF001
@@ -5614,6 +5897,7 @@ _TESTS = (
     ("patrol_skip", patrol_skip_unreachable),
     ("patrol_hotspot", patrol_hotspot_dynamic),
     ("patrol_same_platform_clear", patrol_same_platform_clear_guard),
+    ("patrol_edge_guard_step_away", patrol_edge_guard_skips_clear_wait),
     ("runtime_unreachable", runtime_unreachable_does_not_override),
     ("runtime_multi_scc", runtime_multi_scc_scopes_to_reachable),
     ("runtime_handover", runtime_handover_clears_stale_layer),
@@ -5659,6 +5943,8 @@ _TESTS = (
     ("runtime_grab_runup_retry_preempt", runtime_grab_runup_retry_preempt_suppressed),
     ("runtime_occlusion_unstuck", runtime_occlusion_unstuck_and_recovery),
     ("runtime_anchor_reset", runtime_resume_resets_anchor_tracking),
+    ("runtime_standby_resume_unstuck", runtime_standby_resume_first_frame_no_occlusion_unstuck),
+    ("runtime_teleport_no_flicker", runtime_teleport_sequence_survives_anchor_loss_frame),
     ("runtime_anchor_log_quiet", runtime_anchor_recovery_log_quiet),
     ("runtime_hold_gate", runtime_platform_hold_gate),
     ("runtime_walk_tp_suppress", runtime_walk_teleport_suppression),

@@ -317,6 +317,7 @@ class Patrol:
             self._params.get("same_platform_clear_guard", True)
         )
         self._combat_recent_provider = None
+        self._combat_edge_blocked_provider = None
         self._clear_y_extra = max(0.0, float(self._params.get("platform_clear_y_extra_px", 12.0)))
         self._reanchor_on_drop = bool(self._params.get("reanchor_on_drop", True))
         self._reanchor_cd = max(0.0, float(self._params.get("reanchor_cooldown_sec", 6.0)))
@@ -845,6 +846,19 @@ class Patrol:
         """注入 Combat.recently_engaged(now) 只读查询，用于短窗抑制 hotspot 切走。"""
         self._combat_recent_provider = provider if callable(provider) else None
 
+    def set_combat_edge_blocked_provider(self, provider) -> None:
+        """注入 Combat.edge_guard_blocking 只读查询：贴边拒战时不再原地等清怪。"""
+        self._combat_edge_blocked_provider = provider if callable(provider) else None
+
+    def _combat_edge_blocked(self, now: float) -> bool:
+        provider = self._combat_edge_blocked_provider
+        if not callable(provider):
+            return False
+        try:
+            return bool(provider(float(now)))
+        except Exception:
+            return False
+
     def _combat_recently_engaged(self, now: float) -> bool:
         provider = self._combat_recent_provider
         if not callable(provider):
@@ -999,6 +1013,40 @@ class Patrol:
             (self._clear_max_wait > 0.0 and idle_elapsed >= self._clear_max_wait - 1e-9)
             or (self._clear_hard_max > 0.0 and hard_elapsed >= self._clear_hard_max - 1e-9)
         )
+        # 贴边拒战：角色已在该航点热区内，但 Combat 因击退安全边距整轮拒战
+        # （贴边 + 台内方向有怪 → 返回空目标）。此时同平台清怪等待永远等不到
+        # 怪死（Combat 根本不出手），实机 211041400 P5 右端落点 (1674,94) 会原地
+        # 空等 3.5s 以上直到 force_advance。直接推进到同平台下一航点，由 Navigator
+        # 带角色走进台内、离开保护带后再接战。
+        if (
+            not force_advance
+            and same_platform_next
+            and inside_now
+            and (live_monsters or flashing_near or engaged_now)
+            and self._combat_edge_blocked(float(now))
+        ):
+            prev_index = int(self._index)
+            _LOG.log_event(
+                INFO,
+                "patrol",
+                "贴边拒战，跳过清怪等待推进同平台下一航点",
+                reason="edge_step_away",
+                waypoint_index=prev_index,
+                plat_id=waypoint.plat_id,
+                live_count=live_count,
+                world_x=round(float(world.wx), 1),
+            )
+            self._visited_at[prev_index] = float(now)
+            self._dwell_since = None
+            self._clear_since = None
+            self._zone_since = None
+            self._clear_activity_at = None
+            self._last_live_count = 0
+            self._consecutive_skip = 0
+            self._index = (prev_index + 1) % len(self._waypoints)
+            return PatrolDecision(
+                self.current, self._index, arrived=True, reason="edge_step_away"
+            )
         if not same_platform_next:
             if (live_monsters or engaged_now) and not force_advance:
                 # 已进入热区但下一步要离台：仍有存活怪，或刚真实出招仍处于战斗宽限窗

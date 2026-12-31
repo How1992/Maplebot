@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import html
 import json
 import math
 import os
@@ -57,7 +58,11 @@ from ui_tools.labels import (
 )
 from ui_tools.theme import (
     ACCENT,
+    ACCENT_SOFT,
     ATTACK_RANGE,
+    BORDER,
+    BORDER_STRONG,
+    BORDER_SUBTLE,
     CANVAS_BG,
     CARD,
     CV_ESTIMATE,
@@ -65,11 +70,15 @@ from ui_tools.theme import (
     CV_FEET,
     CV_NAMETAG,
     CV_PLAYER,
+    DANGER,
+    DANGER_BG,
+    DANGER_SOFT,
     DECOR,
     EDGE_COLORS as THEME_EDGE_COLORS,
     EDGE_DISABLED,
     EDGE_PUNISHED,
     EFF_X,
+    GUARD,
     LADDER,
     LADDER_CURRENT,
     LINK_LEVEL_COLORS,
@@ -78,23 +87,40 @@ from ui_tools.theme import (
     MONSTER_BLOCKED,
     MONSTER_BRIDGED,
     MONSTER_USABLE,
+    MUTED,
+    MUTED_SOFT,
+    OVERLAY_BG,
+    OVERLAY_BORDER,
     OWNER_COLORS as THEME_OWNER_COLORS,
     PLATFORM,
     PLATFORM_CURRENT,
     PLAYER,
+    RADIUS_MD,
+    RADIUS_SM,
     ROPE,
     ROPE_CURRENT,
     ROUTE_ACTIVE,
+    SHADOW,
     SPACE_MD,
     SPACE_SM,
     SPACE_XS,
     SUCCESS,
+    SUCCESS_SOFT,
+    SURFACE,
+    SURFACE_ALT,
+    SURFACE_RAISED,
+    TEXT,
     TEXT_STRONG,
     VELOCITY,
+    WARNING,
+    WARNING_SOFT,
     WHITE,
     YOLO_PLAYER,
     apply_theme,
     color as theme_color,
+    font as theme_font,
+    qcolor,
+    soft_rgba,
 )
 from world.platform import PlatformMap
 
@@ -240,8 +266,16 @@ _TEXT = QtGui.QColor(theme_color("text"))
 _MUTED = QtGui.QColor(theme_color("muted"))
 _WHITE = QtGui.QColor(WHITE)
 # 画布上的状态/图例底板：半透明深色，避免文字直接压在画面或连线上。
-_OVERLAY_BG = QtGui.QColor(8, 12, 16, 168)
-_OVERLAY_BORDER = QtGui.QColor(240, 245, 251, 38)
+_OVERLAY_BG = qcolor(OVERLAY_BG, 0.72)
+_OVERLAY_BORDER = qcolor(OVERLAY_BORDER, 0.16)
+_SHADOW = qcolor(SHADOW)
+_SURFACE_RAISED = qcolor(SURFACE_RAISED)
+_CARD_BG = qcolor(CARD)
+_MUTED_COLOR = qcolor(MUTED)
+_WARNING_COLOR = qcolor(WARNING)
+_SUCCESS_COLOR = qcolor(SUCCESS)
+_GUARD_OVERLAY = qcolor(GUARD)
+_SELECTION_SOFT = qcolor(ACCENT, 0.30)
 _EDGE_COLORS = {
     name: QtGui.QColor(value) for name, value in THEME_EDGE_COLORS.items()
 }
@@ -302,7 +336,11 @@ _LINK_COLORS = LINK_LEVEL_COLORS
 
 
 class _StatusCapsuleBar(QtWidgets.QWidget):
-    """顶栏运行状态胶囊条：沿用原视觉预览胶囊画法，按两行并列排布。"""
+    """顶栏运行状态胶囊条：沿用原视觉预览胶囊画法，按两行并列排布。
+
+    空间不足时不再静默丢弃末尾胶囊：按优先级保留守卫/遮挡/断流等高优先级告警，
+    其余折叠为「+N 项」溢出胶囊，完整状态文案放在悬停 Tooltip 中。
+    """
 
     PILL_H = 21.0
     GAP = 6.0
@@ -314,7 +352,12 @@ class _StatusCapsuleBar(QtWidgets.QWidget):
         super().__init__(parent)
         self._items: list[tuple[str, QtGui.QColor]] = []
         self._text = "运行状态 —"
-        self._font = QtGui.QFont("Consolas", 9)
+        self._font = theme_font(9, mono=True)
+        self._tooltip_full = self._text
+        self._visible_items: list[tuple[str, QtGui.QColor]] = []
+        self._rows: list[list[tuple[str, QtGui.QColor]]] = []
+        self._overflow_count = 0
+        self._overflow_rect: QtCore.QRectF | None = None
         self.setFixedHeight(22)
         self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
         self.setToolTip("打怪/聚怪/瞬移/批次龄/断流等运行状态（只读）")
@@ -324,6 +367,22 @@ class _StatusCapsuleBar(QtWidgets.QWidget):
 
     def items(self) -> list[tuple[str, QtGui.QColor]]:
         return list(self._items)
+
+    def visible_items(self) -> list[tuple[str, QtGui.QColor]]:
+        return list(self._visible_items)
+
+    def overflow_count(self) -> int:
+        return int(self._overflow_count)
+
+    @classmethod
+    def _is_high_priority(cls, label: str, color: QtGui.QColor) -> bool:
+        """守卫 / 遮挡 / 断流等高优先级告警在空间不足时必须优先保留。"""
+        if label.startswith("守卫:"):
+            return True
+        if any(word in label for word in ("断流", "遮挡", "停滞", "急停", "告警", "失败", "异常")):
+            return True
+        tone = color.name().lower()
+        return tone in (_DANGER.name().lower(), _GUARD_COLOR.name().lower())
 
     @classmethod
     def _pill_width(cls, metrics: QtGui.QFontMetrics, text: str) -> float:
@@ -345,25 +404,39 @@ class _StatusCapsuleBar(QtWidgets.QWidget):
             if normalized
             else "运行状态 —"
         )
-        self.setToolTip(self._text)
+        self._tooltip_full = (
+            "\n".join(f"· {label}" for label, _ in normalized)
+            if normalized
+            else self._text
+        )
+        self._visible_items = list(normalized)
+        self._overflow_count = 0
+        self._overflow_rect = None
+        self.setToolTip(self._tooltip_full)
         rows = 1 if len(normalized) <= 1 else 2
         height = int(math.ceil(max(22.0, rows * self.PILL_H + (rows - 1) * self.ROW_GAP)))
         self.setFixedHeight(height)
         self.updateGeometry()
         self.update()
 
+    @staticmethod
+    def _rows_for(
+        items: list[tuple[str, QtGui.QColor]],
+    ) -> list[list[tuple[str, QtGui.QColor]]]:
+        if len(items) <= 1:
+            return [list(items)]
+        cols = (len(items) + 1) // 2
+        return [list(items[:cols]), list(items[cols:])]
+
     def _row_items(self) -> list[list[tuple[str, QtGui.QColor]]]:
         items = self._items if self._items else [(self._text, _MUTED)]
-        if len(items) <= 1:
-            return [items]
-        cols = (len(items) + 1) // 2
-        return [items[:cols], items[cols:]]
+        return self._rows_for(items)
 
-    def _grid_metrics(
-        self, metrics: QtGui.QFontMetrics
+    def _grid_metrics_for(
+        self, items: list[tuple[str, QtGui.QColor]], metrics: QtGui.QFontMetrics
     ) -> tuple[list[list[tuple[str, QtGui.QColor]]], list[float], float, float]:
-        rows = self._row_items()
-        cols = max(len(row) for row in rows)
+        rows = self._rows_for(items)
+        cols = max((len(row) for row in rows), default=0)
         col_widths = [0.0] * cols
         for row in rows:
             for col, (label, _tone) in enumerate(row):
@@ -373,6 +446,44 @@ class _StatusCapsuleBar(QtWidgets.QWidget):
         total_w = sum(col_widths) + self.GAP * max(0, cols - 1)
         content_h = len(rows) * self.PILL_H + max(0, len(rows) - 1) * self.ROW_GAP
         return rows, col_widths, total_w, content_h
+
+    def _grid_metrics(
+        self, metrics: QtGui.QFontMetrics
+    ) -> tuple[list[list[tuple[str, QtGui.QColor]]], list[float], float, float]:
+        return self._grid_metrics_for(self._items if self._items else [(self._text, _MUTED)], metrics)
+
+    def _fit_items(
+        self, metrics: QtGui.QFontMetrics, available: float
+    ) -> tuple[list[tuple[str, QtGui.QColor]], int]:
+        """按优先级挑选能放进当前宽度的胶囊，剩余用「+N 项」占位。"""
+        full = list(self._items)
+        if not full:
+            return [(self._text, _MUTED)], 0
+        rows, _widths, total_w, _h = self._grid_metrics_for(full, metrics)
+        if total_w <= available + 0.5:
+            return full, 0
+        order = sorted(
+            range(len(full)),
+            key=lambda index: (
+                0 if self._is_high_priority(full[index][0], full[index][1]) else 1,
+                index,
+            ),
+        )
+        selected: set[int] = set()
+        for index in order:
+            candidate = sorted(selected | {index})
+            remaining = len(full) - len(candidate)
+            display = [full[i] for i in candidate]
+            if remaining > 0:
+                display = display + [(f"+{remaining} 项", _WARNING)]
+            _r, _w, cand_w, _h = self._grid_metrics_for(display, metrics)
+            if cand_w <= available + 0.5:
+                selected = set(candidate)
+        chosen = [full[i] for i in sorted(selected)]
+        remaining = len(full) - len(chosen)
+        if remaining > 0:
+            chosen.append((f"+{remaining} 项", _WARNING))
+        return chosen, max(0, remaining)
 
     def sizeHint(self) -> QtCore.QSize:  # noqa: N802 - Qt 命名
         metrics = QtGui.QFontMetrics(self._font)
@@ -423,22 +534,29 @@ class _StatusCapsuleBar(QtWidgets.QWidget):
         painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
         painter.setFont(self._font)
         metrics = painter.fontMetrics()
-        rows, col_widths, _total_w, content_h = self._grid_metrics(metrics)
+        available = float(self.width())
+        visible, overflow = self._fit_items(metrics, available)
+        self._visible_items = list(visible)
+        self._overflow_count = int(overflow)
+        self._overflow_rect = None
+        rows, col_widths, _total_w, content_h = self._grid_metrics_for(visible, metrics)
+        self._rows = rows
         y0 = max(0.0, (self.height() - content_h) / 2.0)
         col_x: list[float] = []
         cursor = 0.0
         for width in col_widths:
             col_x.append(cursor)
             cursor += width + self.GAP
-        available = float(self.width())
         for row_index, row in enumerate(rows):
             y = y0 + row_index * (self.PILL_H + self.ROW_GAP)
             for col, (label, color) in enumerate(row):
                 x = col_x[col]
                 width = self._pill_width(metrics, label)
-                if x + width > available:
+                if x + width > available + 0.5:
                     continue
                 self._draw_pill(painter, x, y, width, label, color, metrics)
+                if overflow > 0 and label == f"+{overflow} 项":
+                    self._overflow_rect = QtCore.QRectF(x, y, width, self.PILL_H)
         painter.end()
 
 
@@ -599,6 +717,9 @@ class TopologyCanvas(QtWidgets.QWidget):
         self._mode_rects: list[tuple[QtCore.QRectF, str]] = []
         self._legend_rects: list[tuple[QtCore.QRectF, str]] = []
         self._legend_box: QtCore.QRectF | None = None
+        self._legend_collapsed = False
+        self._view_btn_rects: list[tuple[QtCore.QRectF, str]] = []
+        self._missing_banner_rect: QtCore.QRectF | None = None
         # 视图缩放 / 平移（滚轮缩放、左键拖拽、右键菜单复位），只影响显示。
         self._zoom = 1.0
         self._pan_x = 0.0
@@ -914,6 +1035,18 @@ class TopologyCanvas(QtWidgets.QWidget):
                 if rect.contains(pos):
                     self.toggle_action_visible(action)
                     return
+            for rect, action in self._view_btn_rects:
+                if rect.contains(pos):
+                    if action == "legend_toggle":
+                        self._legend_collapsed = not self._legend_collapsed
+                        self._hover_edge = None
+                        self.update()
+                    elif action == "reset":
+                        self._zoom = 1.0
+                        self._pan_x = 0.0
+                        self._pan_y = 0.0
+                        self.update()
+                    return
             self._drag = pos
         else:
             super().mousePressEvent(event)
@@ -936,17 +1069,18 @@ class TopologyCanvas(QtWidgets.QWidget):
         source = compiled if compiled is not None else self._topology
         if source is None:
             painter.setPen(_MUTED)
-            painter.setFont(QtGui.QFont("Microsoft YaHei", 10))
+            painter.setFont(theme_font(10))
             text = "等待地图数据…" if snapshot is None else f"地图 ID={snapshot.map_id} 暂无拓扑"
             painter.drawText(self.rect(), QtCore.Qt.AlignCenter, text)
             self._paint_missing_border(painter)
+            self._paint_view_controls(painter)
             painter.end()
             return
 
         world = snapshot.world if snapshot is not None else None
         current_plat = world.plat_id if world is not None else None
         current_rope = world.rope_id if world is not None else None
-        label_font = QtGui.QFont("Consolas", 8)
+        label_font = theme_font(8, mono=True)
 
         # 平台（被剔除的装饰物灰显；当前所在平台加柔光高亮）：恢复原有画法
         for platform in source.platforms:
@@ -955,7 +1089,7 @@ class TopologyCanvas(QtWidgets.QWidget):
             color = _PLATFORM_CURRENT if current else (_DECOR if decor else _PLATFORM)
             if current:
                 glow = QtGui.QColor(_PLATFORM_CURRENT)
-                glow.setAlpha(54)
+                glow.setAlpha(70)
                 painter.setPen(
                     QtGui.QPen(glow, 9.0, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap)
                 )
@@ -1033,7 +1167,7 @@ class TopologyCanvas(QtWidgets.QWidget):
                     )
             # 角色点（外层柔光光晕 + 实心圆点，方便在大图里一眼定位）
             halo = QtGui.QColor(_PLAYER)
-            halo.setAlpha(64)
+            halo.setAlpha(78)
             painter.setPen(QtCore.Qt.NoPen)
             painter.setBrush(halo)
             painter.drawEllipse(QtCore.QPointF(px, py), 13.0, 13.0)
@@ -1042,10 +1176,11 @@ class TopologyCanvas(QtWidgets.QWidget):
             painter.drawEllipse(QtCore.QPointF(px, py), 5.0, 5.0)
             painter.setBrush(QtCore.Qt.NoBrush)
             painter.setPen(_TEXT)
-            painter.setFont(QtGui.QFont("Consolas", 8))
+            painter.setFont(theme_font(8, mono=True))
             painter.drawText(QtCore.QPointF(px + 8, py - 6), f"({world.wx:.0f},{world.wy:.0f})")
 
         self._paint_missing_border(painter)
+        self._paint_view_controls(painter)
         painter.end()
 
     def _paint_edges(self, painter: QtGui.QPainter, compiled: CompiledMap, sx, sy) -> None:
@@ -1080,8 +1215,13 @@ class TopologyCanvas(QtWidgets.QWidget):
             if hover is not None and key == hover:
                 color = color.lighter(135)
                 width = max(width + 1.2, 2.8)
-            elif hover is not None or (has_route and self.view_mode != "all"):
+            elif hover is not None:
+                color.setAlpha(80)
+            elif has_route and self.view_mode != "all":
                 color.setAlpha(76)
+            elif has_route and self.view_mode == "all":
+                # 全图模式下轻微降低非悬停、非活动路线边的透明度，让路线/当前平台更突出。
+                color.setAlpha(168)
             chain = getattr(edge, "chain", ()) or ()
             arrow_x, arrow_y = x1, y1
             if edge.action == "ROPE_CHAIN" and chain:
@@ -1145,7 +1285,7 @@ class TopologyCanvas(QtWidgets.QWidget):
                 x2, y2 = sx(float(step.dst_x)), sy(float(step.dst_y))
                 if math.hypot(x2 - x1, y2 - y1) < 1.0:
                     continue
-                shadow = QtGui.QPen(QtGui.QColor(0, 0, 0, 190), 5.6, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap)
+                shadow = QtGui.QPen(qcolor(SHADOW, 0.75), 5.6, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap)
                 painter.setPen(shadow)
                 painter.drawLine(QtCore.QPointF(x1, y1), QtCore.QPointF(x2, y2))
                 painter.setPen(QtGui.QPen(_ROUTE_ACTIVE, 3.2, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
@@ -1157,11 +1297,11 @@ class TopologyCanvas(QtWidgets.QWidget):
                         QtCore.QPointF(x2 + 9 * math.cos(angle + delta), y2 + 9 * math.sin(angle + delta)),
                     )
                 mid = QtCore.QPointF((x1 + x2) / 2.0, (y1 + y2) / 2.0)
-                painter.setBrush(QtGui.QColor(20, 24, 30, 230))
+                painter.setBrush(qcolor(OVERLAY_BG, 0.90))
                 painter.setPen(QtGui.QPen(_ROUTE_ACTIVE, 1.5))
                 painter.drawEllipse(mid, 9.0, 9.0)
                 painter.setPen(_ROUTE_ACTIVE)
-                painter.setFont(QtGui.QFont("Consolas", 8, QtGui.QFont.Bold))
+                painter.setFont(theme_font(8, mono=True, bold=True))
                 painter.drawText(
                     QtCore.QRectF(mid.x() - 9.0, mid.y() - 9.0, 18.0, 18.0),
                     QtCore.Qt.AlignCenter,
@@ -1171,11 +1311,11 @@ class TopologyCanvas(QtWidgets.QWidget):
         self._paint_legend(painter, counts)
 
     def _paint_legend(self, painter: QtGui.QPainter, counts: dict[str, int]) -> None:
-        """左上预设切换 + 右上可点击动作图例（隐藏项灰显）。"""
+        """左上预设切换 + 右上可折叠动作图例（隐藏项灰显）。"""
         self._mode_rects = []
         self._legend_rects = []
         self._legend_box = None
-        painter.setFont(QtGui.QFont("Consolas", 8))
+        painter.setFont(theme_font(8, mono=True))
         metrics = painter.fontMetrics()
         modes = (("simple", "精简"), ("all", "全图"))
         x = 12.0
@@ -1195,7 +1335,11 @@ class TopologyCanvas(QtWidgets.QWidget):
             self._mode_rects.append((rect, mode))
             x += width + 4.0
         painter.setPen(_MUTED)
-        painter.drawText(QtCore.QPointF(x + 4.0, y0 + 15.0), "左键开关 · 右键编辑 · 滚轮缩放")
+        hint_x = x + 4.0
+        if self.width() - hint_x > 230.0:
+            painter.drawText(QtCore.QPointF(hint_x, y0 + 15.0), "左键开关 · 右键编辑 · 滚轮缩放")
+        if self._legend_collapsed:
+            return
         entries = [
             (action, action_label(action), color, counts.get(action, 0))
             for action, color in _EDGE_COLORS.items()
@@ -1213,7 +1357,7 @@ class TopologyCanvas(QtWidgets.QWidget):
         self._legend_box = panel_rect
         painter.setPen(QtGui.QPen(_OVERLAY_BORDER, 1.0))
         painter.setBrush(_OVERLAY_BG)
-        painter.drawRoundedRect(panel_rect, 8, 8)
+        painter.drawRoundedRect(panel_rect, RADIUS_MD, RADIUS_MD)
         painter.setBrush(QtCore.Qt.NoBrush)
         painter.setPen(_MUTED)
         painter.drawText(QtCore.QPointF(bx + pad_x, y0 + pad_y + 10), "图例（点击开关）")
@@ -1251,18 +1395,69 @@ class TopologyCanvas(QtWidgets.QWidget):
             )
             y += row_h
 
+    def _paint_view_controls(self, painter: QtGui.QPainter) -> None:
+        """右下角悬浮胶囊：图例折叠/展开、复位视图、当前缩放倍率。"""
+        self._view_btn_rects = []
+        painter.setFont(theme_font(8, mono=True))
+        metrics = painter.fontMetrics()
+        entries = [
+            ("legend_toggle", "图例 ▾" if not self._legend_collapsed else "图例 ▸"),
+            ("reset", "复位视图"),
+            ("zoom", f"{self._zoom:.1f}x"),
+        ]
+        btn_h = 20.0
+        gap = 6.0
+        widths = [metrics.horizontalAdvance(label) + 16.0 for _action, label in entries]
+        total_w = sum(widths) + gap * max(0, len(entries) - 1)
+        x = max(12.0, self.width() - 12.0 - total_w)
+        y = max(12.0, self.height() - 10.0 - btn_h)
+        for (action, label), width in zip(entries, widths):
+            rect = QtCore.QRectF(x, y, width, btn_h)
+            painter.setPen(QtGui.QPen(_OVERLAY_BORDER, 1.0))
+            painter.setBrush(_OVERLAY_BG)
+            painter.drawRoundedRect(rect, btn_h / 2.0, btn_h / 2.0)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(_TEXT if action != "zoom" else _ACCENT)
+            painter.drawText(rect, QtCore.Qt.AlignCenter, label)
+            self._view_btn_rects.append((rect, action))
+            x += width + gap
+
+    def _missing_banner_geometry(self) -> QtCore.QRectF:
+        """未锁定平台告警横幅：放在顶部按钮行下方、图例左侧并居中，互不重叠。"""
+        banner_w = 168.0
+        banner_h = 28.0
+        top_y = 40.0
+        left = 12.0
+        right = float(self.width()) - 12.0
+        if self._legend_box is not None:
+            right = min(right, self._legend_box.left() - 8.0)
+        # 底部悬浮控制条所在高度也要避开（小画布时）。
+        bottom_limit = self.height() - 40.0
+        if bottom_limit - top_y < banner_h:
+            top_y = max(34.0, min(bottom_limit - banner_h, 12.0))
+        if right - left >= banner_w:
+            x = max(left, min((left + right) / 2.0 - banner_w / 2.0, right - banner_w))
+        else:
+            x = max(left, min((left + right) / 2.0 - banner_w / 2.0, self.width() - 12.0 - banner_w))
+        return QtCore.QRectF(x, top_y, banner_w, banner_h)
+
     def _paint_missing_border(self, painter: QtGui.QPainter) -> None:
         if not self.missing_platform:
+            self._missing_banner_rect = None
             return
         painter.setBrush(QtCore.Qt.NoBrush)
         painter.setPen(QtGui.QPen(_DANGER, 2.5))
         painter.drawRect(self.rect().adjusted(2, 2, -2, -2))
-        banner = QtCore.QRectF(12, 10, 168, 28)
+        banner = self._missing_banner_geometry()
+        self._missing_banner_rect = banner
         painter.setPen(QtCore.Qt.NoPen)
-        painter.setBrush(QtGui.QColor(52, 14, 16, 224))
-        painter.drawRoundedRect(banner, 6, 6)
+        painter.setBrush(qcolor(DANGER_BG, 0.90))
+        painter.drawRoundedRect(banner, RADIUS_SM, RADIUS_SM)
         painter.setBrush(QtCore.Qt.NoBrush)
-        painter.setFont(QtGui.QFont("Microsoft YaHei UI", 9, QtGui.QFont.Bold))
+        painter.setPen(QtGui.QPen(_DANGER, 1.0))
+        painter.drawRoundedRect(banner, RADIUS_SM, RADIUS_SM)
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.setFont(theme_font(9, bold=True))
         painter.setPen(_DANGER)
         painter.drawText(banner, QtCore.Qt.AlignCenter, "未锁定平台/绳梯")
 
@@ -1556,9 +1751,9 @@ class VisionCanvas(QtWidgets.QWidget):
         zoom = min(high, max(low, self._zoom))
         scale = fit * zoom
         hint = (
-            "人工接管中 · Esc 退出 / 键鼠已转发"
+            "人工接管中 · Esc退出"
             if self.manual_active
-            else "滚轮缩放 / 拖拽平移 / 双击1:1"
+            else "滚轮缩放/拖拽/双击1:1"
         )
         return f"{frame_width}x{frame_height} · {scale * 100.0:.0f}% · {hint}"
 
@@ -2030,14 +2225,14 @@ class VisionCanvas(QtWidgets.QWidget):
         painter.fillRect(self.rect(), _BG)
         if not self.render_enabled:
             painter.setPen(_MUTED)
-            painter.setFont(QtGui.QFont("Microsoft YaHei", 11))
+            painter.setFont(theme_font(11))
             painter.drawText(self.rect(), QtCore.Qt.AlignCenter, "画面渲染已关闭（省流）")
             painter.end()
             return
         snapshot = self._snapshot
         if snapshot is None:
             painter.setPen(_MUTED)
-            painter.setFont(QtGui.QFont("Microsoft YaHei", 10))
+            painter.setFont(theme_font(10))
             painter.drawText(self.rect(), QtCore.Qt.AlignCenter, "等待感知数据…")
             painter.end()
             return
@@ -2045,7 +2240,7 @@ class VisionCanvas(QtWidgets.QWidget):
         frame_width, frame_height = self._frame_size(snapshot)
         if frame_width <= 0 or frame_height <= 0:
             painter.setPen(_MUTED)
-            painter.setFont(QtGui.QFont("Microsoft YaHei", 10))
+            painter.setFont(theme_font(10))
             painter.drawText(self.rect(), QtCore.Qt.AlignCenter, "暂无采集帧")
             painter.end()
             return
@@ -2079,7 +2274,7 @@ class VisionCanvas(QtWidgets.QWidget):
         now = time.perf_counter()
         yolo_player, cv_player = self._display_players(snapshot, now)
         cv_estimated = _cv_player_is_estimate(cv_player)
-        label_font = QtGui.QFont("Consolas", 9)
+        label_font = theme_font(9, mono=True)
         label_font.setBold(True)
         compact = self.view_mode != "debug"
         layers = self.layers
@@ -2145,7 +2340,7 @@ class VisionCanvas(QtWidgets.QWidget):
                 painter.drawRect(rect)
                 painter.setBrush(QtCore.Qt.NoBrush)
                 painter.setFont(label_font)
-                painter.setPen(QtGui.QColor(0, 0, 0, 200))
+                painter.setPen(qcolor(SHADOW, 0.78))
                 anchor_text = QtCore.QPointF(rect.left() + 4.0, max(14.0, rect.top() - 5.0))
                 painter.drawText(anchor_text + QtCore.QPointF(1.0, 1.0), text)
                 painter.setPen(_ATTACK_RANGE)
@@ -2471,7 +2666,7 @@ class VisionCanvas(QtWidgets.QWidget):
                 QtCore.QPointF(point.x(), point.y() - 11.0),
                 QtCore.QPointF(point.x(), point.y() + 11.0),
             )
-            painter.setFont(QtGui.QFont("Consolas", 8, QtGui.QFont.Bold))
+            painter.setFont(theme_font(8, mono=True, bold=True))
             painter.setPen(_YOLO_PLAYER)
             painter.drawText(QtCore.QPointF(point.x() + 12.0, point.y() - 8.0), "人工")
         painter.end()
@@ -2493,7 +2688,7 @@ class VisionCanvas(QtWidgets.QWidget):
         先铺一层半透明黑边加粗对比，标签用极简半透明底条避免压线看不清。
         """
         painter.setBrush(QtCore.Qt.NoBrush)
-        painter.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 180), width + 2.4))
+        painter.setPen(QtGui.QPen(qcolor(SHADOW, 0.70), width + 2.4))
         painter.drawRect(rect)
         pen = QtGui.QPen(color, width)
         if dash:
@@ -2502,7 +2697,7 @@ class VisionCanvas(QtWidgets.QWidget):
         painter.drawRect(rect)
         if not label:
             return
-        font = QtGui.QFont("Consolas", 9)
+        font = theme_font(9, mono=True)
         font.setBold(True)
         painter.setFont(font)
         anchor = QtCore.QPointF(rect.left() + 3.0, max(14.0, rect.top() - 5.0))
@@ -2522,7 +2717,7 @@ class VisionCanvas(QtWidgets.QWidget):
             painter.setPen(color)
             painter.drawText(anchor, label)
             return
-        painter.setPen(QtGui.QColor(0, 0, 0, 210))
+        painter.setPen(qcolor(SHADOW, 0.82))
         painter.drawText(anchor + QtCore.QPointF(1.0, 1.0), label)
         painter.setPen(color)
         painter.drawText(anchor, label)
@@ -2533,7 +2728,7 @@ class VisionCanvas(QtWidgets.QWidget):
     ) -> None:
         """源码 ``draw_predicted_feet`` 的等价物：十字 + 圆环 + 深色描边。"""
         painter.setBrush(QtCore.Qt.NoBrush)
-        dark = QtGui.QPen(QtGui.QColor(0, 0, 0, 200), 4.5)
+        dark = QtGui.QPen(qcolor(SHADOW, 0.78), 4.5)
         painter.setPen(dark)
         painter.drawLine(
             QtCore.QPointF(point.x() - 11.0, point.y()),
@@ -2659,7 +2854,7 @@ class VisionCanvas(QtWidgets.QWidget):
         精简为关键信息：掌权层、HP/MP、打怪状态与当前技能、批次龄、YOLO/CV
         耗时、融合目标数；次要诊断（相机位移/光流内点/交接次数）不再常驻。
         """
-        font = QtGui.QFont("Consolas", 9)
+        font = theme_font(9, mono=True)
         painter.setFont(font)
         metrics = painter.fontMetrics()
         dot_r = 3.0
@@ -2886,6 +3081,7 @@ class HudWindow(QtWidgets.QMainWindow):
         self.manual_button = QtWidgets.QPushButton("人工接管（键鼠）")
         self.manual_button.setObjectName("secondary")
         self.manual_button.setCheckable(True)
+        self.manual_button.setFixedHeight(24)
         self.manual_button.setEnabled(manual is not None)
         # 不让按钮抢走画布焦点；否则点击“结束接管”会先触发 focusOut，再被按钮重新勾上。
         self.manual_button.setFocusPolicy(QtCore.Qt.NoFocus)
@@ -2896,12 +3092,15 @@ class HudWindow(QtWidgets.QMainWindow):
         self.manual_status.setVisible(False)
         self.vision_label = QtWidgets.QLabel("—")
         self.vision_label.setObjectName("visionFooterLeft")
+        self.vision_label.setTextFormat(QtCore.Qt.RichText)
+        self.vision_label.setFont(theme_font(9))
         self.vision_label.setWordWrap(False)
         self.vision_label.setSizePolicy(
             QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
         )
         self.vision_hint_label = QtWidgets.QLabel("")
         self.vision_hint_label.setObjectName("visionFooterHint")
+        self.vision_hint_label.setFont(theme_font(9))
         self.vision_hint_label.setWordWrap(False)
         self.vision_hint_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         self.vision_hint_label.setSizePolicy(
@@ -2910,6 +3109,7 @@ class HudWindow(QtWidgets.QMainWindow):
         # 视觉页底栏：左侧融合目标摘要 + 右侧帧尺寸/缩放/操作提示（同一行）。
         self.vision_footer = QtWidgets.QFrame()
         self.vision_footer.setObjectName("visionFooter")
+        self.vision_footer.setFixedHeight(28)
         vision_footer_layout = QtWidgets.QHBoxLayout(self.vision_footer)
         vision_footer_layout.setContentsMargins(10, 6, 10, 6)
         vision_footer_layout.setSpacing(SPACE_MD)
@@ -2919,10 +3119,14 @@ class HudWindow(QtWidgets.QMainWindow):
         # 放入 Tab 栏右侧空白区，仅视觉融合预览页激活时显示。
         self.vision_toolbar_frame = QtWidgets.QFrame()
         self.vision_toolbar_frame.setObjectName("visionToolbar")
+        self.vision_toolbar_frame.setFixedHeight(32)
+        self.vision_toolbar_frame.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
+        )
         vision_toolbar = QtWidgets.QHBoxLayout(self.vision_toolbar_frame)
-        vision_toolbar.setContentsMargins(4, 1, 4, 1)
-        vision_toolbar.setSpacing(3)
-        vision_toolbar.addWidget(self.manual_button)
+        vision_toolbar.setContentsMargins(8, 3, 8, 3)
+        vision_toolbar.setSpacing(6)
+        vision_toolbar.addWidget(self.manual_button, 0, QtCore.Qt.AlignVCenter)
         vision_toolbar.addSpacing(SPACE_XS)
         vision_toolbar.addWidget(QtWidgets.QLabel("预览"))
         self.vision_mode_combo = QtWidgets.QComboBox()
@@ -2974,29 +3178,53 @@ class HudWindow(QtWidgets.QMainWindow):
         self.stale_label = self.panel._stale_label
 
         header_layout = self.panel._header_layout
-        # 单行顶栏：左侧 Maplebot + 合并 HP·MP 胶囊；右侧运行状态胶囊 + 两行连接紧邻按钮。
+        # 单行顶栏：Maplebot + 地图/就绪徽章 + HP·MP 胶囊；右侧运行状态胶囊 +
+        # 紧凑双行连接徽章 + 1px 分隔线 + 操作按钮。
         self.brand_label = QtWidgets.QLabel("Maplebot")
         self.brand_label.setObjectName("brand")
         header_layout.insertWidget(0, self.brand_label)
+        self.brand_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed
+        )
+        header_layout.setAlignment(self.brand_label, QtCore.Qt.AlignVCenter)
+        self.map_ready_label = QtWidgets.QLabel("地图 —", self._header_bar)
+        self.map_ready_label.setObjectName("mapBadge")
+        self.map_ready_label.setTextFormat(QtCore.Qt.RichText)
+        self.map_ready_label.setFont(theme_font(9))
+        self.map_ready_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed
+        )
+        self.map_ready_label.setToolTip("当前地图 ID 与就绪状态（完整性能诊断见 Maplebot 悬停提示）")
+        header_layout.insertWidget(1, self.map_ready_label)
+        header_layout.setAlignment(self.map_ready_label, QtCore.Qt.AlignVCenter)
         self.vitals_label = QtWidgets.QLabel("HP — · MP —")
         self.vitals_label.setObjectName("vitalsCapsule")
         self.vitals_label.setToolTip("状态栏 HP/MP 读数（只读）")
-        header_layout.insertWidget(1, self.vitals_label)
-        # 地图/就绪/性能诊断仍写入 top_label（读取兼容）并挂在品牌 Tooltip 上，不再单独占一行。
+        self.vitals_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed
+        )
+        header_layout.insertWidget(2, self.vitals_label)
+        header_layout.setAlignment(self.vitals_label, QtCore.Qt.AlignVCenter)
+        # 地图/就绪/性能诊断仍写入 top_label（读取兼容）并挂在品牌 Tooltip 上。
         self.top_label = QtWidgets.QLabel("等待感知数据…", self._header_bar)
         self.top_label.setObjectName("summary")
         self.top_label.setWordWrap(False)
         self.top_label.hide()
         self.run_label = _StatusCapsuleBar()
+        self.run_label.setMinimumWidth(300)
         self.run_label.set_items([])
         link_block = self.panel._link_block
         header_layout.removeWidget(link_block)
-        header_layout.insertStretch(3, 1)
-        header_layout.insertWidget(4, self.run_label)
+        header_layout.insertStretch(4, 1)
+        header_layout.insertWidget(5, self.run_label)
         header_layout.setAlignment(self.run_label, QtCore.Qt.AlignVCenter)
-        header_layout.insertWidget(5, link_block)
+        header_layout.setAlignment(self.panel._owner_label, QtCore.Qt.AlignVCenter)
+        header_layout.insertWidget(6, link_block)
         header_layout.setAlignment(link_block, QtCore.Qt.AlignVCenter)
-        self.panel_toggle_button = QtWidgets.QPushButton("收起面板 ▸")
+        self._header_divider = self.panel._header_divider
+        header_layout.removeWidget(self._header_divider)
+        header_layout.insertWidget(7, self._header_divider, 0, QtCore.Qt.AlignVCenter)
+        self.panel_toggle_button = QtWidgets.QPushButton("收起▸")
         self.panel_toggle_button.setObjectName("ghost")
         self.panel_toggle_button.setFocusPolicy(QtCore.Qt.NoFocus)
         self.panel_toggle_button.setToolTip("折叠/展开右侧配置面板，方便挂机时只看大画布")
@@ -3005,11 +3233,13 @@ class HudWindow(QtWidgets.QMainWindow):
 
         self.bottom_label = QtWidgets.QLabel("—")
         self.bottom_label.setObjectName("bottomLabel")
-        self.bottom_label.setFont(QtGui.QFont("Consolas", 9))
+        self.bottom_label.setTextFormat(QtCore.Qt.RichText)
+        self.bottom_label.setFont(theme_font(9, mono=True))
         self.bottom_label.setWordWrap(False)
         self.bottom_label.setSizePolicy(
-            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+            QtWidgets.QSizePolicy.Minimum, QtWidgets.QSizePolicy.Preferred
         )
+        self.bottom_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
 
         topology_tab = QtWidgets.QWidget()
         topology_layout = QtWidgets.QVBoxLayout(topology_tab)
@@ -3019,8 +3249,11 @@ class HudWindow(QtWidgets.QMainWindow):
 
         vision_tab = QtWidgets.QWidget()
         vision_layout = QtWidgets.QVBoxLayout(vision_tab)
-        vision_layout.setContentsMargins(8, 8, 8, 8)
-        vision_layout.setSpacing(6)
+        vision_layout.setContentsMargins(8, 4, 8, 4)
+        vision_layout.setSpacing(4)
+        # 工具条成为画布正上方独立一行（固定 32px），不再塞进 Tab CornerWidget
+        # 挤压 Tab 栏；天然只在视觉页显示。
+        vision_layout.addWidget(self.vision_toolbar_frame, 0)
         self.vision_canvas.setSizePolicy(
             QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
         )
@@ -3055,8 +3288,7 @@ class HudWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(topology_tab, "拓扑 / 寻路")
         self.tabs.addTab(vision_tab, "视觉融合预览")
         self.tabs.addTab(exp_tab, "经验统计")
-        # 工具条挂在 Tab 栏（经验统计右侧）空白区，默认隐藏，切到视觉预览页才显示。
-        self.tabs.setCornerWidget(self.vision_toolbar_frame, QtCore.Qt.TopRightCorner)
+        # 工具条已在视觉页内画布上方；CornerWidget 保留为空。
         self.vision_toolbar_frame.setVisible(False)
 
         self._splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
@@ -3083,8 +3315,10 @@ class HudWindow(QtWidgets.QMainWindow):
         status_label.setSizePolicy(
             QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
         )
+        status_label.setWordWrap(False)
+        status_label.setTextInteractionFlags(QtCore.Qt.NoTextInteraction)
         footer_layout.addWidget(status_label, 1)
-        footer_layout.addWidget(self.bottom_label, 2)
+        footer_layout.addWidget(self.bottom_label, 0)
         root_layout.addWidget(footer)
         self.setCentralWidget(central)
         # 画布右键只产出世界坐标与边键，真正的编辑/落盘在配置面板里完成。
@@ -3222,14 +3456,20 @@ class HudWindow(QtWidgets.QMainWindow):
         margins = layout.contentsMargins()
         available_w = tab.width() - margins.left() - margins.right()
         footer_h = self.vision_footer.sizeHint().height()
+        toolbar = getattr(self, "vision_toolbar_frame", None)
+        toolbar_h = 0
+        if toolbar is not None and not toolbar.isHidden():
+            toolbar_h = toolbar.height() if toolbar.height() > 0 else toolbar.sizeHint().height()
         spacing = layout.spacing()
         spacing = spacing if spacing >= 0 else 0
+        gaps = spacing * (2 if toolbar_h > 0 else 1)
         available_h = (
             tab.height()
             - margins.top()
             - margins.bottom()
             - footer_h
-            - spacing
+            - toolbar_h
+            - gaps
         )
         if available_w <= 0 or available_h <= 0:
             return
@@ -3269,14 +3509,14 @@ class HudWindow(QtWidgets.QMainWindow):
             if len(sizes) >= 2 and sizes[1] > 0:
                 self._panel_last_width = int(sizes[1])
             self.panel.hide()
-            self.panel_toggle_button.setText("展开面板 ◂")
+            self.panel_toggle_button.setText("展开◂")
         else:
             self.panel.show()
             total = max(1, self._splitter.width())
             width = max(430, min(self._panel_last_width, max(430, total - 360)))
             self._splitter.setSizes([max(320, total - width), width])
             self._sync_vision_canvas_height()
-            self.panel_toggle_button.setText("收起面板 ▸")
+            self.panel_toggle_button.setText("收起▸")
 
     def nativeEvent(self, event_type, message):  # noqa: N802 - Qt 命名
         """单机接管时点击控制台不激活窗口（MA_NOACTIVATE），让游戏保持前台接收键盘。"""
@@ -3448,6 +3688,20 @@ class HudWindow(QtWidgets.QMainWindow):
         if self.brand_label.toolTip() != text:
             self.brand_label.setToolTip(text)
 
+    def _set_map_badge(self, html: str) -> None:
+        self._set_label_text(self.map_ready_label, html)
+
+    @staticmethod
+    def _format_map_badge(snapshot: UIStateSnapshot) -> str:
+        map_id = snapshot.map_id if snapshot.map_id is not None else "—"
+        ready = bool(snapshot.ready)
+        tone = SUCCESS if ready else DANGER
+        state_text = "就绪" if ready else "未就绪"
+        return (
+            f'<span style="color:{tone};">●</span>'
+            f'<span style="color:{TEXT_STRONG};"> {map_id}</span>'
+        )
+
     def _update_vitals(self, snapshot) -> None:
         """顶栏合并 HP·MP 胶囊：只读快照里的状态栏读数。"""
         bar = None if snapshot is None else snapshot.world.status_bar
@@ -3525,6 +3779,10 @@ class HudWindow(QtWidgets.QMainWindow):
             self._update_vision_hint()
             if self._offline_map_id is None:
                 self._set_top_info("等待感知数据…")
+                self._set_map_badge(
+                    f'<span style="color:{MUTED};">○</span>'
+                    f'<span style="color:{MUTED};"> 等待感知</span>'
+                )
                 self._set_label_text(self.link_label, "等待感知数据…")
                 self.run_label.set_items([])
                 return
@@ -3534,6 +3792,10 @@ class HudWindow(QtWidgets.QMainWindow):
             self._set_top_info(
                 f"离线查看地图 ID={self._offline_map_id}"
                 f" | 编译产物={'已加载' if compiled is not None else '未找到'}"
+            )
+            self._set_map_badge(
+                f'<span style="color:{ACCENT};">●</span>'
+                f'<span style="color:{TEXT_STRONG};"> {self._offline_map_id} · 离线</span>'
             )
             self._set_label_text(self.bottom_label, "离线查看模式")
             self._set_label_text(self.link_label, "离线查看（未连接引擎）")
@@ -3552,6 +3814,7 @@ class HudWindow(QtWidgets.QMainWindow):
             self._canvas_key = canvas_key
             self.canvas.set_state(snapshot, self._topology, self._compiled)
         self._set_top_info(self._format_top(snapshot))
+        self._set_map_badge(self._format_map_badge(snapshot))
         self.run_label.set_items(self._run_status_items(snapshot))
         self._set_label_text(self.link_label, self._format_link(snapshot))
         self._set_label_text(self.bottom_label, self._format_bottom(snapshot, self._compiled))
@@ -3658,7 +3921,11 @@ class HudWindow(QtWidgets.QMainWindow):
 
     @staticmethod
     def _format_vision(snapshot: UIStateSnapshot) -> str:
-        """视觉页底部精简信息：只看目标/定位/能否出招，不再混入拓扑与画面细节。"""
+        """视觉页底部精简信息：红/绿/灰状态点分段胶囊，提升扫读速度。
+
+        ``text()`` 仍包含「融合目标 N（可攻击 M）」「玩家定位 YOLO+CV」「出招 允许/禁止」
+        这些兼容片段，便于既有读取/断言；不混入拓扑与掌权信息。
+        """
         vision = snapshot.vision
         player = snapshot.yolo_player
         cv_player = snapshot.cv_player
@@ -3671,11 +3938,22 @@ class HudWindow(QtWidgets.QMainWindow):
         if cv_player is not None:
             locate_parts.append("CV")
         locate = "+".join(locate_parts) if locate_parts else "未定位"
-        return (
-            f"融合目标 {len(fused)}（可攻击 {attackable}）"
-            f"   ·   玩家定位 {locate}"
-            f"   ·   出招 {'允许' if usable else '禁止'}"
+        target_tone = SUCCESS if fused else MUTED
+        locate_tone = SUCCESS if locate_parts else MUTED
+        usable_tone = SUCCESS if usable else DANGER
+        segments = (
+            (target_tone, f"融合目标 {len(fused)}（可攻击 {attackable}）"),
+            (locate_tone, f"玩家定位 {locate}"),
+            (usable_tone, f"出招 {'允许' if usable else '禁止'}"),
         )
+        rendered = []
+        for tone, text in segments:
+            rendered.append(
+                f'<span style="color:{tone}; background-color:{soft_rgba(tone, 0.12)};">'
+                f"● {text}</span>"
+            )
+        sep = f'<span style="color:{BORDER_STRONG};">│</span>'
+        return sep.join(rendered)
 
     def _load_compiled(self, map_id: int | None) -> CompiledMap | None:
         """编译产物缺失/损坏时返回 None，不阻塞 HUD。"""
@@ -3700,28 +3978,43 @@ class HudWindow(QtWidgets.QMainWindow):
 
     @staticmethod
     def _format_link(snapshot: UIStateSnapshot) -> str:
-        """连接状态：共享内存与 Override 接管端口各占一行，按级别着色。"""
+        """连接状态：共享内存与 Override 接管端口各占一行，紧凑徽章点样式着色。"""
         parts = link_status_parts(
             getattr(snapshot, "shm", None), getattr(snapshot, "override", None)
         )
-        lines = [
-            f'<span style="color:{_LINK_COLORS.get(level, theme_color("muted"))}">{text}</span>'
-            for text, level in parts
-        ]
+        lines = []
+        for text, level in parts:
+            tone = _LINK_COLORS.get(level, theme_color("muted"))
+            lines.append(
+                f'<span style="color:{tone};">●</span>'
+                f'<span style="color:{tone};"> {text}</span>'
+            )
         return "<br>".join(lines)
 
     @staticmethod
     def _format_bottom(snapshot: UIStateSnapshot, compiled: CompiledMap | None = None) -> str:
-        """全局底栏只保留关键运行信息；编译拓扑统计不再堆在底部，避免抢视线。"""
+        """全局底栏遥测条：等宽分区 + 柔和分隔符，非空按键用高亮徽章强调。"""
         world = snapshot.world
-        keys = ",".join(snapshot.pressed_keys) or "—"
-        rope = f"  绳梯={world.rope_id}" if world.rope_id is not None else ""
-        return (
-            f"平台={world.plat_id if world.plat_id is not None else '无'}{rope}"
-            f"  坐标=({world.wx:.0f},{world.wy:.0f})"
-            f"  速度=({world.vx:.0f},{world.vy:.0f})"
-            f"  按键={keys}"
-        )
+        keys = ",".join(snapshot.pressed_keys) or ""
+        plat = world.plat_id if world.plat_id is not None else "无"
+        rope = f" / 绳梯={world.rope_id}" if world.rope_id is not None else ""
+        segments = [
+            f"平台={plat}{rope}",
+            f"坐标=({world.wx:.0f},{world.wy:.0f})",
+            f"速度=({world.vx:.0f},{world.vy:.0f})",
+        ]
+        sep = f'<span style="color:{BORDER_STRONG};">&nbsp; │ &nbsp;</span>'
+        body = sep.join(segments)
+        if keys:
+            key_text = html.escape(keys)
+            key_badge = (
+                f'<span style="color:{WARNING}; background-color:{soft_rgba(WARNING, 0.16)};">'
+                f"&nbsp;按键={key_text}&nbsp;</span>"
+            )
+        else:
+            key_badge = f'<span style="color:{MUTED};">按键=—</span>'
+        return f'<span style="color:{TEXT};">{body}</span>{sep}{key_badge}'
+
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)

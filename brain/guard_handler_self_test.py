@@ -1110,6 +1110,43 @@ class _BareNav:
         self.plan = None
 
 
+def _guard_search_planner_stub(
+    surface_y: float, *, x_min: float = 900.0, x_max: float = 1400.0
+):
+    """守卫搜寻前置校验用的最小 planner 桩：含一个可通过 y_gate 的主平台。"""
+    from types import SimpleNamespace
+
+    class _Platform:
+        plat_id = 1
+        is_main = True
+
+        def __init__(self) -> None:
+            self.x_min = float(x_min)
+            self.x_max = float(x_max)
+
+        def surface_y_at(self, x: float) -> float:
+            del x
+            return float(surface_y)
+
+    platform = _Platform()
+
+    class _Planner:
+        _y_gate = 50.0
+        _goal_tol = 24.0
+
+        def __init__(self) -> None:
+            self.compiled = SimpleNamespace(
+                main_platforms=lambda: (platform,),
+                platform=lambda plat_id: platform if int(plat_id) == 1 else None,
+            )
+
+        def component_of(self, plat_id):
+            del plat_id
+            return 1
+
+    return _Planner()
+
+
 def _light_guard_runtime(profile: dict, *, topology=None, planner=None):
     """构造最小 BotRuntime（仅挂守卫/绳梯/主动消除需要的只读依赖），不启动线程。"""
     from types import SimpleNamespace
@@ -2495,7 +2532,9 @@ def guard_search_chase_after_handover() -> str:
             _profile()["guards"][1],
         ],
     )
-    rt, handler, _transport, _arbiter = _light_guard_runtime(profile)
+    rt, handler, _transport, _arbiter = _light_guard_runtime(
+        profile, planner=_guard_search_planner_stub(330.0)
+    )
     rt._active_clear_matcher = None
     rt._active_clear_last_retries = 0
     clock = [0.6]
@@ -3586,8 +3625,28 @@ def guard_search_chase_no_goal_fast_exit() -> str:
     )
 
     class _NoGoalPlanner:
+        _y_gate = 50.0
+        _goal_tol = 24.0
+
         def __init__(self) -> None:
             self.plan_calls = 0
+            from types import SimpleNamespace
+
+            platform = SimpleNamespace(
+                plat_id=1,
+                is_main=True,
+                x_min=900.0,
+                x_max=1400.0,
+                surface_y_at=lambda x: -84.1,
+            )
+            self.compiled = SimpleNamespace(
+                main_platforms=lambda: (platform,),
+                platform=lambda plat_id: platform if int(plat_id) == 1 else None,
+            )
+
+        def component_of(self, plat_id):
+            del plat_id
+            return 1
 
         def plan(self, world, target):
             del world, target
@@ -4807,6 +4866,110 @@ def test_guard_clear_steps_payload() -> str:
     return "test_guard_clear 载荷步骤流手动测试可独立于已保存规则完整执行"
 
 
+def guard_search_precheck_skips_stale_and_unreachable() -> str:
+    """guard_chase 搜寻前置校验：过期目标/无平台/异连通分量直接跳过并记录原因。"""
+    from types import SimpleNamespace
+
+    import runtime as runtime_mod
+
+    profile = _profile(enabled=True, confirm_frames=1, active_clear={"enabled": False})
+    rt, _handler, _transport, _arbiter = _light_guard_runtime(
+        profile, planner=_guard_search_planner_stub(-84.1, x_min=900.0, x_max=1400.0)
+    )
+    rt._active_clear_matcher = None
+    clock = [20.0]
+    rt._clock = lambda: clock[0]
+    events: list[tuple] = []
+    original_log = runtime_mod._LOG.log_event
+
+    def _spy(level, source, message, **fields):
+        events.append((message, dict(fields)))
+        return original_log(level, source, message, **fields)
+
+    runtime_mod._LOG.log_event = _spy
+    try:
+        # 1) 实机 234339：seen_age_sec=17.68s 已过期 → 直接跳过，不启动 active_clear
+        stale = {
+            "guard_key": "guard_heishan",
+            "world_x": 1350.0,
+            "world_y": -84.1,
+            "plat_id": None,
+            "map_id": 1,
+            "seen_at": 20.0 - 17.68,
+        }
+        if rt._start_guard_search_chase("guard_heishan", stale, 20.0):
+            raise AssertionError("过期目标不应发起搜寻")
+        if rt._active_clear is not None:
+            raise AssertionError("过期目标不应进入 active_clear 流程")
+        stale_logs = [f for m, f in events if m == "跳过守卫搜寻：最后已知位置已过期"]
+        if (
+            not stale_logs
+            or stale_logs[-1].get("reason") != "target_stale"
+            or abs(float(stale_logs[-1].get("seen_age_sec", 0.0)) - 17.68) > 0.01
+        ):
+            raise AssertionError(f"过期跳过缺少明确日志原因: {events}")
+
+        # 2) 目标坐标落不到任何主平台（y 偏离平台表面超过 y_gate=50）
+        off_platform = {
+            "guard_key": "guard_heishan",
+            "world_x": 1300.0,
+            "world_y": 400.0,
+            "plat_id": None,
+            "map_id": 1,
+            "seen_at": 20.0,
+        }
+        if rt._start_guard_search_chase("guard_heishan", off_platform, 20.0):
+            raise AssertionError("无有效平台目标不应发起搜寻")
+        if rt._active_clear is not None:
+            raise AssertionError("无有效平台目标不应进入 active_clear 流程")
+        no_plat = [f for m, f in events if m == "跳过守卫搜寻：目标坐标无有效可达平台"]
+        if not no_plat or no_plat[-1].get("reason") != "no_platform":
+            raise AssertionError(f"无平台跳过缺少明确日志原因: {events}")
+
+        # 3) 目标平台存在但与当前所站平台不连通 → 同样跳过
+        class _SplitComponentPlanner:
+            _y_gate = 50.0
+            _goal_tol = 24.0
+
+            def __init__(self) -> None:
+                platform = SimpleNamespace(
+                    plat_id=1,
+                    is_main=True,
+                    x_min=900.0,
+                    x_max=1400.0,
+                    surface_y_at=lambda x: -84.1,
+                )
+                self.compiled = SimpleNamespace(
+                    main_platforms=lambda: (platform,),
+                    platform=lambda pid: platform if int(pid) == 1 else None,
+                )
+
+            def component_of(self, plat_id):
+                return 2 if int(plat_id or 0) == 2 else 1
+
+        rt._planner = _SplitComponentPlanner()
+        rt._planner_for = lambda _map_id: rt._planner
+        rt._engine.latest_snapshot = lambda: SimpleNamespace(
+            world=_world([], wx=1000.0, plat_id=2)
+        )
+        split = {
+            "guard_key": "guard_heishan",
+            "world_x": 1300.0,
+            "world_y": -84.1,
+            "plat_id": None,
+            "map_id": 1,
+            "seen_at": 20.0,
+        }
+        if rt._start_guard_search_chase("guard_heishan", split, 20.0):
+            raise AssertionError("异连通分量目标不应发起搜寻")
+        diff_logs = [f for m, f in events if m == "跳过守卫搜寻：目标坐标无有效可达平台"]
+        if not diff_logs or diff_logs[-1].get("reason") != "different_component":
+            raise AssertionError(f"连通分量跳过缺少明确日志原因: {events}")
+    finally:
+        runtime_mod._LOG.log_event = original_log
+    return "seen_age 超限 / 无平台 / 异分量均直接跳过搜寻并记录原因，不进入 move_to 空规划"
+
+
 TESTS = (
     ("confirm_clear", confirm_and_clear_grace),
     ("multi_priority", multi_guard_priority_lock),
@@ -4843,6 +5006,7 @@ TESTS = (
     ("test_guard_clear_payload", test_guard_clear_steps_payload),
     ("guard_chase_foot_y", guard_chase_foot_y_and_no_anchor_position),
     ("guard_search_no_goal", guard_search_chase_no_goal_fast_exit),
+    ("guard_search_precheck", guard_search_precheck_skips_stale_and_unreachable),
     ("guard_drag_best_score", drag_and_click_template_best_score_diagnostics),
     ("guard_chase_throttle", guard_chase_replan_throttle),
     ("guard_climb_air_route", guard_climb_continue_and_airborne_route),

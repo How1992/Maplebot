@@ -616,8 +616,14 @@ def vision_tab() -> str:
             raise AssertionError(f"视觉页底栏右侧缺少帧尺寸/缩放提示: {hint_text}")
         if window.vision_hint_label.parentWidget() is not window.vision_footer:
             raise AssertionError("帧尺寸/缩放提示应位于融合目标同一栏右侧")
-        if window.tabs.cornerWidget(QtCore.Qt.TopRightCorner) is not window.vision_toolbar_frame:
-            raise AssertionError("预览工具条应挂在 Tab 栏右侧空白区")
+        if window.tabs.cornerWidget(QtCore.Qt.TopRightCorner) is not None:
+            raise AssertionError("预览工具条不应再占用 Tab 栏 CornerWidget")
+        if window.vision_toolbar_frame.parentWidget() is not window._vision_tab:  # noqa: SLF001
+            raise AssertionError("预览工具条应作为视觉页内画布正上方独立一行")
+        if not (32 <= window.vision_toolbar_frame.height() <= 36):
+            raise AssertionError(
+                f"预览工具条应为 32~36px 固定高度: {window.vision_toolbar_frame.height()}"
+            )
         if not window.vision_toolbar_frame.isVisible():
             raise AssertionError("视觉融合预览页激活时预览工具条应显示")
         canvas = window.vision_canvas
@@ -651,25 +657,14 @@ def vision_tab() -> str:
                 f" canvas {stable_canvas}->{(canvas.width(), canvas.height())}"
             )
         qimage = image.toImage()
-        colors = set()
-        for px in range(0, qimage.width(), 3):
-            for py in range(0, qimage.height(), 3):
-                colors.add(qimage.pixelColor(px, py).name())
-        # 三态怪框 + 玩家框 + CV 脚底 + 掌权层配色都必须真实绘制出来。
-        for expected in ("#3fbf7f", "#8a97a6", "#c05a5a", "#ffd23f", "#4dd0e1"):
-            if expected not in colors:
-                raise AssertionError(f"视觉页缺少 {expected}（三态怪框/玩家框/CV 脚底未绘制）")
-        # 标定框必须按源码语义分色显示：名牌=橙、特征=品红、脚底十字=红。
-        for expected in ("#ff9f43", "#ff70ff", "#ff4d4f"):
-            if expected not in colors:
-                raise AssertionError(f"视觉页缺少 {expected}（名牌框/特征框/脚底十字未绘制）")
-        # 源码 preview 的第一层叠加：小地图内画布框（绿）+ 人物黄点圈。
-        for expected in ("#3cf028", "#ffff00"):
-            if expected not in colors:
-                raise AssertionError(f"视觉页缺少 {expected}（小地图框/黄点未绘制）")
-        # T4.6 技能判定框：攻击范围必须真的画出来（锚点=CV 脚底、朝向决定前后）。
-        if "#6ea8ff" not in colors:
-            raise AssertionError("视觉页缺少 #6ea8ff（攻击范围框未绘制）")
+        # 用 numpy 向量计数代替逐像素 Python 扫描：既避免抽样漏掉细线，
+        # 也不会因为扫描过慢跨过叠加保持窗口导致后续兜底断言失真。
+        for expected in (
+            "#3fbf7f", "#8a97a6", "#c05a5a", "#ffd23f", "#4dd0e1",
+            "#ff9f43", "#ff70ff", "#ff4d4f", "#3cf028", "#ffff00", "#6ea8ff",
+        ):
+            if _count_rgb(qimage, expected, tolerance=8) <= 0:
+                raise AssertionError(f"视觉页缺少 {expected}（叠加层未绘制）")
 
         # 蓝图 T4.2「YOLO 漏检时 CV 顶上」：CV 标定框始终可见（虚线）。
         # 预览叠加层保持：YOLO 短暂漏检（异步推理间隙/单帧漏检）时沿用最近有效框，
@@ -709,6 +704,155 @@ def vision_tab() -> str:
         window.close()
         app.processEvents()
     return "三态怪框 + 玩家框/脚底 + CV 十字/兜底框已绘制，运行状态已移至全局顶栏"
+
+
+def ui_polish() -> str:
+    """桌面端精致化：状态胶囊溢出、顶栏地图徽章/分隔线/按钮层级、遥测底栏与 1280/1400 布局。"""
+    from PySide6 import QtGui
+
+    from ui_tools.hud import _StatusCapsuleBar
+    from ui_tools.theme import ACCENT, DANGER, GUARD, SUCCESS, WARNING
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    # 1) 状态胶囊溢出：窄宽度不再静默丢弃，保留高优先级告警并给出 +N 项/Tooltip。
+    bar = _StatusCapsuleBar()
+    bar.resize(560, 45)
+    items = [
+        ("打怪 cast:aoe_burst · 硬直", QtGui.QColor("#ff9f43")),
+        ("批次龄 30ms", QtGui.QColor("#d8e0ea")),
+        ("聚怪 走位中", QtGui.QColor(ACCENT)),
+        ("守卫:黑山老妖 12.3s", QtGui.QColor(GUARD)),
+        ("采集断流 400ms × 3", QtGui.QColor(DANGER)),
+        ("状态栏遮挡", QtGui.QColor(DANGER)),
+    ]
+    bar.set_items(items)
+    bar.show()
+    app.processEvents()
+    bar.grab()
+    if bar.overflow_count() <= 0:
+        raise AssertionError("窄宽度下状态胶囊应产生溢出计数")
+    visible = [label for label, _tone in bar.visible_items() if not label.startswith("+")]
+    for must in ("守卫:黑山老妖 12.3s", "采集断流 400ms × 3", "状态栏遮挡"):
+        if must not in visible:
+            raise AssertionError(f"高优先级告警被丢弃: {must} in {visible}")
+    if not any(label.startswith("+") and label.endswith("项") for label, _ in bar.visible_items()):
+        raise AssertionError(f"缺少 +N 项溢出胶囊: {bar.visible_items()}")
+    tip = bar.toolTip()
+    for label, _tone in items:
+        if label not in tip:
+            raise AssertionError(f"溢出 Tooltip 应列出全部状态文案，缺少: {label}")
+    bar.close()
+
+    topology = PlatformMap.load(_MAP_ID, _ROOT / "data" / "maps")
+    snapshot = replace(_snapshot(topology.platforms[0]), pressed_keys=("right", "up"))
+    state = {"snapshot": snapshot}
+    frame = np.full((768, 1366, 3), (40, 60, 80), np.uint8)
+    window = HudWindow(
+        lambda: state["snapshot"],
+        lambda map_id: topology if map_id == _MAP_ID else None,
+        refresh_hz=12.0,
+        frame_provider=lambda max_width=960: frame,
+    )
+    try:
+        window.show()
+        window.resize(1280, 720)
+        app.processEvents()
+        window.refresh_once()
+        app.processEvents()
+        # 2) 地图就绪徽章 + 连接徽章点 + 操作按钮层级 + 分隔线。
+        badge = window.map_ready_label.text()
+        if str(_MAP_ID) not in badge or "●" not in badge or SUCCESS not in badge:
+            raise AssertionError(f"顶栏地图/就绪徽章异常: {badge}")
+        if window._header_divider.parentWidget() is not window._header_bar or window._header_divider.width() != 1:
+            raise AssertionError("连接徽章与操作按钮之间应有 1px 竖向分隔线")
+        if "<br>" not in window.link_label.text() or "●" not in window.link_label.text():
+            raise AssertionError(f"连接状态应为紧凑双行徽章点样式: {window.link_label.text()}")
+        if (
+            window.panel._resume_button.objectName() != "primary"
+            or window.panel._standby_button.objectName() != "quiet"
+            or window.panel._pause_button.objectName() != "quiet"
+            or window.panel._emergency_button.objectName() != "danger"
+        ):
+            raise AssertionError("恢复/待命/暂停/急停视觉层级对象名未按预期设置")
+        # 3) 遥测底栏：等宽分区/分隔符 + 按键高亮徽章。
+        bottom = window.bottom_label.text()
+        if "│" not in bottom or "平台=" not in bottom or "坐标=" not in bottom or "按键=" not in bottom:
+            raise AssertionError(f"底栏遥测条缺少分区/分隔符: {bottom}")
+        if WARNING not in bottom or "按键=right,up" not in bottom:
+            raise AssertionError(f"非空按键应以高亮徽章显示: {bottom}")
+        state["snapshot"] = replace(snapshot, pressed_keys=(), ready=False)
+        window.refresh_once()
+        app.processEvents()
+        if DANGER not in window.map_ready_label.text():
+            raise AssertionError(f"未就绪应显示红色圆点: {window.map_ready_label.text()}")
+        if "按键=—" not in window.bottom_label.text():
+            raise AssertionError(f"空按键应显示占位: {window.bottom_label.text()}")
+
+        # 4) 1280x720 与 1400x700 无控件重叠/越界/截断。
+        state["snapshot"] = snapshot
+        for width, height in ((1280, 720), (1400, 700)):
+            window.resize(width, height)
+            app.processEvents()
+            window.refresh_once()
+            app.processEvents()
+            if window.width() > width:
+                raise AssertionError(f"窗口最小宽度超过 {width}: {window.width()}")
+            header = window._header_bar
+            children = [
+                child
+                for child in header.findChildren(QtWidgets.QWidget)
+                if child.parentWidget() is header and child.isVisible() and child.width() > 0
+            ]
+            for child in children:
+                g = child.geometry()
+                if g.right() > header.width() + 1 or g.bottom() > header.height() + 1:
+                    raise AssertionError(f"顶栏控件越界 @{width}: {child.objectName()} {g}")
+            for i in range(len(children)):
+                for j in range(i + 1, len(children)):
+                    inter = children[i].geometry().intersected(children[j].geometry())
+                    if inter.width() > 1 and inter.height() > 1:
+                        raise AssertionError(
+                            f"顶栏控件重叠 @{width}: {children[i].objectName()} / {children[j].objectName()}"
+                        )
+            status = window.panel.status
+            if status.width() < 120:
+                raise AssertionError(f"底部状态栏被遥测条挤得过窄: {status.width()}")
+            if window.bottom_label.width() + 2 < window.bottom_label.sizeHint().width():
+                raise AssertionError("底栏遥测文字被截断")
+            # 视觉页：工具条 32~36px、底栏分段不截断、画布居中。
+            window.tabs.setCurrentIndex(1)
+            app.processEvents()
+            window.refresh_once()
+            app.processEvents()
+            toolbar = window.vision_toolbar_frame
+            if not (32 <= toolbar.height() <= 36):
+                raise AssertionError(f"视觉工具条高度越界: {toolbar.height()}")
+            if toolbar.y() >= window.vision_canvas.y():
+                raise AssertionError("视觉工具条应位于画布正上方")
+            doc = QtGui.QTextDocument()
+            doc.setDefaultFont(window.vision_label.font())
+            doc.setHtml(window.vision_label.text())
+            if doc.idealWidth() > window.vision_label.width() + 2:
+                raise AssertionError(
+                    f"视觉页分段底栏文字被截断 @{width}: {doc.idealWidth()} > {window.vision_label.width()}"
+                )
+            hint = window.vision_hint_label
+            if hint.fontMetrics().horizontalAdvance(hint.text()) > hint.width() + 2:
+                raise AssertionError(f"视觉页右侧操作提示被截断 @{width}")
+            if window.vision_label.geometry().right() >= hint.geometry().left():
+                raise AssertionError("视觉页底栏左右分区重叠")
+            canvas = window.vision_canvas
+            scale, offset_x, _offset_y, draw_w, _draw_h = canvas._geometry(1366, 768)  # noqa: SLF001
+            if draw_w < canvas.width() and abs(offset_x - (canvas.width() - draw_w) / 2.0) > 1.0:
+                raise AssertionError("预览画面未在画布内水平居中")
+            if window.width() != width:
+                raise AssertionError(f"@{width} 窗口被布局撑大: {window.width()}")
+            window.tabs.setCurrentIndex(0)
+            app.processEvents()
+    finally:
+        window.close()
+        app.processEvents()
+    return "状态胶囊溢出/Tooltip、顶栏地图徽章+分隔线+按钮层级、遥测底栏与 1280/1400 布局均正常"
 
 
 def link_status_display() -> str:
@@ -965,8 +1109,10 @@ def manual_preview_button() -> str:
         layout = toolbar.layout()
         if layout is None or layout.indexOf(window.manual_button) != 0:
             raise AssertionError("人工接管按钮应排在预览工具条最前面")
-        if window.tabs.cornerWidget(QtCore.Qt.TopRightCorner) is not toolbar:
-            raise AssertionError("预览工具条应放在 Tab 栏右侧空白区")
+        if window.tabs.cornerWidget(QtCore.Qt.TopRightCorner) is not None:
+            raise AssertionError("预览工具条不应再占用 Tab 栏 CornerWidget")
+        if toolbar.parentWidget() is not window._vision_tab:  # noqa: SLF001
+            raise AssertionError("预览工具条应放在视觉页画布正上方")
         if toolbar.isVisible():
             raise AssertionError("未切到视觉融合预览页时预览工具条不应显示")
         window.tabs.setCurrentIndex(1)
@@ -1009,6 +1155,7 @@ _TESTS = (
     ("compiled_overlay", compiled_overlay),
     ("action_coverage", action_coverage),
     ("vision_tab", vision_tab),
+    ("ui_polish", ui_polish),
     ("measure", measure_analysis),
     ("replay", replay_window),
 )

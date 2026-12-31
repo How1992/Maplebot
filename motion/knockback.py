@@ -40,6 +40,10 @@ class KnockbackParams:
     force_exit_sec: float = 1.0
     # 守卫释放后的最小复入冷却：角色可能仍在落地/下滑，短时间内不得二次触发。
     release_cooldown_sec: float = 0.45
+    # 速度尖峰的位移佐证门限（px）：小地图 y 坐标按像素量化（单格约 20px），单帧
+    # 抖动经短窗差分会被放大成 ±300px/s 的 vy 尖峰；速度尖峰必须伴随超过该噪声
+    # 门限的同帧位移才判为击退，避免平地行走/施法时被误触发。
+    vertical_jitter_px: float = 32.0
 
 
 def load_knockback_params(section: dict) -> KnockbackParams:
@@ -69,6 +73,7 @@ def load_knockback_params(section: dict) -> KnockbackParams:
         ignore_actions=frozenset(str(item).upper() for item in ignore),
         force_exit_sec=max(0.2, float(section.get("force_exit_sec", 1.0))),
         release_cooldown_sec=max(0.0, float(section.get("release_cooldown_sec", 0.45))),
+        vertical_jitter_px=max(0.0, float(section.get("vertical_jitter_px", 32.0))),
     )
 
 
@@ -125,12 +130,18 @@ class KnockbackGuard:
         step_ok = dt <= 0.25
         dx = abs(float(world.wx) - last_x)
         dy = abs(float(world.wy) - last_y)
-        spike = (
-            abs(float(world.vx)) > self._p.vx_spike_px
-            or abs(float(world.vy)) > self._p.vy_spike_px
-            or (step_ok and (dx > max_step or dy > max_step))
+        # 仅速度尖峰不足以判击退：小地图 y 量化抖动（单格约 20px）经短窗差分会被放大成
+        # ±300px/s 的 vy 尖峰，但同帧没有超过量化噪声的纵向位移（实机 234339 多次
+        # dx=0/dy=±20.6 或单纯 vy≈±300 的误触发）；真实击退会伴随超过 jitter 门限的
+        # 位移，或下一帧继续累计位移被 move_jump 捕获。
+        jitter = self._p.vertical_jitter_px
+        speed_spike = (
+            abs(float(world.vx)) > self._p.vx_spike_px and dx > jitter
+        ) or (
+            abs(float(world.vy)) > self._p.vy_spike_px and dy > jitter
         )
-        if not spike:
+        step_spike = step_ok and (dx > max_step or dy > max_step)
+        if not (speed_spike or step_spike):
             return False
         self._until = float(now) + self._p.guard_sec
         self._stable = 0
