@@ -3971,6 +3971,162 @@ def move_to_replans_after_nav_failure() -> str:
     return "move_to 遇抓绳失败/击退 REPLAN 自动重规划并继续到目标，不原地停住"
 
 
+def guard_yolo_template_dual_confirmation() -> str:
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from contracts import ObservationPacket, VisionView
+    from perception.guard_recognition import GuardRecognizer
+    from perception.vision import VisionAdapter
+
+    profile = _profile(
+        enabled=True,
+        guards=[
+            dict(_profile()["guards"][0]),
+            dict(
+                _profile()["guards"][1],
+                template_paths=["assets/heishan/黑山老妖.png"],
+            ),
+        ],
+    )
+    recognizer = GuardRecognizer(profile=profile)
+    if not recognizer.requires_template_confirmation("guard_heishan"):
+        raise AssertionError("同时配置 YOLO 类别与模板的规则应要求双确认")
+    if recognizer.requires_template_confirmation("guard_shield"):
+        raise AssertionError("未配置模板的规则不应要求模板确认")
+
+    class _DualRecognizer:
+        def __init__(self, matches):
+            self.matches = list(matches)
+
+        def template_matches(self, frame, *, ts, frame_id, now):
+            del frame, ts, frame_id, now
+            return [dict(item) for item in self.matches]
+
+        def requires_template_confirmation(self, key: str) -> bool:
+            return str(key) in ("guard_heishan",)
+
+    def _packet(yolo_guard=True):
+        packet = ObservationPacket(ts=1.0, raw_wx=None, raw_wy=None)
+        packet.vision = VisionView(frame_id=1)
+        items = [
+            {
+                "cls": 0,
+                "name": "僵尸",
+                "score": 0.9,
+                "bbox": (100.0, 300.0, 140.0, 380.0),
+                "cx": 120.0,
+                "cy": 340.0,
+                "w": 40.0,
+                "h": 80.0,
+                "obs_ts": 1.0,
+                "frame_id": 1,
+                "state": "live",
+            }
+        ]
+        if yolo_guard:
+            items.append(
+                {
+                    "cls": 1,
+                    "name": "黑山老妖",
+                    "score": 0.81,
+                    "bbox": (300.0, 260.0, 380.0, 380.0),
+                    "cx": 340.0,
+                    "cy": 320.0,
+                    "w": 80.0,
+                    "h": 120.0,
+                    "obs_ts": 1.0,
+                    "frame_id": 1,
+                    "state": "live",
+                    "is_guard": True,
+                    "guard_key": "guard_heishan",
+                    "guard_priority": 50,
+                    "guard_source": "yolo",
+                }
+            )
+        packet.monsters = items
+        return packet
+
+    def _template(cx: float, cy: float, *, held: bool = False) -> dict:
+        return {
+            "cls": -1,
+            "name": "黑山老妖",
+            "score": 0.93,
+            "bbox": (cx - 20.0, cy - 28.0, cx + 20.0, cy + 28.0),
+            "cx": cx,
+            "cy": cy,
+            "w": 40.0,
+            "h": 57.0,
+            "obs_ts": 1.0,
+            "frame_id": 1,
+            "state": "live",
+            "is_guard": True,
+            "guard_key": "guard_heishan",
+            "guard_priority": 50,
+            "source": "guard_template",
+            "template_held": held,
+        }
+
+    def _adapter(matches):
+        adapter = object.__new__(VisionAdapter)
+        adapter._guard_recognizer = _DualRecognizer(matches)  # noqa: SLF001
+        adapter._frame_id = 1  # noqa: SLF001
+        return adapter
+
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    # 只有 YOLO 命中、无模板确认：丢弃守卫框，只保留普通怪。
+    packet = _packet()
+    _adapter([])._append_template_guards(packet, frame)
+    if [m["guard_key"] for m in packet.monsters if m.get("is_guard")]:
+        raise AssertionError(f"无模板确认的 YOLO 守卫应被过滤: {packet.monsters}")
+    if len(packet.monsters) != 1:
+        raise AssertionError(f"普通怪不应被过滤: {packet.monsters}")
+    # 模板命中但位置不在同一目标（远离 YOLO 框）：仍不确认，且模板不单独建守卫。
+    packet = _packet()
+    _adapter([_template(40.0, 60.0)])._append_template_guards(packet, frame)
+    if [m["guard_key"] for m in packet.monsters if m.get("is_guard")]:
+        raise AssertionError(f"模板与 YOLO 位置不匹配不应确认守卫: {packet.monsters}")
+    # 模板与 YOLO 同目标：双确认通过，只保留一个守卫框。
+    packet = _packet()
+    _adapter([_template(340.0, 318.0)])._append_template_guards(packet, frame)
+    guards = [m for m in packet.monsters if m.get("is_guard")]
+    if len(guards) != 1 or guards[0].get("guard_key") != "guard_heishan":
+        raise AssertionError(f"YOLO+模板同目标应确认唯一守卫: {packet.monsters}")
+    if guards[0].get("template_confirmed") is not True:
+        raise AssertionError(f"确认通过的守卫应标记 template_confirmed: {guards[0]}")
+    # 模板独有命中（无 YOLO 框）：双确认规则不得单独创建守卫目标。
+    packet = _packet(yolo_guard=False)
+    _adapter([_template(340.0, 318.0)])._append_template_guards(packet, frame)
+    if [m["guard_key"] for m in packet.monsters if m.get("is_guard")]:
+        raise AssertionError(f"模板单独命中不得绕过 YOLO 确认: {packet.monsters}")
+    # 未配置模板的规则仍按 YOLO 单确认放行。
+    packet = _packet(yolo_guard=False)
+    packet.monsters.append(
+        {
+            "cls": 30,
+            "name": "谢尔德",
+            "score": 0.9,
+            "bbox": (300.0, 300.0, 340.0, 380.0),
+            "cx": 320.0,
+            "cy": 340.0,
+            "w": 40.0,
+            "h": 80.0,
+            "obs_ts": 1.0,
+            "frame_id": 1,
+            "state": "live",
+            "is_guard": True,
+            "guard_key": "guard_shield",
+            "guard_priority": 100,
+            "guard_source": "yolo",
+        }
+    )
+    _adapter([])._append_template_guards(packet, frame)
+    if len([m for m in packet.monsters if m.get("guard_key") == "guard_shield"]) != 1:
+        raise AssertionError(f"无模板规则不应被双确认过滤: {packet.monsters}")
+    return "同时配置 YOLO 与模板的守卫规则必须同目标双确认；模板单独命中不触发守卫"
+
+
 def unicode_template_path_matching() -> str:
     import tempfile
 
@@ -4119,6 +4275,7 @@ TESTS = (
     ("guard_search_no_goal", guard_search_chase_no_goal_fast_exit),
     ("guard_drag_best_score", drag_and_click_template_best_score_diagnostics),
     ("guard_chase_throttle", guard_chase_replan_throttle),
+    ("guard_dual_confirm", guard_yolo_template_dual_confirmation),
     ("unicode_template_path", unicode_template_path_matching),
     ("move_to_replan", move_to_replans_after_nav_failure),
 )

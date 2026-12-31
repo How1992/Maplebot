@@ -311,6 +311,8 @@ class GuardRecognizer:
         self._class_map: dict[str, tuple[str, int]] = {}
         self._keyword_map: list[tuple[str, str, int]] = []
         self._guard_keys: set[str] = set()
+        # 同时配置 YOLO 类别/关键词与模板图片的规则：必须双确认才能作为守卫目标。
+        self._dual_confirm_keys: set[str] = set()
         self._template_interval = 1.0 / max(
             0.001, float(self._profile.get("template_scan_hz", 2.0))
         )
@@ -353,6 +355,7 @@ class GuardRecognizer:
         self._profile = profile
         self._class_map = {}
         self._guard_keys = set()
+        self._dual_confirm_keys = set()
         keywords: list[tuple[str, str, int]] = []
         if profile.get("enabled"):
             for rule in profile.get("guards") or ():
@@ -361,6 +364,11 @@ class GuardRecognizer:
                 if not key:
                     continue
                 self._guard_keys.add(key)
+                has_yolo_match = bool(
+                    rule.get("yolo_classes") or rule.get("match_keywords")
+                )
+                if has_yolo_match and bool(rule.get("template_paths")):
+                    self._dual_confirm_keys.add(key)
                 for value in rule.get("yolo_classes") or ():
                     name = str(value or "").strip().lower()
                     if name and (name not in self._class_map or priority > self._class_map[name][1]):
@@ -419,6 +427,10 @@ class GuardRecognizer:
             if keyword in normalized:
                 return key, priority
         return None
+
+    def requires_template_confirmation(self, guard_key: str) -> bool:
+        """该守卫规则是否同时配置了 YOLO 匹配与模板图片（需双确认）。"""
+        return str(guard_key or "") in self._dual_confirm_keys
 
     def match_item(self, item: dict, class_names: dict[int, str] | None = None) -> dict | None:
         """按 YOLO 类别名/关键词匹配一条检测；返回守卫元数据或 None。"""

@@ -366,6 +366,7 @@ class VisionAdapter:
             if guard_meta is not None:
                 # 守卫独立类别：打上只读元数据后仍进入世界层怪物框集合。
                 item.update(guard_meta)
+                item["guard_source"] = "yolo"
                 monsters.append(item)
                 continue
             if box.cls in self._monster_ids:
@@ -383,21 +384,79 @@ class VisionAdapter:
         packet.drops = drops
         packet.yolo_player = self._pick_player(players, float(batch.ts))
 
+    @staticmethod
+    def _template_confirms_item(match: dict, item: dict) -> bool:
+        """模板框与 YOLO 守卫框是否指向同一目标（扫描保持帧放宽位移容差）。"""
+        held = bool(match.get("template_held", False))
+        margin = 140.0 if held else 40.0
+        try:
+            mb = match.get("bbox")
+            ib = item.get("bbox")
+            if (
+                isinstance(mb, (list, tuple))
+                and len(mb) >= 4
+                and isinstance(ib, (list, tuple))
+                and len(ib) >= 4
+            ):
+                mx1, my1, mx2, my2 = (float(mb[0]), float(mb[1]), float(mb[2]), float(mb[3]))
+                bx1, by1, bx2, by2 = (float(ib[0]), float(ib[1]), float(ib[2]), float(ib[3]))
+                return not (
+                    mx2 < bx1 - margin
+                    or mx1 > bx2 + margin
+                    or my2 < by1 - margin
+                    or my1 > by2 + margin
+                )
+            dist = math.hypot(
+                float(match.get("cx", 0.0)) - float(item.get("cx", 0.0)),
+                float(match.get("cy", 0.0)) - float(item.get("cy", 0.0)),
+            )
+            return dist <= (160.0 if held else 64.0)
+        except (TypeError, ValueError, IndexError):
+            return False
+
     def _append_template_guards(self, packet: ObservationPacket, frame: np.ndarray) -> None:
-        """可选轻量 CV 模板守卫钩子：无模板/未启用时 O(1) 返回不扫描画面。"""
+        """可选轻量 CV 模板守卫钩子：双确认规则要求 YOLO 与模板同时命中。"""
         recognizer = self._guard_recognizer
         if recognizer is None or frame is None or frame.size == 0:
             return
         view = packet.vision
-        if view is not None and view.reset_reason:
-            return
         # 节流/回放统一使用 packet.ts（与桥接/批次时效同时间基），不混用墙钟。
-        matches = recognizer.template_matches(
-            frame,
-            ts=float(packet.ts),
-            frame_id=int(self._frame_id),
-            now=float(packet.ts),
-        )
+        matches: list[dict] = []
+        if view is None or not view.reset_reason:
+            matches = recognizer.template_matches(
+                frame,
+                ts=float(packet.ts),
+                frame_id=int(self._frame_id),
+                now=float(packet.ts),
+            )
+        existing = list(packet.monsters or [])
+        kept: list[dict] = []
+        changed = False
+        for item in existing:
+            if not isinstance(item, dict):
+                kept.append(item)
+                continue
+            if item.get("is_guard") and str(item.get("source") or "") != "guard_template":
+                key = str(item.get("guard_key") or "")
+                requires = getattr(
+                    recognizer, "requires_template_confirmation", None
+                )
+                if callable(requires) and requires(key):
+                    confirmed = any(
+                        str(match.get("guard_key") or "") == key
+                        and self._template_confirms_item(match, item)
+                        for match in matches
+                    )
+                    if not confirmed:
+                        # YOLO 单独命中黑山老妖等双确认规则：没有同目标模板确认时丢弃，
+                        # 避免单个类别误检直接触发主动消除流程。
+                        changed = True
+                        continue
+                    item = dict(item, template_confirmed=True)
+                    changed = True
+            kept.append(item)
+        if changed:
+            packet.monsters = kept
         if not matches:
             return
         existing = list(packet.monsters or [])
@@ -407,6 +466,10 @@ class VisionAdapter:
         fresh: list[dict] = []
         for match in matches:
             key = str(match.get("guard_key") or "")
+            requires = getattr(recognizer, "requires_template_confirmation", None)
+            if callable(requires) and requires(key):
+                # 双确认规则的模板结果只用于确认已有 YOLO 守卫，不单独创建守卫目标。
+                continue
             duplicate = False
             for item in existing_guards:
                 if str(item.get("guard_key") or "") != key:
