@@ -254,6 +254,7 @@ def patrol_hotspot_dynamic() -> str:
             "count_weight": 1.0,
             "distance_weight": 0.00035,
             "switch_margin": 0.5,
+            "max_switch_distance_px": 0.0,
             "skip_cooldown_sec": 5.0,
             "target_names": [],
         }
@@ -1730,6 +1731,420 @@ def runtime_clears_penalty_on_finish() -> str:
     return "单步路线完成 → note_success 清零失败边"
 
 
+def navigator_rope_grab_hard_timeout_replans() -> str:
+    """ROPE_GRAB 卡在 grab_jump_hold 必须硬超时释放按键并 replan；反复原地起跳未挂绳按失败重规划。"""
+    params = load_navigator_params()
+    step = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=100.0,
+        src_y=300.0,
+        dst_x=300.0,
+        dst_y=200.0,
+        takeoff_range=(90.0, 110.0),
+        land_x_range=(280.0, 320.0),
+        launch_span=200.0,
+        rope_id=0,
+    )
+    world = _world(100.0)
+
+    submitted: list[tuple[str, ...]] = []
+    nav = Navigator(
+        params=params,
+        submit=lambda request: submitted.append(tuple(request.keys)),
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    first = nav.update(world, 1.0 / 60.0)
+    if first.reason != "grab_jump" or nav.current_step() is None:
+        raise AssertionError(f"应先发出抓绳起跳: {first}")
+    ctx = nav._ctx  # noqa: SLF001
+    # 模拟 grab_jump_hold 状态残留：jump_until 远未到期且单次起跳已超过硬超时。
+    ctx.jump_until = nav._now + 100.0
+    ctx.rope_jump_started_at = nav._now - 2.0
+    ctx.rope_jump_elapsed0 = ctx.elapsed - 2.0
+    replayed = nav.update(world, 1.0 / 60.0)
+    if (
+        not replayed.replan
+        or replayed.reason != "grab_jump_timeout"
+        or replayed.keys != ()
+        or nav.plan is not None
+    ):
+        raise AssertionError(
+            f"grab_jump_hold 硬超时应释放按键并 replan: {replayed} plan={nav.plan}"
+        )
+    if submitted[-1] != ():
+        raise AssertionError(f"硬超时必须提交松键请求: {submitted[-1:]}")
+
+    # 连续同一小范围起跳但始终未挂绳：有限次后按失败 replan，不得无限原地跳。
+    nav2 = Navigator(params=params)
+    nav2.set_plan(RoutePlan(steps=[step]))
+    result = None
+    elapsed = 0.0
+    for _ in range(600):
+        result = nav2.update(world, 1.0 / 60.0)
+        elapsed += 1.0 / 60.0
+        if result.replan:
+            break
+    if (
+        result is None
+        or not result.replan
+        or result.reason != "grab_repeated_failed"
+        or result.keys != ()
+    ):
+        raise AssertionError(f"连续原地起跳未挂绳应失败重规划: {result}")
+    if elapsed > 5.0:
+        raise AssertionError(f"重复起跳失败耗时过长: {elapsed:.2f}s")
+    return f"grab_jump_hold 超时→grab_jump_timeout 松键 replan；原地重复起跳 {elapsed:.2f}s→grab_repeated_failed"
+
+
+def navigator_rope_grab_slope_takeoff_height() -> str:
+    """斜坡上的惯性抓绳：低处坡面不提前起跳，压到与计划起跳面等高再跳。"""
+    params = load_navigator_params()
+    step = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=5,
+        dst_plat_id=2,
+        src_x=894.8,
+        src_y=-26.0,
+        dst_x=851.0,
+        dst_y=-386.0,
+        takeoff_range=(865.0, 915.0),
+        land_x_range=(841.0, 861.0),
+        launch_span=43.8,
+        rope_id=1,
+        is_static=False,
+        cost=331.0,
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[step]))
+    slope_world = _world(910.0, y=-19.0, plat_id=5, vx=-135.0)
+    slope_world.eff_x = 900.0
+    result = nav.update(slope_world, 1.0 / 60.0)
+    if (
+        result.state != "EXEC"
+        or result.reason != "grab_slope_align"
+        or result.keys != ("left",)
+    ):
+        raise AssertionError(
+            f"斜坡低处不应提前起跳: state={result.state} reason={result.reason} keys={result.keys}"
+        )
+    flat_world = _world(895.0, y=-26.0, plat_id=5, vx=-135.0)
+    flat_world.eff_x = 891.0
+    jumped = nav.update(flat_world, 1.0 / 60.0)
+    if (
+        jumped.reason != "grab_jump"
+        or "alt" not in jumped.keys
+        or "up" not in jumped.keys
+    ):
+        raise AssertionError(f"到达计划起跳高度应正常起跳抓绳: {jumped}")
+    return "斜坡低处继续走到计划起跳面再起跳，避免提前起跳抓空"
+
+
+def navigator_rope_grab_dynamic_timeout() -> str:
+    """长距离走向绳底+整段攀爬的 ROPE_GRAB 不应被固定 10s 步超时在绳顶前掐断。"""
+    params = load_navigator_params()
+    step = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=5,
+        dst_plat_id=2,
+        src_x=894.8,
+        src_y=-26.0,
+        dst_x=851.0,
+        dst_y=-386.0,
+        takeoff_range=(865.0, 915.0),
+        land_x_range=(841.0, 861.0),
+        launch_span=43.8,
+        rope_id=1,
+        is_static=False,
+        cost=331.0,
+    )
+    nav = Navigator(params=params)
+    nav.set_plan(RoutePlan(steps=[step]))
+    far_world = _world(1400.0, y=-26.0, plat_id=5)
+    nav.update(far_world, 1.0 / 60.0)
+    timeout = nav._step_timeout_for(step, nav._ctx)  # noqa: SLF001
+    if timeout <= params["step_timeout_sec"] + 1.5:
+        raise AssertionError(
+            f"远距抓绳+整段爬绳应动态放宽超时: timeout={timeout:.2f} base={params['step_timeout_sec']}"
+        )
+    ctx = nav._ctx  # noqa: SLF001
+    ctx.elapsed = params["step_timeout_sec"] + 0.5
+    not_yet = nav.update(far_world, 1.0 / 60.0)
+    if not_yet.replan:
+        raise AssertionError(f"动态超时内不应在绳顶前被 step_timeout 掐断: {not_yet}")
+    ctx.elapsed = timeout + 0.5
+    expired = nav.update(far_world, 1.0 / 60.0)
+    if not expired.replan or expired.reason != "step_timeout":
+        raise AssertionError(f"超过动态上限仍应 step_timeout: {expired}")
+    return f"远距抓绳+爬绳动态超时={timeout:.1f}s（固定值 {params['step_timeout_sec']:g}s），超限才重规划"
+
+
+def runtime_resume_resets_anchor_tracking() -> str:
+    """暂停/急停/换图/恢复后清空融合锚点时间轴，恢复首帧 anchor_lost_sec 从 0 累计。"""
+    from contracts import VisionView
+    from world.monster_fusion import MonsterFusion
+
+    class _PatrolOnlyBrain:
+        handover_resets_nav = True
+        buff = None
+        combat = None
+        owner = "Patrol"
+
+        def reset(self) -> None:
+            pass
+
+        def update(self, world, now, dt=0.0, *, nav_state="", nav_busy=False):
+            return BrainDecision(owner="Patrol", request=None, reason="patrol")
+
+    fusion = MonsterFusion(
+        profile={
+            "fusion": {
+                "lateral_deadband_px": 6.0,
+                "above_min_px": 24.0,
+                "below_min_px": 24.0,
+                "max_obs_age_sec": 0.5,
+                "max_misses": 20,
+                "require_usable_for_attack": True,
+                "anchor_retain_sec": 2.0,
+                "anchor_retain_move_px": 12.0,
+                "anchor_predict_sec": 1.2,
+                "anchor_predict_max_delta_px": 240.0,
+            }
+        }
+    )
+
+    def _fusion_packet(ts: float, *, anchor: bool) -> ObservationPacket:
+        packet = ObservationPacket(ts=ts, raw_wx=None, raw_wy=None)
+        packet.vision = VisionView(
+            frame_id=1,
+            batch_ts=ts,
+            batch_frame_id=1,
+            usable_for_attack=True,
+            reset_reason="",
+        )
+        if anchor:
+            packet.yolo_player = {
+                "feet": (600.0, 400.0),
+                "facing": "right",
+                "score": 0.9,
+            }
+        return packet
+
+    world = _world(100.0)
+    real = fusion.resolve(world, _fusion_packet(10.0, anchor=True))
+    if real.anchor_source != "yolo" or abs(real.anchor_lost_sec) > 1e-9:
+        raise AssertionError(f"真实锚点初始化失败: {real.anchor_source} {real.anchor_lost_sec}")
+    lost = fusion.resolve(world, _fusion_packet(140.0, anchor=False))
+    if lost.anchor_lost_sec <= 100.0 or lost.anchor_source != "none":
+        raise AssertionError(f"应累计长时间丢锚: {lost.anchor_source} {lost.anchor_lost_sec}")
+
+    engine = _FakeEngine()
+    engine.fusion = fusion  # type: ignore[attr-defined]
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    clock = [10.0]
+    runtime = BotRuntime(
+        engine,
+        service,
+        patrol=Patrol([Waypoint(x=500.0, plat_id=0)], params=_params()),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        brain=_PatrolOnlyBrain(),
+        enable_hotkey=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_override=False,
+        enable_guard=False,
+        enable_watchdog=False,
+        clock=lambda: clock[0],
+    )
+    runtime._watchdog_params = {  # noqa: SLF001
+        "enabled": True,
+        "occlusion_unstuck": {
+            "enabled": True,
+            "trigger_sec": 0.5,
+            "window_sec": 0.5,
+            "move_eps_px": 5.0,
+            "action_hold_sec": 0.2,
+            "cooldown_sec": 0.5,
+            "max_actions": 2,
+            "edge_margin_px": 20.0,
+        },
+    }
+    runtime.start()
+    try:
+        runtime.pause("ui")
+        if (
+            fusion._last_real_anchor_ts is not None  # noqa: SLF001
+            or fusion._retained_anchor is not None  # noqa: SLF001
+            or fusion._anchor_lost_sec != 0.0  # noqa: SLF001
+            or fusion._anchor_source != "none"  # noqa: SLF001
+        ):
+            raise AssertionError("pause 后应清空融合锚点时间轴/缓存")
+        clock[0] += 20.0
+        runtime.resume()
+        for label in ("resume",):
+            if (
+                fusion._last_real_anchor_ts is not None  # noqa: SLF001
+                or fusion._retained_anchor is not None  # noqa: SLF001
+                or fusion._anchor_lost_sec != 0.0  # noqa: SLF001
+            ):
+                raise AssertionError(f"{label} 后锚点状态未清零")
+        # 恢复首帧仍无真实锚点：anchor_lost_sec 必须从 0 重新累计，不得触发遮挡脱困。
+        first = fusion.resolve(world, _fusion_packet(160.0, anchor=False))
+        if first.anchor_source != "none" or abs(first.anchor_lost_sec) > 1e-9:
+            raise AssertionError(
+                f"恢复首帧 anchor_lost_sec 应从 0 开始: {first.anchor_source} {first.anchor_lost_sec}"
+            )
+        clock[0] += 0.1
+        engine.snapshot = _snapshot(first)
+        engine.pulse()
+        if (
+            runtime._occlusion_unstuck_action != "idle"  # noqa: SLF001
+            or runtime._occlusion_unstuck_count != 0  # noqa: SLF001
+        ):
+            raise AssertionError(
+                "恢复首帧不得误触发遮挡脱困: "
+                f"action={runtime._occlusion_unstuck_action} count={runtime._occlusion_unstuck_count}"
+            )
+
+        # 急停/换图同样清零锚点时间轴。
+        fusion.resolve(world, _fusion_packet(200.0, anchor=False))
+        clock[0] += 1.0
+        runtime.emergency_stop("test")
+        if fusion._last_real_anchor_ts is not None or fusion._anchor_lost_sec != 0.0:  # noqa: SLF001
+            raise AssertionError("emergency_stop 后锚点状态未清零")
+        runtime.resume()
+        fusion.resolve(world, _fusion_packet(260.0, anchor=False))
+        clock[0] += 1.0
+        runtime._on_map_changed(2, clock[0])  # noqa: SLF001
+        if (
+            fusion._last_real_anchor_ts is not None  # noqa: SLF001
+            or fusion._retained_anchor is not None  # noqa: SLF001
+            or fusion._anchor_lost_sec != 0.0  # noqa: SLF001
+        ):
+            raise AssertionError("换图后锚点状态未清零")
+    finally:
+        runtime.stop()
+    return "pause/resume/emergency/map_change 清空锚点缓存；恢复首帧 lost_sec=0 且不误触发遮挡脱困"
+
+
+def runtime_anchor_recovery_log_quiet() -> str:
+    """未真正进入脱困动作时，预测锚点切回 cv/yolo 恢复不得刷 INFO 恢复日志。"""
+    import runtime as runtime_mod
+
+    class _PatrolOnlyBrain:
+        handover_resets_nav = True
+        buff = None
+        combat = None
+        owner = "Patrol"
+
+        def reset(self) -> None:
+            pass
+
+        def update(self, world, now, dt=0.0, *, nav_state="", nav_busy=False):
+            return BrainDecision(owner="Patrol", request=None, reason="patrol")
+
+    engine = _FakeEngine()
+    clock = [10.0]
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=Patrol([Waypoint(x=500.0, plat_id=0)], params=_params()),
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        brain=_PatrolOnlyBrain(),
+        enable_hotkey=False,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_override=False,
+        enable_guard=False,
+        enable_watchdog=False,
+        clock=lambda: clock[0],
+    )
+    runtime._watchdog_params = {  # noqa: SLF001
+        "enabled": True,
+        "occlusion_unstuck": {
+            "enabled": True,
+            "trigger_sec": 0.5,
+            "window_sec": 0.5,
+            "move_eps_px": 5.0,
+            "action_hold_sec": 0.2,
+            "cooldown_sec": 0.5,
+            "max_actions": 2,
+            "edge_margin_px": 20.0,
+        },
+    }
+    events: list[tuple[str, str]] = []
+    original_log = runtime_mod._LOG
+
+    class _CaptureLog:
+        def log_event(self, level, source, event, **fields):
+            events.append((str(source), str(event)))
+
+        def __getattr__(self, name):
+            return getattr(original_log, name)
+
+    runtime.start()
+    runtime_mod._LOG = _CaptureLog()
+    try:
+        # 普通瞬态预测帧：只置 _occlusion_unstuck_since，action 仍 idle、count=0。
+        clock[0] = 10.0
+        engine.snapshot = _snapshot(
+            replace(
+                _world(100.0),
+                anchor_source="world_predicted",
+                anchor_lost_sec=0.1,
+                cv_miss_reason="glyph_rejected:1",
+            )
+        )
+        engine.pulse()
+        if runtime._occlusion_unstuck_action != "idle" or runtime._occlusion_unstuck_count != 0:  # noqa: SLF001
+            raise AssertionError("瞬态预测帧不应进入脱困动作")
+        clock[0] = 10.1
+        cv_world = replace(_world(100.0), anchor_source="cv", anchor_lost_sec=0.0)
+        engine.snapshot = _snapshot(cv_world)
+        engine.pulse()
+        recovery_events = [
+            event for source, event in events if event == "视觉锚点恢复，清空遮挡脱困状态"
+        ]
+        if recovery_events:
+            raise AssertionError(f"未触发脱困时恢复不应刷日志: {events}")
+
+        # 真正进入过脱困动作：恢复时仍应输出一条 INFO 清空日志。
+        clock[0] = 10.2
+        engine.snapshot = _snapshot(
+            replace(
+                _world(100.0),
+                anchor_source="none",
+                anchor_lost_sec=1.0,
+                cv_miss_reason="glyph_rejected:2",
+            )
+        )
+        engine.pulse()
+        if (
+            runtime._occlusion_unstuck_action == "idle"  # noqa: SLF001
+            or runtime._occlusion_unstuck_count != 1  # noqa: SLF001
+        ):
+            raise AssertionError(
+                f"应触发一次脱困动作: action={runtime._occlusion_unstuck_action} "
+                f"count={runtime._occlusion_unstuck_count}"
+            )
+        clock[0] = 10.3
+        engine.snapshot = _snapshot(cv_world)
+        engine.pulse()
+        recovery_events = [
+            event for source, event in events if event == "视觉锚点恢复，清空遮挡脱困状态"
+        ]
+        if len(recovery_events) != 1:
+            raise AssertionError(f"触发过脱困后恢复应输出一次清空日志: {events}")
+    finally:
+        runtime_mod._LOG = original_log
+        runtime.stop()
+    return "未进入脱困的预测/恢复静默；真正脱困后恢复仍输出一条 INFO 清空日志"
+
+
 def navigator_clears_plan_on_finish() -> str:
     """路线走完后必须清空 plan，否则 runtime 会永久停在 IDLE 不再规划。"""
     nav = Navigator(params=load_navigator_params())
@@ -2289,7 +2704,7 @@ def patrol_same_platform_clear_guard() -> str:
         {
             "enabled": True, "cluster_radius_px": 150.0, "cluster_dy_px": 50.0,
             "min_targets": 1, "count_weight": 1.0, "distance_weight": 0.00035,
-            "switch_margin": 0.5, "skip_cooldown_sec": 5.0, "target_names": [],
+            "switch_margin": 0.5, "max_switch_distance_px": 0.0, "skip_cooldown_sec": 5.0, "target_names": [],
         }
     )
     hp = Patrol(
@@ -2355,6 +2770,195 @@ def patrol_clear_activity_timeout() -> str:
     if not p3.update(replace(world, monsters=[live]), 1.02).arrived:
         raise AssertionError("活怪数量变化后满无活动超时应推进")
     return "持续交战按硬上限推进；无活动按 max_wait 超时；活怪数量变化刷新活动时间"
+
+
+def patrol_hotspot_max_switch_distance() -> str:
+    """已走远时不再被远处另一侧新怪簇吸回去：超过最大改选距离的热点不切换。"""
+    hotspot = dict(load_patrol_params()["hotspot"])
+    hotspot.update(
+        {
+            "enabled": True,
+            "cluster_radius_px": 150.0,
+            "cluster_dy_px": 50.0,
+            "min_targets": 1,
+            "count_weight": 1.0,
+            "distance_weight": 0.0,
+            "switch_margin": 0.0,
+            "max_switch_distance_px": 420.0,
+            "skip_cooldown_sec": 5.0,
+            "target_names": [],
+        }
+    )
+    params = _params(hotspot=hotspot)
+    patrol = Patrol(
+        [
+            Waypoint(x=100.0, plat_id=0),
+            Waypoint(x=1300.0, plat_id=0),
+            Waypoint(x=600.0, plat_id=0),
+        ],
+        params=params,
+    )
+    patrol.set_surface_lookup(lambda pid, x: 100.0 if int(pid) == 0 else None)
+    patrol._index = 2  # noqa: SLF001
+    world = _world(1500.0, y=100.0, plat_id=0)
+    world.monsters = [
+        {"attackable": True, "name": "小幽灵", "dx": -1400.0, "dy": 0.0},
+    ]
+    far = patrol.update(world, now=0.0)
+    if far.reason != "travel" or patrol.index != 2:
+        raise AssertionError(f"超过 max_switch_distance 的远处热点不应改选: {far} idx={patrol.index}")
+    world.monsters = [
+        {"attackable": True, "name": "小幽灵", "dx": -200.0, "dy": 0.0},
+    ]
+    near = patrol.update(world, now=0.1)
+    if near.reason != "hotspot_switch" or patrol.index != 1:
+        raise AssertionError(f"限距内的近处热点应正常切换: {near} idx={patrol.index}")
+    return "热点改选受 max_switch_distance 限距：远处不折返，近处正常切换"
+
+
+def patrol_force_advance_far_monster_no_backtrack() -> str:
+    """force_advance 时残余怪在本地清怪半径外：不切同平台远端航点折返。"""
+    hotspot = dict(load_patrol_params()["hotspot"])
+    hotspot.update(
+        {
+            "enabled": True,
+            "cluster_radius_px": 150.0,
+            "cluster_dy_px": 50.0,
+            "min_targets": 2,
+            "count_weight": 1.0,
+            "distance_weight": 0.00035,
+            "switch_margin": 0.4,
+            "max_switch_distance_px": 420.0,
+            "skip_cooldown_sec": 5.0,
+            "target_names": [],
+        }
+    )
+    params = dict(
+        _params(hotspot=hotspot),
+        platform_clear_max_wait_sec=0.5,
+        platform_clear_hard_max_sec=12.0,
+    )
+    patrol = Patrol(
+        [
+            Waypoint(x=1000.0, plat_id=5),
+            Waypoint(x=900.0, plat_id=5),
+            Waypoint(x=300.0, plat_id=5),
+            Waypoint(x=100.0, plat_id=6),
+        ],
+        params=params,
+    )
+    patrol._index = 2  # noqa: SLF001
+    patrol.set_platform_bounds(lambda pid: (0.0, 1800.0) if int(pid) == 5 else None)
+    patrol.set_surface_lookup(lambda pid, x: 100.0)
+    world = _world(300.0, y=100.0, plat_id=5)
+    world.monsters = [
+        {"attackable": True, "name": "小幽灵", "dx": 900.0, "dy": 30.0},
+    ]
+    patrol.update(world, 0.0)
+    forced = patrol.update(world, 0.6)
+    if not forced.arrived or patrol.index != 3:
+        raise AssertionError(
+            f"远端落单怪超出本地清怪半径时不应折返同平台，应推进跨平台: {forced} idx={patrol.index}"
+        )
+    return "force_advance 仅对本地清怪半径内活怪改同平台航点；远端落单怪不折返"
+
+
+def patrol_engaged_blocks_cross_platform_advance() -> str:
+    """刚出招仍在战斗宽限窗：即使本帧漏检无怪，跨平台离台也必须等待清怪/安静。"""
+    params = dict(
+        _params(),
+        platform_clear_max_wait_sec=3.5,
+        platform_clear_hold_sec=0.2,
+        platform_clear_hard_max_sec=12.0,
+    )
+    hold = float(params["arrive_hold_sec"])
+    clear_hold = float(params["platform_clear_hold_sec"])
+    world = _world(300.0, y=100.0, plat_id=5)
+    empty = replace(world, monsters=[])
+    patrol = Patrol(
+        [Waypoint(x=300.0, plat_id=5), Waypoint(x=100.0, plat_id=6)],
+        params=params,
+    )
+    patrol.set_platform_bounds(lambda pid: (0.0, 600.0) if int(pid) == 5 else None)
+    engaged = [True]
+    patrol.set_combat_recent_provider(lambda now: engaged[0])
+    first = patrol.update(empty, 0.0)
+    if first.arrived:
+        raise AssertionError("进入离台热区首帧不应推进")
+    blocked = patrol.update(empty, hold + clear_hold + 0.1)
+    if blocked.arrived or blocked.reason != "dwell" or patrol.index != 0:
+        raise AssertionError(
+            f"仍在战斗宽限窗内即使本帧漏检无怪也不得跨平台推进: {blocked} index={patrol.index}"
+        )
+    if patrol.update(empty, 2.0).arrived:
+        raise AssertionError("战斗宽限窗未结束前反复调用也不得推进")
+    engaged[0] = False
+    quiet_start = 3.0
+    waiting = patrol.update(empty, quiet_start)
+    if waiting.arrived:
+        raise AssertionError("战斗宽限窗结束当帧仍需重新起算清怪确认窗")
+    leave_at = quiet_start + max(hold, clear_hold) + 0.02
+    left = patrol.update(empty, leave_at)
+    if not left.arrived or patrol.index != 1:
+        raise AssertionError(f"安静确认窗满后应正常推进到下一平台航点: {left} index={patrol.index}")
+    return "战斗宽限窗内漏检无怪不跨平台推进；安静确认窗满后正常推进"
+
+
+def patrol_force_advance_stays_on_platform_with_monsters() -> str:
+    """清怪超时但仍有存活怪时，跨平台下一航点应让位给同平台更靠近活怪的航点。"""
+    from brain.combat import load_combat_params
+
+    params = _params(
+        same_platform_clear_guard=True,
+        platform_clear_max_wait_sec=0.5,
+    )
+    pts = [
+        Waypoint(x=1000.0, plat_id=5),
+        Waypoint(x=900.0, plat_id=5),
+        Waypoint(x=300.0, plat_id=5),
+        Waypoint(x=100.0, plat_id=6),
+    ]
+    world = _world(300.0, y=100.0, plat_id=5)
+    world.monsters = [
+        {
+            "attackable": True,
+            "name": "小幽灵",
+            "dx": 350.0,
+            "dy": 30.0,
+            "obs_age": 0.02,
+            "misses": 0,
+        }
+    ]
+    patrol = Patrol(pts, params=params)
+    patrol._index = 2  # noqa: SLF001
+    patrol.set_platform_bounds(lambda pid: (0.0, 1800.0) if int(pid) == 5 else None)
+    patrol.set_combat_recent_provider(lambda now: False)
+    first = patrol.update(world, 0.0)
+    if first.arrived:
+        raise AssertionError("清怪等待窗内不应推进")
+    forced = patrol.update(world, 0.6)
+    if (
+        not forced.arrived
+        or patrol.index != 1
+        or forced.reason != "arrived_same_platform_clear"
+    ):
+        raise AssertionError(
+            f"有存活怪时不应跨平台离开，应切到同平台靠近活怪的航点: {forced} index={patrol.index}"
+        )
+    combat_params = load_combat_params()
+    clear_radius = float(_params()["platform_clear_radius_px"])
+    stationary_chase = float(
+        combat_params.get("stationary_chase_range_px", combat_params["chase_range_px"])
+    )
+    if stationary_chase < clear_radius:
+        raise AssertionError(
+            f"驻点清怪追击距离必须覆盖平台清怪半径: chase={stationary_chase} clear={clear_radius}"
+        )
+    if float(combat_params["chase_budget_sec"]) < 2.0:
+        raise AssertionError(
+            f"追击预算过短无法覆盖清怪半径内目标: {combat_params['chase_budget_sec']}"
+        )
+    return "force_advance 有存活怪时留在同平台靠近怪的航点；驻点追怪射程/预算覆盖清怪半径"
 
 
 def patrol_landing_platform_transient() -> str:
@@ -2736,6 +3340,7 @@ def runtime_reanchor_hotspot_lock() -> str:
             "count_weight": 1.0,
             "distance_weight": 0.00035,
             "switch_margin": 0.0,
+            "max_switch_distance_px": 0.0,
             "skip_cooldown_sec": 5.0,
             "target_names": [],
         }
@@ -3259,6 +3864,142 @@ def runtime_step_preempt_starvation() -> str:
     return "ROPE_GRAB/DOWN_JUMP 被抢占累计超 0.2s 后强制 nav_busy=True 放行；DOWN_JUMP 对齐超时后禁抢防抖窗生效；对齐期 rooted 禁止拉位"
 
 
+def runtime_route_combat_suspend() -> str:
+    """跨平台离台路线遇到连续战斗承诺：清空抢占计时并暂停 Navigator，承诺结束再恢复。"""
+    from motion.navigator import EXEC, NavResult, Navigator, load_navigator_params
+
+    class _EngagedCombat:
+        stand_max_vy_px = 40.0
+        last_reason = "cast:test"
+        attack_recovery_sec = 0.0
+
+        def __init__(self) -> None:
+            self.engaged = True
+            self.nav_rooted = False
+            self.traveling = False
+
+        def engagement_active(self, now: float) -> bool:
+            return bool(self.engaged)
+
+        def recently_engaged(self, now: float) -> bool:
+            return bool(self.engaged)
+
+        def active_action_lock(self, now: float) -> bool:
+            return False
+
+        def in_teleport_guard(self, now: float) -> bool:
+            return False
+
+        def has_ready_attack(self, world, now: float) -> bool:
+            return False
+
+        def can_attack(self, world) -> bool:
+            return True
+
+        def set_nav_rooted(self, active: bool) -> None:
+            self.nav_rooted = bool(active)
+
+        def set_traveling(self, active: bool) -> None:
+            self.traveling = bool(active)
+
+        def set_potion_hold(self, active: bool) -> None:
+            pass
+
+        def release_control(self) -> None:
+            pass
+
+    class _SuspendBrain:
+        owner = "Patrol"
+        handover_resets_nav = True
+        buff = None
+
+        def __init__(self) -> None:
+            self.combat = _EngagedCombat()
+
+        def update(self, world, now, dt=0.0, *, nav_state="", nav_busy=False):
+            return BrainDecision(owner="Patrol", request=None, reason="patrol")
+
+        def reset(self) -> None:
+            self.owner = "Patrol"
+
+    class _CountingNavigator(Navigator):
+        def __init__(self, params: dict) -> None:
+            super().__init__(params=params)
+            self.updates = 0
+
+        def update(self, world, dt: float, now: float | None = None):
+            self.updates += 1
+            return super().update(world, dt, now=now)
+
+    engine = _FakeEngine()
+    brain = _SuspendBrain()
+    nav = _CountingNavigator(load_navigator_params())
+    clock = [1.0]
+    patrol = Patrol(
+        [Waypoint(x=900.0, plat_id=1)],
+        params=dict(_params(), route_preempt_max_sec=0.2),
+    )
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        navigator=nav,
+        brain=brain,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: clock[0],
+    )
+    step = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=200.0,
+        src_y=300.0,
+        dst_x=260.0,
+        dst_y=100.0,
+        takeoff_range=(195.0, 205.0),
+        land_x_range=(255.0, 265.0),
+        launch_span=0.0,
+        rope_id=1,
+        is_static=False,
+        cost=0.0,
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    nav._last = NavResult(EXEC, (), 0, 1, reason="grab_runup")  # noqa: SLF001
+    runtime._engine_map_id = 1  # noqa: SLF001
+    runtime.start()
+    try:
+        world = _world(20.0, y=300.0, plat_id=0)
+        engine.snapshot = _snapshot(world, map_id=1)
+        engine.pulse()  # 首帧建立步骤抢占计数键
+        runtime._step_preempt_total = 0.25  # noqa: SLF001 - 已超过 limit=0.2
+        clock[0] += 0.05
+        engine.pulse()
+        if nav.updates != 0:
+            raise AssertionError("连续战斗承诺期间不得放行跨平台离台路线")
+        if runtime._step_preempt_total != 0.0:  # noqa: SLF001
+            raise AssertionError(
+                f"战斗承诺期间应清空抢占累计而非触发硬超时: {runtime._step_preempt_total}"  # noqa: SLF001
+            )
+        if runtime._log_state.get("route_preempt_starved"):  # noqa: SLF001
+            raise AssertionError("战斗承诺期间不得记录 route_preempt_starved 硬超时")
+        if runtime.navigator.plan is None:
+            raise AssertionError("挂起期间应保留跨平台路线，不得整条清空")
+        brain.combat.engaged = False
+        clock[0] += 0.05
+        engine.pulse()
+        if nav.updates < 1:
+            raise AssertionError("战斗承诺结束后应恢复 Navigator 推进离台路线")
+    finally:
+        runtime.stop()
+    return "跨平台路线遇战斗承诺时暂停 Navigator、清零抢占计时；承诺结束恢复推进"
+
+
 def runtime_preempt_tightening() -> str:
     """收紧起跳/抓绳/下跳抢权：只放行长距离 align_walk/down_align_walk，微调与发射瞬态禁抢权。"""
     from types import SimpleNamespace
@@ -3638,19 +4379,21 @@ def runtime_walk_teleport_suppression() -> str:
             "misses": 2,
         }
     ]
+    quiet = float(getattr(combat, "_p", {}).get("departure_quiet_sec", 0.6))
     combat._last_attack_at = 10.0  # noqa: SLF001
     combat._last_cast_lock_sec = 0.6  # noqa: SLF001
     combat._last_target_seen_at = 10.0  # noqa: SLF001
     if not runtime._walk_teleport_suppression_active(world, 10.2, step):  # noqa: SLF001
         raise AssertionError("同平台 WALK + 刚出招 + 附近闪白怪应短暂抑制瞬移")
-    # 无近期真实存活/闪白线索：不得因 post_lock 把 0.6s 基础窗拖到 0.85s。
-    if combat.recently_engaged(10.7):
+    # 无近期真实存活/闪白线索：不得因 post_lock 把基础 quiet 窗继续延长。
+    no_clue_at = 10.0 + quiet + 0.02
+    if combat.recently_engaged(no_clue_at):
         raise AssertionError("无近期目标线索时 recently_engaged 应按基础窗及时过期")
-    if runtime._walk_teleport_suppression_active(world, 10.7, step):  # noqa: SLF001
+    if runtime._walk_teleport_suppression_active(world, no_clue_at, step):  # noqa: SLF001
         raise AssertionError("无近期目标线索时不得用 post_lock 过度延长 WALK 瞬移抑制")
     # 有近期闪白线索时保留单份锁后缓冲到 cast_lock+post_lock，且不得再叠加第二份尾缓冲。
     post_lock = float(getattr(combat, "_hold_post_lock_sec", 0.0))
-    extended_sec = max(0.6, 0.6 + post_lock)
+    extended_sec = max(quiet, 0.6 + post_lock)
     combat._last_target_seen_at = 10.7  # noqa: SLF001
     if not runtime._walk_teleport_suppression_active(world, 10.84, step):  # noqa: SLF001
         raise AssertionError("有近期闪白线索时单份锁后缓冲窗口内仍应抑制同平台瞬移")
@@ -4894,6 +5637,9 @@ _TESTS = (
     ("runtime_record", runtime_records_jsonl),
     ("runtime_route_fail", runtime_route_failure_skips_waypoint),
     ("nav_finish", navigator_clears_plan_on_finish),
+    ("nav_rope_grab_timeout", navigator_rope_grab_hard_timeout_replans),
+    ("nav_rope_slope_takeoff", navigator_rope_grab_slope_takeoff_height),
+    ("nav_rope_dynamic_timeout", navigator_rope_grab_dynamic_timeout),
     ("nav_walk", navigator_walk_skips_align),
     ("nav_walk_stall", navigator_walk_stall_replans),
     ("penalty_clear", runtime_clears_penalty_on_finish),
@@ -4904,10 +5650,16 @@ _TESTS = (
     ("patrol_start", patrol_start_index_generic),
     ("patrol_clear", patrol_platform_clear),
     ("patrol_clear_activity", patrol_clear_activity_timeout),
+    ("patrol_hotspot_max_switch", patrol_hotspot_max_switch_distance),
+    ("patrol_force_far_no_backtrack", patrol_force_advance_far_monster_no_backtrack),
+    ("patrol_engaged_block", patrol_engaged_blocks_cross_platform_advance),
+    ("patrol_force_same_platform", patrol_force_advance_stays_on_platform_with_monsters),
     ("runtime_preempt", runtime_preempt_tightening),
     ("runtime_monster_first", runtime_monster_first_priority),
     ("runtime_grab_runup_retry_preempt", runtime_grab_runup_retry_preempt_suppressed),
     ("runtime_occlusion_unstuck", runtime_occlusion_unstuck_and_recovery),
+    ("runtime_anchor_reset", runtime_resume_resets_anchor_tracking),
+    ("runtime_anchor_log_quiet", runtime_anchor_recovery_log_quiet),
     ("runtime_hold_gate", runtime_platform_hold_gate),
     ("runtime_walk_tp_suppress", runtime_walk_teleport_suppression),
     ("runtime_drop_reanchor", runtime_drop_reanchor_and_preempt),
@@ -4919,6 +5671,7 @@ _TESTS = (
     ("runtime_reanchor_lock", runtime_reanchor_hotspot_lock),
     ("runtime_grab_exempt", runtime_grab_lost_knockback_exempt),
     ("runtime_preempt_starvation", runtime_step_preempt_starvation),
+    ("runtime_route_combat_suspend", runtime_route_combat_suspend),
     ("runtime_critical_preempt_gate", runtime_critical_preempt_gate),
     ("runtime_tp_align_release_guard", runtime_teleport_align_guard_window),
     ("runtime_tp_failed_fallback", runtime_teleport_failed_burst_fallback),

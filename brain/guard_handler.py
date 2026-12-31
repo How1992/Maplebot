@@ -142,6 +142,7 @@ class GuardHandler:
         self._engaged_at = 0.0
         self._budget_until = 0.0
         self._clear_started_at = 0.0
+        self._clear_flow_started_at: float | None = None
         self._clearing_from: GuardState | None = None
         self._timed_out = False
         self._cooldown_until: dict[tuple[str, int], float] = {}
@@ -200,6 +201,14 @@ class GuardHandler:
     @property
     def locked_track_id(self) -> int:
         return 0 if self._locked_identity is None else int(self._locked_identity[1])
+
+    def confirmed_guard_keys(self) -> frozenset[str]:
+        """只读：已通过双确认并处于击杀/宽限保持期的 guard_key 列表。"""
+        if self._locked_identity is None:
+            return frozenset()
+        if self._state in (GuardState.ENGAGING_KILL, GuardState.CLEARING):
+            return frozenset((self._locked_identity[0],))
+        return frozenset()
 
     @property
     def last_decision(self) -> GuardDecision:
@@ -267,6 +276,7 @@ class GuardHandler:
         self._engaged_at = 0.0
         self._budget_until = 0.0
         self._clear_started_at = 0.0
+        self._clear_flow_started_at = None
         self._clearing_from = None
         self._timed_out = False
         self._evade_reposition_active = False
@@ -641,11 +651,13 @@ class GuardHandler:
         )
         if clear_done:
             self._pending_chase.pop(rule.key, None)
+        clear_pending = False
         if rule.clear_before_kill and rule.clear_steps:
             # clear_before_kill + 步骤流语义就是“先消除再处理”；即使策略列仍是
             # evade，也不能在消除后继续规避/重复消除。
             if not clear_done:
                 self._state = GuardState.ALERT_PAUSED
+                clear_pending = True
             else:
                 self._state = self._state_for_strategy(
                     self._effective_post_strategy(rule)
@@ -655,10 +667,12 @@ class GuardHandler:
             if rule.clear_before_kill and not clear_done:
                 # 先完成主动消除工作流，避免提前攻击导致该守卫进入不可消除状态。
                 self._state = GuardState.ALERT_PAUSED
+                clear_pending = True
         elif rule.strategy == "evade":
             self._state = GuardState.EVADING
         else:
             self._state = GuardState.ALERT_PAUSED
+        self._clear_flow_started_at = now if clear_pending else None
         _LOG.log_event(
             INFO,
             SOURCE,
@@ -1095,8 +1109,15 @@ class GuardHandler:
             rule_for_key = self._target.get("rule")
         if not already_done:
             # “累计消除”只统计真正完成的主动消除流程，不统计击杀途中暂失视野。
+            # 计时口径：确认进入主动消除时刻 → 本次消除移交时刻；不能用 _engaged_at
+            # （目标中途离开视野会走 _finish_cleared 清零，导致日志 elapsed_sec=0.0）。
+            flow_started = self._clear_flow_started_at
+            if flow_started is not None and moment >= float(flow_started):
+                elapsed = max(0.0, float(moment) - float(flow_started))
+            else:
+                elapsed = self._elapsed(moment)
             self.cleared_count += 1
-            self.last_clear_elapsed = self._elapsed(moment)
+            self.last_clear_elapsed = elapsed
             self.last_clear_key = key
             _LOG.log_event(
                 INFO,
@@ -1105,8 +1126,9 @@ class GuardHandler:
                 guard_key=key,
                 display_name=rule_for_key.display_name if rule_for_key else "",
                 track_id=tid,
-                elapsed_sec=round(self.last_clear_elapsed, 2),
+                elapsed_sec=round(elapsed, 2),
             )
+            self._clear_flow_started_at = None
         effective = self._effective_post_strategy(rule_for_key)
         locked = self._locked_identity
         if locked is None:

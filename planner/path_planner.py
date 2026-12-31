@@ -150,6 +150,9 @@ class PathPlanner:
         self._main_ids: frozenset[int] = frozenset()
         self._adjacency: dict[int, tuple[CompiledEdge, ...]] = {}
         self._failures: dict[EdgeKey, int] = {}
+        # 同一 EdgeKey 可能有多条起跳变体（如同一根绳左右两侧 ROPE_GRAB）；
+        # 记录精确到 src_x 的失败次数，使单侧失败后能立即切换到另一侧起跳点。
+        self._variant_failures: dict[tuple[EdgeKey, float], int] = {}
         # T6.1 手动禁用边：UI 落盘的黑名单由组合根在此注入，A* 直接跳过。
         self._disabled: set[EdgeKey] = set()
         # 运行期临时禁用的边（如同一 TELEPORT 边连续失败后的回退），与人工黑名单分开，
@@ -221,6 +224,7 @@ class PathPlanner:
         self._compiled = compiled
         self._rebuild()
         self._failures.clear()
+        self._variant_failures.clear()
         self._runtime_disabled.clear()
         self._runtime_teleport_blocked = False
 
@@ -373,19 +377,27 @@ class PathPlanner:
 
     # ---- 失败边临时惩罚表 ------------------------------------------------
 
+    @staticmethod
+    def _variant_key(step: RouteStep | CompiledEdge) -> tuple[EdgeKey, float]:
+        return (edge_key(step), round(float(getattr(step, "src_x", 0.0) or 0.0), 1))
+
     def note_failure(self, step: RouteStep | CompiledEdge) -> int:
         """记录一次失败，返回该边累计失败次数。"""
         key = edge_key(step)
         count = self._failures.get(key, 0) + 1
         self._failures[key] = count
+        vkey = self._variant_key(step)
+        self._variant_failures[vkey] = self._variant_failures.get(vkey, 0) + 1
         return count
 
     def note_success(self, step: RouteStep | CompiledEdge) -> None:
         """该边成功通过：清零惩罚。"""
         self._failures.pop(edge_key(step), None)
+        self._variant_failures.pop(self._variant_key(step), None)
 
     def reset_penalties(self) -> None:
         self._failures.clear()
+        self._variant_failures.clear()
 
     def penalties(self) -> dict[EdgeKey, int]:
         return dict(self._failures)
@@ -473,12 +485,24 @@ class PathPlanner:
         return frozenset(self._disabled)
 
     def _penalty(self, edge: CompiledEdge) -> float:
-        count = self._failures.get(edge_key(edge), 0)
+        key = edge_key(edge)
+        count = self._variant_failures.get(
+            (key, round(float(edge.src_x), 1)), 0
+        )
+        if count <= 0 and not any(vkey[0] == key for vkey in self._variant_failures):
+            # 兼容外部直接写入/旧逻辑只记录 key 级失败的情况。
+            count = self._failures.get(key, 0)
         if count <= 0:
             return 0.0
-        if edge.action in (ACTION_TELEPORT, "CLIMB", "CLIMB_DOWN", "DOWN_JUMP"):
-            # 瞬移失败、爬绳/下跳连续卡死：首次失败即加权，及时让 A* 换边，
-            # 避免同一位置反复重规划同一条失败边原地空转。
+        if edge.action in (
+            ACTION_TELEPORT,
+            "CLIMB",
+            "CLIMB_DOWN",
+            "DOWN_JUMP",
+            ACTION_ROPE_GRAB,
+        ):
+            # 瞬移失败、爬绳/下跳连续卡死、抓绳反复起跳未挂上：首次失败即加权，
+            # 及时让 A* 换边，避免同一位置反复重规划同一条失败边原地空转。
             stack = min(count, self._fail_max_stack)
             return self._fail_penalty * stack
         if count < self._fail_threshold:

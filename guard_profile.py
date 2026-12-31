@@ -46,6 +46,9 @@ _GLOBAL_DEFAULTS = {
     "cooldown_after_timeout_sec": 4.0,
     "template_scan_hz": 2.0,
     "template_threshold": 0.75,
+    "template_miss_grace_sec": 4.0,
+    "template_hold_min_yolo_score": 0.7,
+    "kill_hold_sec": 1.0,
 }
 _RULE_DEFAULTS = {
     "display_name": "",
@@ -832,6 +835,29 @@ def normalize_guard_profile(raw: dict | None = None) -> dict:
     if threshold > 1.0:
         raise ValueError("guard_profile.template_threshold 不得超过 1.0")
     result["template_threshold"] = threshold
+    result["template_miss_grace_sec"] = _non_negative_float(
+        payload.get(
+            "template_miss_grace_sec",
+            _GLOBAL_DEFAULTS["template_miss_grace_sec"],
+        ),
+        "template_miss_grace_sec",
+    )
+    min_yolo = _non_negative_float(
+        payload.get(
+            "template_hold_min_yolo_score",
+            _GLOBAL_DEFAULTS["template_hold_min_yolo_score"],
+        ),
+        "template_hold_min_yolo_score",
+    )
+    if min_yolo > 1.0:
+        raise ValueError(
+            "guard_profile.template_hold_min_yolo_score 不得超过 1.0"
+        )
+    result["template_hold_min_yolo_score"] = min_yolo
+    result["kill_hold_sec"] = _non_negative_float(
+        payload.get("kill_hold_sec", _GLOBAL_DEFAULTS["kill_hold_sec"]),
+        "kill_hold_sec",
+    )
     result["rope_evade"] = _normalize_rope_evade(payload)
     result["active_clear"] = _normalize_active_clear(payload)
 

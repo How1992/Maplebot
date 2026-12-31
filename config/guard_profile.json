@@ -7,6 +7,9 @@
   "cooldown_after_timeout_sec": 4.0,
   "template_scan_hz": 2.0,
   "template_threshold": 0.8,
+  "template_miss_grace_sec": 4.0,
+  "template_hold_min_yolo_score": 0.7,
+  "kill_hold_sec": 1.0,
   "rope_evade": {
     "enabled": false,
     "rope_mode": "auto",
@@ -97,6 +100,18 @@
               "target_plat_id": 1,
               "target_x": 783.35,
               "target_y": -356.0,
+              "arrive_tol_px": 18.0
+            },
+            "211041100": {
+              "target_plat_id": 7,
+              "target_x": -328.13,
+              "target_y": 49.91,
+              "arrive_tol_px": 18.0
+            },
+            "211041400": {
+              "target_plat_id": 2,
+              "target_x": 800.67,
+              "target_y": -386.0,
               "arrive_tol_px": 18.0
             }
           },

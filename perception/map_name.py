@@ -50,6 +50,37 @@ def _is_banner_noise(text: str | None) -> bool:
     return "welcome" in ascii_text or "scania" in ascii_text
 
 
+# 点阵标题末尾的罗马数字 Ⅳ 常被 OCR 读成 IF/1F/LF 或 1V/LV（第二笔 V 少了左边）。
+# 这些噪声串交给 vendor normalize_name 时，单独的 I 会被当成罗马数字 1，导致
+# “死亡之林IF”被模糊匹配成“死亡之林Ⅰ”；这里在进入 resolver 前先纠正尾部数字。
+_ROMAN_OCR_SUFFIX_FIXES = {
+    "IF": "Ⅳ",
+    "1F": "Ⅳ",
+    "LF": "Ⅳ",
+    "|F": "Ⅳ",
+    "丨F": "Ⅳ",
+    "IV": "Ⅳ",
+    "1V": "Ⅳ",
+    "LV": "Ⅳ",
+    "|V": "Ⅳ",
+    "丨V": "Ⅳ",
+}
+
+
+def _fix_roman_suffix_ocr(text: str) -> str:
+    """纠正地图标题末尾被 OCR 误读的罗马数字（如 Ⅳ 被读成 IF/1F）。"""
+    stripped = str(text or "").strip()
+    if not stripped:
+        return stripped
+    match = re.search(r"(?<=[\u4e00-\u9fff])\s*([A-Za-z0-9|丨]{1,3})\s*$", stripped)
+    if not match:
+        return stripped
+    mapped = _ROMAN_OCR_SUFFIX_FIXES.get(match.group(1).upper())
+    if not mapped:
+        return stripped
+    return stripped[: match.start()] + mapped
+
+
 def title_bounds(frame: np.ndarray) -> tuple[int, int, int, int]:
     """参考源码 ``auto_map.title_bounds``：只框小地图标题蓝条，不含滚动地图画布。"""
     h, w = frame.shape[:2]
@@ -315,6 +346,7 @@ class MapNameAdapter:
         text = str(raw).strip()
         if not text:
             return None, None
+        text = _fix_roman_suffix_ocr(text)
         if not _is_banner_noise(text):
             return text, self._resolver.resolve_map_id_by_name(text)
         canonical = self._find_local_name_in_text(text)

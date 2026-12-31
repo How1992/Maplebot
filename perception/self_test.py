@@ -299,6 +299,45 @@ def map_name_fuzzy_fallback() -> str:
     return "精确命中/单字误读唯一模糊命中/歧义与乱码拒绝 全部通过"
 
 
+def map_name_roman_suffix_ocr_fix() -> str:
+    """标题末尾 Ⅳ 被 OCR 读成 IF/1F 时应纠正为 Ⅳ，不能被模糊匹配误判成 Ⅰ。"""
+    import json
+    import tempfile
+
+    from perception.map_name import MapNameAdapter, _fix_roman_suffix_ocr
+
+    if _fix_roman_suffix_ocr("死亡之林IF") != "死亡之林Ⅳ":
+        raise AssertionError("IF 尾部噪声应纠正为 Ⅳ")
+    if _fix_roman_suffix_ocr("死亡之林1F") != "死亡之林Ⅳ":
+        raise AssertionError("1F 尾部噪声应纠正为 Ⅳ")
+    if _fix_roman_suffix_ocr("死亡之林IF") == "死亡之林Ⅰ":
+        raise AssertionError("不得把 Ⅳ 噪声纠正成 Ⅰ")
+    entries = [
+        {"map_id": 211041100, "name_cn": "死亡之林Ⅰ", "name_en": "", "street": "神秘岛",
+         "ocr_aliases": [], "mob_ids": []},
+        {"map_id": 211041200, "name_cn": "死亡之林Ⅱ", "name_en": "", "street": "神秘岛",
+         "ocr_aliases": [], "mob_ids": []},
+        {"map_id": 211041300, "name_cn": "死亡之林Ⅲ", "name_en": "", "street": "神秘岛",
+         "ocr_aliases": [], "mob_ids": []},
+        {"map_id": 211041400, "name_cn": "死亡之林Ⅳ", "name_en": "", "street": "神秘岛",
+         "ocr_aliases": [], "mob_ids": []},
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "local_maps.json"
+        path.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        adapter = MapNameAdapter(local_maps_file=str(path))
+        for raw in ("死亡之林IF", "死亡之林1F", "死亡之林IV", "死亡之林Ⅳ"):
+            name, info = adapter._resolve_ocr_name(raw)  # noqa: SLF001
+            if not info or int(info["map_id"]) != 211041400:
+                raise AssertionError(
+                    f"{raw!r} 应命中 死亡之林Ⅳ/211041400，实际 {name!r}/{info}"
+                )
+        name, info = adapter._resolve_ocr_name("死亡之林Ⅰ")  # noqa: SLF001
+        if not info or int(info["map_id"]) != 211041100:
+            raise AssertionError(f"精确 Ⅰ 不应受 Ⅳ 纠正影响: {name!r}/{info}")
+    return "IF/1F/IV/Ⅳ 均命中死亡之林Ⅳ，精确 Ⅰ 保持命中 Ⅰ"
+
+
 def map_name_banner_noise_filter() -> str:
     """OCR 横幅噪声过滤：纯英文噪声丢弃；含本地正式名称的复合串保留并精确命中直接切图。"""
     import json
@@ -476,6 +515,7 @@ _OFFLINE_TESTS = (
     ("dot_y_offset", dot_y_offset),
     ("layering", layer_boundary),
     ("map_name_fuzzy", map_name_fuzzy_fallback),
+    ("map_name_roman_suffix", map_name_roman_suffix_ocr_fix),
     ("map_name_noise", map_name_banner_noise_filter),
     ("map_name_log_dedup", map_name_ocr_log_dedup),
     ("capture_geometry_retry", capture_geometry_retry_helper),

@@ -174,7 +174,9 @@ _PRESERVABLE_ROUTE_ACTIONS = frozenset(
 # 注意不包含 ``grab_runup``：它从 EXEC 起就一路 walk 去起跳点，常是跨半张平台的长距离
 # 赶路（实测 7.5s），全程锁死会让角色一路无视怪跑向航点；改为在
 # ``_combat_may_preempt_runup`` 里按距起跳点 ``align_preempt_gap_px`` 门限放行远处。
-_ROPE_RUNUP_PREEMPT_BLOCK_REASONS = frozenset({"runup_start", "runup_align"})
+_ROPE_RUNUP_PREEMPT_BLOCK_REASONS = frozenset(
+    {"runup_start", "runup_align", "grab_slope_align"}
+)
 
 
 def _rope_runup_preempt_blocked(step, nav_reason: str) -> bool:
@@ -199,8 +201,12 @@ _KNOCKBACK_REPLAN_EXEMPT_REASONS = frozenset(
         "down_jump_stalled",
         "rope_grab_failed",
         "rope_grab_stalled",
+        "rope_grab_timeout",
         "runup_failed",
         "grab_failed",
+        "grab_jump_timeout",
+        "grab_confirm_timeout",
+        "grab_repeated_failed",
         "grab_off_platform",
         "down_jump_off_platform",
         "down_jump_failed",
@@ -625,10 +631,14 @@ class BotRuntime:
             setter = getattr(self._brain, "set_guard", None)
             if callable(setter):
                 setter(self._guard_handler)
+        self._wire_guard_confirm_provider()
         self._guard_route_active = False
         self._guard_route_kind = ""
         self._guard_escape_retry_until = 0.0
         self._guard_chase_replan_until = 0.0
+        self._guard_kill_hold_until = 0.0
+        self._guard_last_state = None
+        self._guard_nav_resume_pending = False
         self._guard_rope_evading = False
         self._guard_rope_hold = False
         self._guard_safe_rope_id: int | None = None
@@ -1229,6 +1239,20 @@ class BotRuntime:
     def export_replay(self, path) -> Path:
         return self._recorder.export(path)
 
+    def _reset_anchor_tracking(self) -> None:
+        """清空融合层锚点时间轴（暂停/急停/切图/接管恢复后重新累计丢失时长）。"""
+        engine = getattr(self, "_engine", None)
+        try:
+            fusion = getattr(engine, "fusion", None) if engine is not None else None
+        except Exception:
+            fusion = None
+        reset_fn = getattr(fusion, "reset_anchor_tracking", None)
+        if callable(reset_fn):
+            try:
+                reset_fn()
+            except Exception:
+                pass
+
     # ---- 急停 / 恢复 ----------------------------------------------------
 
     def pause(self, reason: str = "ui") -> None:
@@ -1255,6 +1279,8 @@ class BotRuntime:
             self._brain.reset()
         self._override_was_active = False
         self._last_ts = None
+        self._reset_anchor_tracking()
+        self._reset_occlusion_unstuck(now=self._clock(), reason="pause", log=False)
 
     def emergency_stop(self, reason: str = "f12") -> None:
         """F12 特权通道：立暂停旗 + 全松键 + 清路线，绝不留下按住的键。"""
@@ -1281,6 +1307,8 @@ class BotRuntime:
             self._brain.reset()
         self._override_was_active = False
         self._last_ts = None
+        self._reset_anchor_tracking()
+        self._reset_occlusion_unstuck(now=self._clock(), reason="emergency", log=False)
         if reason == "exception" and self.last_exception:
             # 保留真实异常，否则界面只能看到“主循环异常”而无法定位。
             self.last_error = f"emergency:exception | {self.last_exception}"
@@ -1320,6 +1348,8 @@ class BotRuntime:
         self._soft_lease_active = bool(self._arbiter.lease_active)
         self._state_resume_probe_key = None
         self._last_ts = None
+        self._reset_anchor_tracking()
+        self._reset_occlusion_unstuck(now=self._clock(), reason=f"soft:{reason}", log=False)
 
     def standby(self, reason: str = "ui") -> None:
         """待命：不打怪/不巡逻、全松键，但仲裁器不冻结，允许 Gpctrk2 等外部接管。
@@ -1361,6 +1391,8 @@ class BotRuntime:
         if self._heartbeat is not None:
             self._heartbeat.rearm()
         self._last_ts = None
+        self._reset_anchor_tracking()
+        self._reset_occlusion_unstuck(now=self._clock(), reason="resume", log=False)
         if self._mode == "single":
             # 从 HUD 点“恢复运行”时 HUD 是前台；单机键鼠只能注入前台窗口，自动把焦点还给游戏。
             try:
@@ -4769,6 +4801,9 @@ class BotRuntime:
         self._guard_route_kind = ""
         self._guard_escape_retry_until = 0.0
         self._guard_chase_replan_until = 0.0
+        self._guard_kill_hold_until = 0.0
+        self._guard_last_state = None
+        self._guard_nav_resume_pending = False
         self._guard_rope_evading = False
         self._guard_rope_hold = False
         self._guard_safe_rope_id = None
@@ -4785,6 +4820,7 @@ class BotRuntime:
                 reload_fn(profile_path=self._guard_profile_path)
             except Exception as exc:
                 self.guard_error = f"{type(exc).__name__}: {exc}"
+        self._wire_guard_confirm_provider()
         if runtime_impact:
             self._navigator.reset_transient_state_on_resume(self._clock())
         self.command_log.append("reload_guard")
@@ -6116,6 +6152,7 @@ class BotRuntime:
         if self._knockback is not None:
             self._knockback.reset()
         self._finish_active_clear("map_change", now, release=False)
+        self._reset_anchor_tracking()
         self._reset_occlusion_unstuck(now=now, reason="map_change", log=False)
         self._reset_guard_runtime_state(clear_plan=False)
         self._guard_rope_warned_map = None
@@ -6144,7 +6181,6 @@ class BotRuntime:
         had_state = bool(
             getattr(self, "_occlusion_unstuck_action", "idle") != "idle"
             or int(getattr(self, "_occlusion_unstuck_count", 0) or 0) > 0
-            or getattr(self, "_occlusion_unstuck_since", None) is not None
         )
         self._occlusion_unstuck_since = None
         self._occlusion_unstuck_until = 0.0
@@ -6649,6 +6685,10 @@ class BotRuntime:
                 self._sync_teleport_cooldown(now)
                 self._last_patrol_index = -1
                 self._route_failures = 0
+                self._reset_anchor_tracking()
+                self._reset_occlusion_unstuck(
+                    now=now, reason="override_start", log=False
+                )
             self._arbiter.tick()
             return
         if self._override_was_active:
@@ -6665,6 +6705,8 @@ class BotRuntime:
             self._sync_teleport_cooldown(now)
             self._last_patrol_index = -1
             self._route_failures = 0
+            self._reset_anchor_tracking()
+            self._reset_occlusion_unstuck(now=now, reason="override_end", log=False)
 
         # 测谎完成弹窗：模板命中后点“确认”，弹窗消失后 Safety 自动解除停手。
         self._maybe_autoclick_lie_detector(world, now)
@@ -6713,6 +6755,7 @@ class BotRuntime:
             and nav_result_reason not in _AIRBORNE_ACTION_REASONS
             and not launching
         )
+        combat_locked_before = _combat_action_lock_active(combat, now)
         # 关键寻路步骤被 Combat 持续抢占的累计时长：超过配置上限后临时禁止
         # monster_priority 抢权，强制放行 Navigator 完成抓绳/下跳/瞬移。
         preempt_token = self._route_step_preempt_token(step)
@@ -6725,6 +6768,18 @@ class BotRuntime:
             and nav_state_text in ("ALIGN", "EXEC")
             and grounded_now
         )
+        # 跨平台离台路线遇仍在进行/刚收尾的战斗：本帧让 Combat 继续清怪，
+        # 不计入 route_preempt_starved 抢占累计；仅当近期出招/前摇锁/追击预算
+        # 全部结束（无有效战斗承诺）后才恢复离台步进，避免怪没死就拉绳换台。
+        route_step_leaves_platform = self._step_leaves_platform(world, step)
+        route_combat_suspend = bool(
+            route_step_leaves_platform
+            and preempt_phase
+            and self._combat_engagement_active(float(now))
+        )
+        if route_combat_suspend:
+            self._step_preempt_elapsed = 0.0
+            self._step_preempt_total = 0.0
         preempt_limit = self._route_preempt_max_sec()
         # TELEPORT ALIGN align_walk 防抖：
         # 1) 新步骤开始时若 Combat 已掌权（上一步战斗延续），先用短禁抢窗让 Navigator
@@ -6769,6 +6824,8 @@ class BotRuntime:
             # Combat 正处于瞬移按键/确认保护窗时先让该短序列结束，避免强行抢回
             # 打断瞬移导致紧接着的 TELEPORT 步骤直接 teleport_failed。
             and not combat_teleport_guard
+            # 出招前摇/连招窗口不得被寻路硬超时打断（即使目标短暂闪白漏检）。
+            and not combat_locked_before
         )
         if preempt_starved:
             monster_priority = False
@@ -6823,6 +6880,7 @@ class BotRuntime:
             step_action in ("ROPE_GRAB", "DOWN_JUMP")
             and nav_state_text in ("ALIGN", "EXEC")
             and grounded_now
+            and not route_combat_suspend
         )
         nav_rooted = (
             (
@@ -6845,7 +6903,11 @@ class BotRuntime:
             rooted_setter(nav_rooted)
         # 移动途中（路线步骤 ALIGN/EXEC）：是否允许停步清怪由 Combat 配置决定；
         # 默认已改为打怪优先（travel_allow_single_attack=True）。
-        traveling = step is not None and nav_state_text in ("ALIGN", "EXEC")
+        traveling = (
+            step is not None
+            and nav_state_text in ("ALIGN", "EXEC", "SETTLE")
+            and not route_combat_suspend
+        )
         traveling_setter = getattr(combat, "set_traveling", None)
         if callable(traveling_setter):
             traveling_setter(traveling)
@@ -6858,6 +6920,10 @@ class BotRuntime:
         # _combat_may_preempt_runup 的近距离/保护窗限制，避免 align_tap/align_coast/
         # walk_accel 等贴窗微调阶段被 Combat 反复打断并打满 preempt 上限。
         runup_preempt_ok = self._combat_may_preempt_runup(step, world)
+        if route_combat_suspend and not preempt_locked and not teleport_align_guard_hold:
+            # 离台步骤因当前平台战斗被挂起：允许 Combat 在起跳/抓绳远距对齐段
+            # 继续清怪（含靠近起跳点但尚未发射的地面阶段）。
+            runup_preempt_ok = True
         critical_preempt_gated = step_action in _CRITICAL_PREEMPT_ROUTE_ACTIONS
         monster_priority_effective = bool(
             monster_priority and (runup_preempt_ok or not critical_preempt_gated)
@@ -6896,7 +6962,6 @@ class BotRuntime:
             # 锚点丢失脱困期间强制交还 Navigator，避免旧 Combat/Guard 锁把移动冻住。
             nav_busy = True
             self._combat_handover_walk_hold = False
-        combat_locked_before = _combat_action_lock_active(combat, now)
         decision = (
             self._brain.update(world, now, dt, nav_state=nav_state, nav_busy=nav_busy)
             if self._brain is not None
@@ -7004,6 +7069,8 @@ class BotRuntime:
         if decision is not None and decision.handover_from == "Guard":
             self._clear_guard_route()
             self._reset_guard_rope_state(clear_plan=False)
+            self._guard_last_state = None
+            self._guard_nav_resume_pending = False
         if decision is not None and decision.handover_from and self._brain.handover_resets_nav:
             # 任何非 Patrol 层交还控制权默认清瞬态并重新规划；
             # 但 Combat 因够不到/无目标/转身失败轻微交还、角色仍在原路线平台时保留 RoutePlan，
@@ -7144,6 +7211,20 @@ class BotRuntime:
             if not self._start_route(world, packet):
                 return  # 关键：切换/跳过航点后立刻返回，禁止继续用空路线覆盖
         step = self._navigator.current_step()
+        if route_combat_suspend and self._navigator.plan is not None:
+            # 离台路线仍需等待战斗承诺结束：本帧 Combat 未掌权（漏检/交还）时
+            # 暂停 Navigator 步进，避免在怪未清完时继续向绳/边缘移动或起跳。
+            self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+            self._arbiter.tick()
+            self._record(
+                packet,
+                world,
+                NavResult(
+                    self._navigator.state, (), 0, 0, reason="route_combat_suspend"
+                ),
+                priority=NAV,
+            )
+            return
         # Combat 刚以 no_target/out_of_range 轻微交还、且刚真实出过招 + 附近确有
         # 可攻击/近期闪白怪：短暂停住同平台 WALK 起跑/瞬移，给感知闪白恢复留窗口。
         if self._combat_handover_walk_hold:
@@ -7163,17 +7244,7 @@ class BotRuntime:
             self._combat_handover_walk_hold = False
         # 已存在底层的跨平台路线时，若刚出招/刚瞬移（目标可能闪白漏检），
         # 在真正离开当前平台前也先停住等待，等 Combat 重新接管或保护窗结束。
-        leaves_platform = (
-            step is not None
-            and (
-                step.action != "WALK"
-                or (
-                    step.dst_plat_id is not None
-                    and world.plat_id is not None
-                    and int(step.dst_plat_id) != int(world.plat_id)
-                )
-            )
-        )
+        leaves_platform = self._step_leaves_platform(world, step)
         if (
             leaves_platform
             and self._navigator.state in ("ALIGN", "SETTLE", "EXEC")
@@ -7553,11 +7624,42 @@ class BotRuntime:
                 except Exception:
                     pass
 
+    def _wire_guard_confirm_provider(self) -> None:
+        """把 GuardHandler 的已确认 guard_key 只读列表接到视觉层模板漏检保持。"""
+        vision = None
+        try:
+            vision = getattr(self._engine, "vision", None)
+        except Exception:
+            vision = None
+        setter = getattr(vision, "set_confirmed_guard_provider", None)
+        if not callable(setter):
+            return
+        handler = self._guard_handler
+        provider = (
+            getattr(handler, "confirmed_guard_keys", None)
+            if handler is not None
+            else None
+        )
+        setter(provider if callable(provider) else None)
+
+    def _guard_kill_hold_sec(self) -> float:
+        handler = self._guard_handler
+        profile = getattr(handler, "profile", None) if handler is not None else None
+        if isinstance(profile, dict):
+            try:
+                return max(0.0, float(profile.get("kill_hold_sec", 1.0)))
+            except (TypeError, ValueError):
+                return 1.0
+        return 1.0
+
     def _reset_guard_runtime_state(self, *, clear_plan: bool = True) -> None:
         self._clear_guard_route()
         self._reset_guard_rope_state(clear_plan=clear_plan)
         self._guard_escape_retry_until = 0.0
         self._guard_chase_replan_until = 0.0
+        self._guard_kill_hold_until = 0.0
+        self._guard_last_state = None
+        self._guard_nav_resume_pending = False
 
     def _clear_guard_route(self) -> None:
         if self._guard_route_active or self._guard_route_kind:
@@ -7664,6 +7766,55 @@ class BotRuntime:
                     return
         state_name = getattr(guard.state, "value", str(guard.state))
         combat_decision = decision.combat
+        guard_state_now = getattr(guard, "state", None)
+        prev_guard_state = getattr(self, "_guard_last_state", None)
+        self._guard_last_state = guard_state_now
+        guard_nav_state = guard_state_now in (
+            GuardState.ENGAGING_KILL,
+            GuardState.CLEARING,
+        )
+        grounded_now = self._guard_grounded(world)
+        # 守卫在爬绳/起跳途中刚接管时，Combat 的 not_grounded 会让两方都只发空键，
+        # 把角色冻在绳上直到守卫超时。仅对此轮接管首次落地前的未完成步骤继续
+        # 推进 Navigator，避免落地后被打飞时又去续跑旧的陈旧路线。
+        if not guard_nav_state:
+            self._guard_nav_resume_pending = False
+        elif grounded_now:
+            self._guard_nav_resume_pending = False
+        elif (
+            prev_guard_state
+            not in (GuardState.ENGAGING_KILL, GuardState.CLEARING)
+            and self._guard_navigation_in_progress(world)
+        ):
+            self._guard_nav_resume_pending = True
+        if (
+            guard_nav_state
+            and not self._guard_route_active
+            and not grounded_now
+            and bool(getattr(self, "_guard_nav_resume_pending", False))
+            and self._guard_navigation_in_progress(world)
+        ):
+            self._arbiter.clear_priority(COMBAT)
+            if self._tick_guard_continue_navigation(
+                packet, world, guard, now, dt
+            ):
+                return
+        if guard_state_now == GuardState.ENGAGING_KILL and combat_decision is not None:
+            reason_text = str(getattr(combat_decision, "reason", "") or "")
+            if (
+                getattr(combat_decision, "skill", None)
+                or reason_text.startswith("cast:")
+                or reason_text == "cast_lock"
+            ):
+                # 刚出招后给短暂原地击杀保持窗，避免 cast_lock 结束遇闪白立刻切追击。
+                self._guard_kill_hold_until = max(
+                    float(getattr(self, "_guard_kill_hold_until", 0.0) or 0.0),
+                    float(now) + self._guard_kill_hold_sec(),
+                )
+        guard_kill_hold = bool(
+            guard_state_now == GuardState.ENGAGING_KILL
+            and float(now) < float(getattr(self, "_guard_kill_hold_until", 0.0) or 0.0) - 1e-9
+        )
         rope_cfg = self._guard_rope_config()
         rope_enabled = bool(rope_cfg.get("enabled", False))
         guard_rope_active = bool(
@@ -7705,14 +7856,56 @@ class BotRuntime:
             if isinstance(guard.target, dict)
             else True
         )
+        nav_launch_fn = getattr(self._navigator, "launch_in_progress", None)
+        nav_launching = bool(callable(nav_launch_fn) and nav_launch_fn())
+        nav_state_now = str(getattr(self._navigator, "state", "") or "")
+        chase_route_midair = bool(
+            self._guard_route_active
+            and self._guard_route_kind == "chase"
+            and (
+                not chase_grounded
+                or nav_launching
+                or nav_state_now == CRESTING
+            )
+        )
         keep_chase_route = bool(
             guard.state == GuardState.ENGAGING_KILL
-            and combat_decision is not None
-            and not combat_decision.active
-            and guard.target is not None
-            and chase_target_valid
-            and chase_grounded
+            and (
+                # 已生成的跨平台追击路线在跳跃/下跳/落地途中不得因单帧
+                # not_grounded 或目标暂失被清空，否则反复重规划导致原地停顿。
+                chase_route_midair
+                or (
+                    combat_decision is not None
+                    and not combat_decision.active
+                    and guard.target is not None
+                    and chase_target_valid
+                    and chase_grounded
+                    and not guard_kill_hold
+                )
+            )
         )
+        if guard_kill_hold and not guard.target:
+            keep_chase_route = False
+        if guard_kill_hold and guard.state == GuardState.ENGAGING_KILL:
+            self._log_once(
+                "guard_kill_hold",
+                f"{guard_key}:{str(getattr(combat_decision, 'reason', '') or '-')}",
+                INFO,
+                "guard",
+                "守卫击杀原地保持，暂缓跨平台追击",
+                guard_key=guard_key or "-",
+                reason=str(
+                    getattr(combat_decision, "reason", "") or "-"
+                ),
+                remaining_sec=round(
+                    max(
+                        0.0,
+                        float(getattr(self, "_guard_kill_hold_until", 0.0) or 0.0)
+                        - float(now),
+                    ),
+                    2,
+                ),
+            )
         if not (keep_evade_route or keep_chase_route):
             self._clear_guard_route()
         if keep_evade_route:
@@ -7736,11 +7929,14 @@ class BotRuntime:
                 )
             self._arbiter.submit(request)
             self._arbiter.tick()
-            if combat_decision.skill and self._safety is not None:
-                self._safety.note_combat(now)
-            if combat_decision.skill and self._navigator is not None:
+            safety_obj = getattr(self, "_safety", None)
+            if combat_decision.skill and safety_obj is not None:
+                safety_obj.note_combat(now)
+            if combat_decision.skill and getattr(self, "_navigator", None) is not None:
                 brain_combat = getattr(
-                    getattr(self._brain, "combat", None), "attack_recovery_sec", 0.0
+                    getattr(getattr(self, "_brain", None), "combat", None),
+                    "attack_recovery_sec",
+                    0.0,
                 )
                 try:
                     recovery = float(brain_combat or 0.0)
@@ -7870,6 +8066,37 @@ class BotRuntime:
         except (TypeError, ValueError):
             vy = 0.0
         return vy <= stand_vy + 1e-9
+
+    def _guard_navigation_in_progress(self, world: WorldState) -> bool:
+        """Navigator 是否仍有未完成的跨层/空中步骤（攀爬、抓绳、跳跃等）。"""
+        del world
+        nav = self._navigator
+        if getattr(nav, "plan", None) is None:
+            return False
+        getter = getattr(nav, "current_step", None)
+        step = getter() if callable(getter) else None
+        action = str(getattr(step, "action", "") or "")
+        return action in _NAV_BUSY_ACTIONS
+
+    def _tick_guard_continue_navigation(
+        self, packet, world: WorldState, guard, now: float, dt: float
+    ) -> bool:
+        """守卫接管到非地面步骤时继续推进 Navigator，直到落地/离开绳索。"""
+        del guard
+        nav = self._navigator
+        if getattr(nav, "plan", None) is None:
+            return False
+        if self._nav_update_accepts_now():
+            result = nav.update(world, dt, now=now)
+        else:
+            result = nav.update(world, dt)
+        self._arbiter.tick()
+        self._record(packet, world, result, priority=NAV)
+        if getattr(result, "replan", False) or getattr(result, "finished", False):
+            self._guard_route_active = False
+            self._guard_route_kind = ""
+            nav.set_plan(None)
+        return True
 
     def _tick_guard_reposition(
         self,
@@ -8332,6 +8559,8 @@ class BotRuntime:
             new_map=map_id,
         )
         self._navigator.reset()
+        self._reset_anchor_tracking()
+        self._reset_occlusion_unstuck(now=self._clock(), reason="map_change", log=False)
         if self._phantom_filter is not None:
             self._phantom_filter.reset()
         if self._brain is not None:
@@ -8711,6 +8940,22 @@ class BotRuntime:
             # 不可达：切下一个航点后必须立刻 return，绝不能被外层空路线覆盖。
             self._patrol.skip_unreachable("unreachable")
             return False
+        destination_leaves_platform = bool(
+            waypoint.plat_id is not None
+            and world.plat_id is not None
+            and int(waypoint.plat_id) != int(world.plat_id)
+        )
+        if destination_leaves_platform and self._combat_engagement_active(float(now)):
+            # 跨平台离台路线：刚出招/仍在战斗中先不生成计划，原地等 Combat 清完当前平台。
+            self._arbiter.submit(KeyRequest((), NAV, self._navigator_ttl()))
+            self._arbiter.tick()
+            self._record(
+                packet,
+                world,
+                NavResult("IDLE", (), 0, 0, reason="route_combat_suspend"),
+                priority=NAV,
+            )
+            return False
         self._navigator.set_plan(plan)
         first_action = "" if not plan.steps else plan.steps[0].action
         self._log_once(
@@ -8984,6 +9229,40 @@ class BotRuntime:
             return bool(fn(float(now)))
         except Exception:
             return False
+
+    def _combat_engagement_active(self, now: float) -> bool:
+        """Combat 是否仍有连续战斗承诺（施法/近期出招/追怪预算未耗尽）。"""
+        brain = getattr(self, "_brain", None)
+        combat = getattr(brain, "combat", None) if brain is not None else None
+        fn = getattr(combat, "engagement_active", None)
+        if callable(fn):
+            try:
+                return bool(fn(float(now)))
+            except Exception:
+                return False
+        lock_fn = getattr(combat, "active_action_lock", None)
+        if callable(lock_fn):
+            try:
+                if bool(lock_fn(float(now))):
+                    return True
+            except Exception:
+                pass
+        return self._combat_recently_engaged(now)
+
+    @staticmethod
+    def _step_leaves_platform(world: WorldState, step) -> bool:
+        """当前路线步骤是否会离开角色所在平台（非 WALK 或目标平台不同）。"""
+        if step is None:
+            return False
+        action = str(getattr(step, "action", "") or "")
+        if action != "WALK":
+            return True
+        dst = getattr(step, "dst_plat_id", None)
+        return bool(
+            dst is not None
+            and world.plat_id is not None
+            and int(dst) != int(world.plat_id)
+        )
 
     def _patrol_target_allowed(self, name: str) -> bool:
         brain = getattr(self, "_brain", None)

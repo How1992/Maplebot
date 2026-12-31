@@ -282,8 +282,8 @@ class PlatformTracker:
         self._slope_x_slack = float(p["slope_x_slack_px"])
         self._debounce = max(1, int(p["debounce_frames"]))
         self._rope_x_tolerance = float(p["rope_x_tolerance_px"])
-        # 感知侧挂绳识别容差：小地图 x 量化误差 ±8px + 区间卡尔曼不拉格心，
-        # 绳轴估计可偏离真实绳轴约 11px；与编译器几何容差 rope_x_tolerance_px 分开。
+        # 感知侧挂绳识别容差：小地图 x 量化误差 + 区间卡尔曼不拉格心，实测绳端
+        # 绳轴估计可偏离真实绳轴约 18px；与编译器几何容差 rope_x_tolerance_px 分开。
         self._rope_detect_x_tolerance = float(p["rope_detect_x_tolerance_px"])
         self._rope_y_tolerance = float(p["rope_y_tolerance_px"])
         self._rope_top_platform = float(p["rope_top_platform_px"])

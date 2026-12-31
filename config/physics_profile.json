@@ -114,6 +114,8 @@
     "climb_stall_align_retries": 1,
     "runup_max_retries": 5,
     "runup_retry_extra_px": 24.0,
+    "rope_takeoff_height_tol_px": 4.0,
+    "climb_speed_px": 60.0,
     "climb_disembark_miss_frames": 3,
     "down_hold_sec": 0.08,
     "down_jump_confirm_sec": 0.65,
@@ -172,6 +174,7 @@
       "count_weight": 1.0,
       "distance_weight": 0.00035,
       "switch_margin": 0.4,
+      "max_switch_distance_px": 420.0,
       "skip_cooldown_sec": 8.0,
       "target_names": []
     },

@@ -222,6 +222,16 @@ def load_navigator_params(path: Path | str | None = None) -> dict:
     params["runup_retry_extra_px"] = max(
         0.0, float(section.get("runup_retry_extra_px", 24.0))
     )
+    # 惯性抓绳起跳高度容差：斜坡上若提前在低于计划起跳面的位置起跳会抓空，
+    # 脚底比 step.src_y 低超过该容差时继续沿起跳方向压到等高再跳。
+    params["rope_takeoff_height_tol_px"] = max(
+        0.0, float(section.get("rope_takeoff_height_tol_px", 4.0))
+    )
+    # 长距离抓绳/爬绳动态单步超时用的保守攀爬速度（px/s）：ROPE_GRAB 步骤同时包含
+    # 走向起跳点与整段绳高攀爬，固定 10s 容易在绳顶收尾前误触发 step_timeout。
+    params["climb_speed_px"] = max(
+        1.0, float(section.get("climb_speed_px", 60.0))
+    )
     # 爬绳 disembark 单帧高度/平台抖动滞回帧数：避免 disembark_until 反复清零导致抖动。
     params["climb_disembark_miss_frames"] = max(
         0, int(section.get("climb_disembark_miss_frames", 3))
@@ -283,6 +293,8 @@ class _StepCtx:
     total: int
     phase: str = ALIGN
     elapsed: float = 0.0
+    # 步骤开始时的横向位置：用于动态估算抓绳/爬绳单步超时（含走向起跳点距离）。
+    start_wx: float | None = None
     jumped: bool = False
     jump_until: float = 0.0
     # 发射确认截止时刻：按键已发出但感知尚未反映离地/触绳时的等待宽限。
@@ -290,6 +302,14 @@ class _StepCtx:
     down_done: bool = False
     need_runup: bool = False
     runup_retries: int = 0
+    # ROPE_GRAB 硬超时与连续原地起跳失败计数：防止 grab_jump_hold/grab_confirm_wait
+    # 因状态残留或反复未挂绳长时间按住方向+跳+上。
+    rope_deadline: float = 0.0
+    rope_jump_started_at: float | None = None
+    rope_jump_elapsed0: float = 0.0
+    rope_jump_attempts: int = 0
+    rope_same_spot_retries: int = 0
+    rope_last_jump_pos: tuple[float, float] | None = None
     # 爬绳原地卡死后退回对齐换偏移的已用次数（有限重试，超过交回上层）。
     climb_stall_retries: int = 0
     tap_until: float = 0.0
@@ -678,6 +698,11 @@ class Navigator:
         if ctx is None:
             self._last = NavResult(IDLE, (), 0, 0)
             return self._last
+        if ctx.start_wx is None:
+            try:
+                ctx.start_wx = float(world.wx)
+            except (TypeError, ValueError):
+                ctx.start_wx = None
 
         ctx.elapsed += dt
 
@@ -741,8 +766,8 @@ class Navigator:
                 return self._emit(ctx, EXEC, self._actions.release(), "walk_guard")
             return self._emit(ctx, EXEC, self._actions.jump(0), "stuck_jump_wait")
 
-        # 2) 单步总超时：WALK 按水平距离动态放宽（带上限），其余动作沿用固定阈值。
-        if ctx.elapsed > self._step_timeout_for(ctx.step):
+        # 2) 单步总超时：WALK/抓绳/爬绳按距离动态放宽（带上限），其余动作沿用固定阈值。
+        if ctx.elapsed > self._step_timeout_for(ctx.step, ctx):
             return self._replan(ctx, "step_timeout")
 
         # 3) 撞墙：反拉一次后再 REPLAN（不能每帧重置反拉）。
@@ -1442,6 +1467,16 @@ class Navigator:
             return True
         return world.vx * direction >= self._p["inertia_vx_floor_px"]
 
+    def _rope_takeoff_height_ok(self, world: WorldState, step: RouteStep) -> bool:
+        """惯性抓绳起跳点脚底高度是否与计划起跳面一致（允许高于计划面）。"""
+        try:
+            wy = float(world.wy)
+            src_y = float(step.src_y)
+        except (TypeError, ValueError):
+            return True
+        tol = max(0.0, float(self._p.get("rope_takeoff_height_tol_px", 4.0)))
+        return wy <= src_y + tol + 1e-9
+
     def _jump_takeoff_confirmed(self, world: WorldState, ctx: _StepCtx) -> bool:
         """起跳键是否真的把角色带离地面（向上初速或脚底实际抬升）。"""
         if (
@@ -1791,6 +1826,40 @@ class Navigator:
     def _tick_rope_grab(self, world: WorldState, ctx: _StepCtx) -> NavResult:
         step = ctx.step
         direction = self._travel_dir(step)
+        step_timeout = self._step_timeout_for(step, ctx)
+        # 整步硬超时（按 Navigator 时钟与步骤累计时长双保险）：超时必释放按键并交回
+        # 上层重规划（runtime 会把该边记失败并加权绕行）。
+        if ctx.rope_deadline <= 0.0:
+            ctx.rope_deadline = self._now + step_timeout
+        if (
+            self._now >= ctx.rope_deadline - 1e-9
+            or ctx.elapsed >= step_timeout - 1e-9
+        ):
+            return self._replan(ctx, "rope_grab_timeout")
+        # 单次起跳（jump_hold + 确认窗）硬超时：任何状态下都不得无限保持 grab_jump_hold。
+        max_attempt = max(
+            float(self._p["jump_hold_sec"]),
+            float(self._p.get("jump_confirm_sec", 0.35)),
+        ) + max(0.1, float(self._p["tap_press_sec"]))
+        if (
+            ctx.jumped
+            and ctx.rope_jump_started_at is not None
+            and (
+                self._now - ctx.rope_jump_started_at >= max_attempt - 1e-9
+                or ctx.elapsed - ctx.rope_jump_elapsed0 >= max_attempt - 1e-9
+            )
+        ):
+            return self._replan(ctx, "grab_jump_timeout")
+        # 连续多次在同一小范围起跳仍未挂上绳：按失败处理并交回上层加权换边。
+        same_spot_x = max(
+            float(self._p["grab_window_px"]) * 2.0,
+            float(self._p["align_tap_px"]) * 2.0,
+        )
+        same_spot_y = max(
+            float(self._p["cresting_bottom_px"]) * 3.0,
+            float(self._p["grab_window_px"]) * 2.0,
+        )
+        max_same_spot = max(2, int(self._p.get("runup_max_retries", 5)))
         if not ctx.jumped:
             if self._now < self._jump_block_until:
                 self._hold_progress_timers(ctx)
@@ -1823,6 +1892,34 @@ class Navigator:
                 )
             if world.plat_id is not None and world.plat_id != step.src_plat_id:
                 return self._replan(ctx, "grab_off_platform")
+            if not step.is_static and not self._rope_takeoff_height_ok(world, step):
+                # 斜坡/坡面平台：起跳窗可能包含比计划起跳面更低的位置，提前从低处
+                # 起跳会导致弧线落点低于绳底抓空；继续沿行进方向走到等高再起跳。
+                if self.takeoff_window_past(world, direction, step):
+                    ctx.need_runup = True
+                    self._enter(ctx, ALIGN)
+                    return self._emit(ctx, ALIGN, self._actions.release(), "runup_reset")
+                return self._emit(
+                    ctx, EXEC, self._actions.walk(direction), "grab_slope_align"
+                )
+            pos = (float(world.wx), float(world.wy))
+            if ctx.rope_last_jump_pos is None:
+                ctx.rope_same_spot_retries = 1
+            else:
+                last_x, last_y = ctx.rope_last_jump_pos
+                if (
+                    abs(pos[0] - last_x) <= same_spot_x + 1e-9
+                    and abs(pos[1] - last_y) <= same_spot_y + 1e-9
+                ):
+                    ctx.rope_same_spot_retries += 1
+                else:
+                    ctx.rope_same_spot_retries = 1
+            if ctx.rope_same_spot_retries > max_same_spot:
+                return self._replan(ctx, "grab_repeated_failed")
+            ctx.rope_jump_attempts += 1
+            ctx.rope_last_jump_pos = pos
+            ctx.rope_jump_started_at = self._now
+            ctx.rope_jump_elapsed0 = ctx.elapsed
             ctx.jumped = True
             ctx.jump_y0 = float(world.wy)
             ctx.jump_until = self._now + self._p["jump_hold_sec"]
@@ -1850,6 +1947,11 @@ class Navigator:
             up = step.dst_y <= step.src_y
             return self._emit(ctx, EXEC, self._actions.climb(up), "climb_to_anchor")
         if self._now < ctx.jump_until:
+            if (
+                ctx.rope_jump_started_at is not None
+                and self._now - ctx.rope_jump_started_at >= max_attempt - 1e-9
+            ):
+                return self._replan(ctx, "grab_jump_timeout")
             return self._emit(ctx, EXEC, self._actions.jump_and_grab(direction), "grab_jump_hold")
         if (
             not ctx.grabbed
@@ -1857,6 +1959,11 @@ class Navigator:
             and not self._jump_takeoff_confirmed(world, ctx)
         ):
             if self._now < ctx.takeoff_confirm_until:
+                if (
+                    ctx.rope_jump_started_at is not None
+                    and self._now - ctx.rope_jump_started_at >= max_attempt - 1e-9
+                ):
+                    return self._replan(ctx, "grab_confirm_timeout")
                 # 与 JUMP 同理：给感知留出反映离地/挂绳的时间，期间保持空中扫抓键。
                 return self._emit(
                     ctx, EXEC, self._actions.grab(direction), "grab_confirm_wait"
@@ -1867,6 +1974,7 @@ class Navigator:
             ctx.jump_y0 = None
             ctx.jump_until = 0.0
             ctx.takeoff_confirm_until = 0.0
+            ctx.rope_jump_started_at = None
             self._enter(ctx, ALIGN)
             brake = (
                 self._actions.walk(-direction)
@@ -2441,21 +2549,37 @@ class Navigator:
 
     # ---- 小工具 ---------------------------------------------------------
 
-    def _step_timeout_for(self, step: RouteStep) -> float:
-        """单步总超时：WALK 长距离按水平距离/步行速度动态放宽并封顶，其他动作固定值。"""
+    def _step_timeout_for(self, step: RouteStep, ctx: _StepCtx | None = None) -> float:
+        """单步总超时：WALK/抓绳/爬绳按距离动态放宽并封顶，其他动作固定值。"""
         base = float(self._p["step_timeout_sec"])
-        if str(getattr(step, "action", "") or "") != "WALK":
-            return base
-        try:
-            dist = abs(float(step.dst_x) - float(step.src_x))
-        except (TypeError, ValueError):
-            return base
-        speed = max(1e-6, float(self._p.get("walk_speed_px", 132.6)))
+        action = str(getattr(step, "action", "") or "")
         factor = max(1.0, float(self._p.get("step_timeout_walk_factor", 1.1)))
         margin = max(0.0, float(self._p.get("step_timeout_walk_margin_sec", 3.0)))
         cap = max(base, float(self._p.get("step_timeout_walk_max_sec", 30.0)))
-        dynamic = dist / speed * factor + margin
-        return min(cap, max(base, dynamic))
+        speed = max(1e-6, float(self._p.get("walk_speed_px", 132.6)))
+        if action == "WALK":
+            try:
+                dist = abs(float(step.dst_x) - float(step.src_x))
+            except (TypeError, ValueError):
+                return base
+            dynamic = dist / speed * factor + margin
+            return min(cap, max(base, dynamic))
+        if action in ("ROPE_GRAB", "ROPE_CHAIN", "CLIMB", "CLIMB_DOWN"):
+            try:
+                src_x = float(step.src_x)
+                src_y = float(step.src_y)
+                dst_y = float(step.dst_y)
+            except (TypeError, ValueError):
+                return base
+            start_x = getattr(ctx, "start_wx", None) if ctx is not None else None
+            horizontal = abs(src_x - start_x) if start_x is not None else 0.0
+            vertical = abs(dst_y - src_y)
+            climb_speed = max(1e-6, float(self._p.get("climb_speed_px", 60.0)))
+            dynamic = (
+                horizontal / speed + vertical / climb_speed
+            ) * factor + margin
+            return min(cap, max(base, dynamic))
+        return base
 
     @staticmethod
     def _travel_dir(step: RouteStep) -> int:

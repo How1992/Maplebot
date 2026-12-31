@@ -619,6 +619,44 @@ def anchor_minimap_prediction_ttl() -> str:
     return "短 TTL 内按小地图 Δwx/Δwy 预测；超 TTL/位移上限回 none；真实命中清零 anchor_lost_sec"
 
 
+def gate_player_self_overlap() -> str:
+    """角色自身/施法特效被误检为怪：中心落在脚底上方自身核心区时不可攻击。"""
+    profile = _profile()
+    profile["fusion"].update(
+        {
+            "self_overlap_half_width_px": 14.0,
+            "self_overlap_dy_min_px": 22.0,
+            "self_overlap_dy_max_px": 62.0,
+        }
+    )
+    fusion = MonsterFusion(profile=profile)
+    # 玩家脚底 (600,400)，误检框中心 (601,358)：dx=1, dy=42。
+    phantom = fusion.resolve(
+        _world(),
+        _packet([_monster(601.0, 358.0)], ts=10.0, yolo_feet=(600.0, 400.0)),
+    )
+    item = phantom.monsters[0]
+    if item["attackable"] or item["gate_reason"] != "player_self_overlap":
+        raise AssertionError(f"自身位置误检应判 player_self_overlap 不可攻击: {item}")
+    # 同高但离开角色身体核心区的真怪仍可攻击。
+    real = fusion.resolve(
+        _world(),
+        _packet([_monster(720.0, 358.0)], ts=10.0, yolo_feet=(600.0, 400.0)),
+    )
+    if not real.monsters[0]["attackable"]:
+        raise AssertionError(f"正常位置真怪不应被自身重叠门禁误伤: {real.monsters[0]}")
+    # 守卫即使与角色重合也不能被当作自身误检过滤。
+    guard_box = _monster(601.0, 358.0)
+    guard_box.update({"is_guard": True, "guard_key": "guard_test", "guard_priority": 1})
+    guard = fusion.resolve(
+        _world(),
+        _packet([guard_box], ts=10.0, yolo_feet=(600.0, 400.0)),
+    )
+    if not guard.monsters[0]["attackable"]:
+        raise AssertionError(f"守卫目标应跳过自身重叠门禁: {guard.monsters[0]}")
+    return "自身位置误检不可攻击；正常真怪与守卫不受影响"
+
+
 _OFFLINE_TESTS = (
     ("relative", relative_coords),
     ("side", side_classification),
@@ -629,6 +667,7 @@ _OFFLINE_TESTS = (
     ("gate_bridged", gate_bridged_frame),
     ("gate_extrapolated", gate_extrapolated),
     ("gate_dying", gate_dying_not_fresh),
+    ("gate_self_overlap", gate_player_self_overlap),
     ("gate_misses", gate_misses),
     ("gate_stale", gate_stale_observation),
     ("gate_no_vision", gate_without_vision),

@@ -14,13 +14,13 @@
     }
   },
   "vision": {
-    "mode": "debug",
+    "mode": "compact",
     "layers": {
       "attack_range": true,
       "monsters": true,
-      "yolo": true,
-      "cv": true,
-      "minimap": true
+      "yolo": false,
+      "cv": false,
+      "minimap": false
     }
   }
 }

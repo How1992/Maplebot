@@ -2964,6 +2964,35 @@ def cluster_max_walk_tp_cooldown_short() -> str:
     )
 
 
+def engagement_active_route_commitment() -> str:
+    """连续战斗承诺：施法锁/追怪与 AoE 预算内为真，预算耗尽或交还后为假。"""
+    combat = _combat()
+    if combat.engagement_active(0.0):
+        raise AssertionError("未出招/未追击/无动作锁时不应处于战斗承诺")
+    combat._cast_lock_until = 7.0  # noqa: SLF001
+    if not combat.engagement_active(6.9):
+        raise AssertionError("施法前摇锁内应视为战斗承诺")
+    if combat.engagement_active(7.1):
+        raise AssertionError("前摇锁过期且无近期出招应退出战斗承诺")
+    combat._cast_lock_until = 0.0  # noqa: SLF001
+    combat._chase_until = 5.0  # noqa: SLF001
+    if not combat.engagement_active(4.9):
+        raise AssertionError("追怪预算未耗尽时应视为战斗承诺")
+    if combat.engagement_active(5.1):
+        raise AssertionError("追怪预算耗尽后应允许巡路恢复")
+    combat._chase_until = 0.0  # noqa: SLF001
+    combat._aoe_until = 6.0  # noqa: SLF001
+    if not combat.engagement_active(5.9):
+        raise AssertionError("AoE 走位预算未耗尽时应视为战斗承诺")
+    if combat.engagement_active(6.1):
+        raise AssertionError("AoE 预算到期后应退出战斗承诺")
+    combat._aoe_until = 6.0  # noqa: SLF001
+    combat.release_control()
+    if combat.engagement_active(5.9):
+        raise AssertionError("交还 Patrol 后应清除 AoE/追怪瞬态承诺")
+    return "前摇锁/追怪预算/AoE 预算内为真；到期或交还后为假"
+
+
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
     ("dying_clue", dying_or_stale_does_not_refresh_clues),
@@ -3016,6 +3045,7 @@ _OFFLINE_TESTS = (
     ("hold", hold_attack_grace),
     ("chase", chase_moves_toward_target),
     ("chase_budget", chase_budget_exhausted),
+    ("engagement_active", engagement_active_route_commitment),
     ("aoe_stand", aoe_stand_scan),
     ("nav_reset", handover_resets_navigator),
     ("combat_reset", combat_reset_clears_state),

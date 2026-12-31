@@ -3772,6 +3772,250 @@ def drag_and_click_template_best_score_diagnostics() -> str:
     return "click_template/drag_item_drop 匹配失败记录 best_score、模板路径与 retries"
 
 
+def guard_template_miss_grace_and_kill_hold() -> str:
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from contracts import ObservationPacket, VisionView
+    from perception.vision import VisionAdapter
+
+    import brain.guard_handler as gh_mod
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        clear_grace_sec=0.2,
+        template_miss_grace_sec=4.0,
+        template_hold_min_yolo_score=0.7,
+        guards=[
+            dict(_profile()["guards"][0], strategy="kill_priority"),
+            dict(_profile()["guards"][1], strategy="kill_priority"),
+        ],
+    )
+    handler = GuardHandler(profile=profile)
+    guard = _guard("guard_heishan", track_id=5, dx=80.0)
+    engaged = handler.update(_world([guard]), 10.0)
+    if engaged.state != GuardState.ENGAGING_KILL or not handler.confirmed_guard_keys():
+        raise AssertionError(f"前置确认守卫失败: {engaged} / {handler.state}")
+
+    class _GraceRecognizer:
+        profile = {
+            "template_miss_grace_sec": 4.0,
+            "template_hold_min_yolo_score": 0.7,
+        }
+
+        def __init__(self, matches):
+            self.matches = list(matches)
+
+        def template_matches(self, frame, *, ts, frame_id, now):
+            del frame, ts, frame_id, now
+            return [dict(item) for item in self.matches]
+
+        def requires_template_confirmation(self, key: str) -> bool:
+            return str(key) == "guard_heishan"
+
+    def _yolo_packet(ts: float, cx: float = 680.0, cy: float = 370.0, score: float = 0.86):
+        packet = ObservationPacket(ts=float(ts), raw_wx=None, raw_wy=None)
+        packet.vision = VisionView(frame_id=1)
+        packet.monsters = [
+            {
+                "cls": 1,
+                "name": "黑山老妖",
+                "score": float(score),
+                "bbox": (cx - 20.0, cy - 30.0, cx + 20.0, cy + 30.0),
+                "cx": cx,
+                "cy": cy,
+                "w": 40.0,
+                "h": 60.0,
+                "obs_ts": float(ts),
+                "frame_id": 1,
+                "state": "live",
+                "is_guard": True,
+                "guard_key": "guard_heishan",
+                "guard_priority": 50,
+                "guard_source": "yolo",
+            }
+        ]
+        return packet
+
+    def _tpl(cx: float, cy: float, ts: float, score: float = 0.92) -> dict:
+        return {
+            "cls": -1,
+            "name": "黑山老妖",
+            "score": score,
+            "bbox": (cx - 15.0, cy - 20.0, cx + 15.0, cy + 20.0),
+            "cx": cx,
+            "cy": cy,
+            "w": 30.0,
+            "h": 40.0,
+            "obs_ts": ts,
+            "frame_id": 1,
+            "state": "live",
+            "is_guard": True,
+            "guard_key": "guard_heishan",
+            "guard_priority": 50,
+            "source": "guard_template",
+            "template_held": False,
+        }
+
+    def _adapter(recognizer, provider):
+        adapter = object.__new__(VisionAdapter)
+        adapter._guard_recognizer = recognizer  # noqa: SLF001
+        adapter._frame_id = 1  # noqa: SLF001
+        adapter._clock = lambda: 10.0  # noqa: SLF001
+        adapter._dual_confirm_log_at = {}  # noqa: SLF001
+        adapter._guard_template_hold_state = {}  # noqa: SLF001
+        adapter.set_confirmed_guard_provider(provider)
+        return adapter
+
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    rec = _GraceRecognizer([_tpl(680.0, 370.0, 10.1)])
+    adapter = _adapter(rec, handler.confirmed_guard_keys)
+    packet = _yolo_packet(10.1)
+    adapter._append_template_guards(packet, frame)  # noqa: SLF001
+    if len([m for m in packet.monsters if m.get("template_confirmed")]) != 1:
+        raise AssertionError(f"首次 YOLO+模板应确认守卫: {packet.monsters}")
+    # 2Hz 模板扫描连续漏检，但已 ENGAGING_KILL + YOLO 高分且位置连续：4s 宽限内
+    # 即使目标随镜头逐步移动累计超过单次门限也应滑动保持不断档（实机 miss 可达 3s+）。
+    rec.matches = []
+    for ts, cx in (
+        (10.5, 684.0),
+        (10.9, 672.0),
+        (11.3, 632.0),
+        (11.7, 592.0),
+        (12.1, 552.0),
+        (12.5, 512.0),
+        (12.9, 472.0),
+    ):
+        miss_packet = _yolo_packet(ts, cx=cx, score=0.81)
+        adapter._append_template_guards(miss_packet, frame)  # noqa: SLF001
+        guards = [m for m in miss_packet.monsters if m.get("is_guard")]
+        if len(guards) != 1 or not guards[0].get("template_grace"):
+            raise AssertionError(
+                f"已确认守卫在模板漏检宽限内必须保持: ts={ts} {miss_packet.monsters}"
+            )
+    # YOLO 位置跳变超动态门限：即使宽限内也不保持。
+    far_packet = _yolo_packet(13.3, cx=1000.0, score=0.9)
+    adapter._append_template_guards(far_packet, frame)  # noqa: SLF001
+    if any(m.get("is_guard") for m in far_packet.monsters):
+        raise AssertionError(f"位置不连续不得套用模板漏检宽限: {far_packet.monsters}")
+    # 模板与 YOLO 同时消失超过宽限后：YOLO 框被丢弃并进入 CLEARING/离开视野。
+    expired_packet = _yolo_packet(14.2, cx=472.0, score=0.86)
+    adapter._append_template_guards(expired_packet, frame)  # noqa: SLF001
+    if any(m.get("is_guard") for m in expired_packet.monsters):
+        raise AssertionError(f"超过模板漏检宽限应丢弃守卫框: {expired_packet.monsters}")
+    clearing = handler.update(_world([]), 14.3)
+    if clearing.state != GuardState.CLEARING:
+        raise AssertionError(f"双重消失后应进入 CLEARING: {clearing} / {handler.state}")
+    gone = handler.update(_world([]), 14.7)
+    if gone.state != GuardState.IDLE or handler._locked_identity is not None:  # noqa: SLF001
+        raise AssertionError(f"超宽限应收尾离开视野: {gone} / {handler.state}")
+    # 未确认（无锁定 guard_key）：单 YOLO 无模板仍必须丢弃，不误触发。
+    fresh_handler = GuardHandler(profile=profile)
+    rec2 = _GraceRecognizer([])
+    adapter2 = _adapter(rec2, fresh_handler.confirmed_guard_keys)
+    unconfirmed_packet = _yolo_packet(10.2, score=0.95)
+    adapter2._append_template_guards(unconfirmed_packet, frame)  # noqa: SLF001
+    if any(m.get("is_guard") for m in unconfirmed_packet.monsters):
+        raise AssertionError(
+            f"未确认状态单 YOLO 无模板仍应丢弃: {unconfirmed_packet.monsters}"
+        )
+
+    # 刚施法/out_of_range 短缺失：guard_kill_hold 内不得立即切跨平台追击。
+    class _PlannerStub:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def plan(self, world, target):
+            del world, target
+            self.calls += 1
+            return SimpleNamespace(steps=[SimpleNamespace(action="WALK")])
+
+    planner = _PlannerStub()
+    rt, handler2, _transport, _arbiter = _light_guard_runtime(
+        profile, planner=planner
+    )
+    rt._trace_combat = lambda *_args, **_kwargs: None
+    g = _guard("guard_shield", track_id=1, dx=80.0)
+    d0 = handler2.update(_world([g]), 0.0)
+    if d0.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"待测守卫未进入击杀: {d0} / {handler2.state}")
+    cast_decision = SimpleNamespace(
+        guard=d0,
+        combat=SimpleNamespace(active=True, reason="cast_lock", skill="群体治愈"),
+        request=None,
+        safety_request=None,
+        reason="guard:engage_kill:cast_lock",
+    )
+    rt._tick_guard(None, _world([g]), cast_decision, 0.1, 0.016)
+    short_decision = SimpleNamespace(
+        guard=d0,
+        combat=SimpleNamespace(active=False, reason="out_of_range", skill=None),
+        request=None,
+        safety_request=None,
+        reason="guard:engage_kill:out_of_range",
+    )
+    rt._tick_guard(None, _world([g]), short_decision, 0.7, 0.016)
+    if rt._guard_route_active or planner.calls:
+        raise AssertionError(
+            f"击杀原地保持窗内不应立即跨平台追击: active={rt._guard_route_active} "
+            f"calls={planner.calls}"
+        )
+    rt._tick_guard(None, _world([g]), short_decision, 1.2, 0.016)
+    if not rt._guard_route_active or planner.calls < 1:
+        raise AssertionError(
+            f"保持窗过期后仍应恢复正常追击: active={rt._guard_route_active} "
+            f"calls={planner.calls}"
+        )
+
+    # 主动消除完成日志计时口径：确认→移交时长而不是 0.0。
+    clear_profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        guards=[
+            dict(
+                _profile()["guards"][0],
+                strategy="kill_priority",
+                clear_before_kill=True,
+                post_clear_strategy="kill_priority",
+                clear_steps=[
+                    {
+                        "type": "press_key",
+                        "timeout_sec": 2.0,
+                        "key": "a",
+                        "press_sec": 0.08,
+                        "gap_sec": 0.25,
+                    }
+                ],
+            ),
+            _profile()["guards"][1],
+        ],
+    )
+    handler3 = GuardHandler(profile=clear_profile)
+    handler3.update(_world([g]), 10.0)
+    captured: list[tuple[str, dict]] = []
+    original_log = gh_mod._LOG.log_event
+
+    def _spy(level, source, event, **fields):
+        del level, source
+        captured.append((str(event), dict(fields)))
+        return None
+
+    gh_mod._LOG.log_event = _spy  # type: ignore[method-assign]
+    try:
+        handler3.mark_active_clear_done("guard_shield", 1, 13.5)
+    finally:
+        gh_mod._LOG.log_event = original_log  # type: ignore[method-assign]
+    done_logs = [fields for event, fields in captured if event == "守卫已消除"]
+    if not done_logs or abs(float(done_logs[0].get("elapsed_sec", 0.0)) - 3.5) > 0.02:
+        raise AssertionError(f"守卫已消除 elapsed_sec 口径错误: {done_logs}")
+    return (
+        "已确认守卫模板漏检宽限保持/过期收尾正确；未确认单 YOLO 仍丢弃；"
+        "击杀原地保持窗防抖生效；守卫已消除 elapsed_sec 按流程耗时记录"
+    )
+
+
 def guard_track_relink_and_active_clear_sync() -> str:
     from types import SimpleNamespace
 
@@ -3904,6 +4148,131 @@ def guard_track_relink_and_active_clear_sync() -> str:
     if gone2.state != GuardState.IDLE or handler._locked_identity is not None:
         raise AssertionError(f"超过宽限期应清锁收尾: {gone2} / {handler.state}")
     return "守卫换 track_id 续接不再刷离开/确认；主动消除同步新 track 并正常收尾"
+
+
+def guard_climb_continue_and_airborne_route() -> str:
+    """守卫在爬绳途中接管应继续完成 Navigator 步骤；追击路线在空中/挂绳阶段不得被清空。"""
+    from types import SimpleNamespace
+
+    from motion.navigator import NavResult
+
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        guards=[
+            dict(_profile()["guards"][0], strategy="kill_priority"),
+            _profile()["guards"][1],
+        ],
+    )
+
+    class _ClimbNav:
+        def __init__(self) -> None:
+            self.state = "EXEC"
+            self.plan = SimpleNamespace(steps=[SimpleNamespace(action="CLIMB_DOWN")])
+            self.step = SimpleNamespace(action="CLIMB_DOWN")
+            self.updates = 0
+            self._params = {"key_ttl_sec": 0.2}
+
+        def set_plan(self, plan) -> None:
+            self.plan = plan
+
+        def current_step(self):
+            return self.step if self.plan is not None else None
+
+        def update(self, world, dt, now=None):
+            del world, dt, now
+            self.updates += 1
+            return NavResult("EXEC", ("down",), 0, 1, reason="climb")
+
+        def launch_in_progress(self) -> bool:
+            return False
+
+        def reset_transient_state_on_resume(self, now) -> None:
+            del now
+            self.plan = None
+
+    class _Planner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def plan(self, world, target):
+            del world, target
+            self.calls += 1
+            return SimpleNamespace(steps=[SimpleNamespace(action="DROP")])
+
+    rt, handler, _transport, _arbiter = _light_guard_runtime(profile)
+    nav = _ClimbNav()
+    rt._navigator = nav
+    rt._trace_combat = lambda *_args, **_kwargs: None
+    guard = _guard("guard_shield", track_id=1, dx=80.0)
+    gd = handler.update(_world([guard]), 0.0)
+    if gd.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"待测守卫未进入击杀: {gd} / {handler.state}")
+    rope_world = SimpleNamespace(
+        wx=1000.0, wy=300.0, vx=0.0, vy=0.0, plat_id=None, rope_id=7
+    )
+    not_grounded = SimpleNamespace(
+        guard=gd,
+        combat=SimpleNamespace(active=False, reason="not_grounded", skill=None),
+        request=None,
+        safety_request=None,
+        reason="guard:engage_kill:not_grounded",
+    )
+    rt._navigator = nav
+    rt._tick_guard(None, rope_world, not_grounded, 1.0, 0.016)
+    if nav.updates != 1:
+        raise AssertionError(
+            f"守卫在爬绳/空中接管时应继续推进 Navigator 收尾: updates={nav.updates}"
+        )
+
+    # 已生成的跨平台追击路线在 DROP/JUMP 腾空帧必须保持并继续 update。
+    planner = _Planner()
+    rt._planner = planner
+    rt._planner_for = lambda _map_id: planner
+    rt._guard_route_active = False
+    rt._guard_route_kind = ""
+    rt._guard_escape_retry_until = 0.0
+    rt._guard_chase_replan_until = 0.0
+    rt._guard_kill_hold_until = 0.0
+    ground_world = SimpleNamespace(
+        wx=1000.0, wy=300.0, vx=0.0, vy=0.0, plat_id=1, rope_id=None
+    )
+    out_of_range = SimpleNamespace(
+        guard=gd,
+        combat=SimpleNamespace(active=False, reason="out_of_range", skill=None),
+        request=None,
+        safety_request=None,
+        reason="guard:engage_kill:out_of_range",
+    )
+    rt._tick_guard(None, ground_world, out_of_range, 2.0, 0.016)
+    if (
+        not rt._guard_route_active
+        or rt._guard_route_kind != "chase"
+        or planner.calls != 1
+        or nav.updates != 2
+    ):
+        raise AssertionError(
+            "应首次生成追击路线并推进 Navigator: "
+            f"active={rt._guard_route_active} kind={rt._guard_route_kind} "
+            f"plans={planner.calls} updates={nav.updates}"
+        )
+    nav.state = "EXEC"
+    midair_world = SimpleNamespace(
+        wx=1000.0, wy=330.0, vx=0.0, vy=140.0, plat_id=None, rope_id=None
+    )
+    rt._tick_guard(None, midair_world, not_grounded, 2.1, 0.016)
+    if (
+        not rt._guard_route_active
+        or rt._guard_route_kind != "chase"
+        or planner.calls != 1
+        or nav.updates != 3
+    ):
+        raise AssertionError(
+            "空中/下落帧不得清空并重规划已有追击路线: "
+            f"active={rt._guard_route_active} kind={rt._guard_route_kind} "
+            f"plans={planner.calls} updates={nav.updates}"
+        )
+    return "守卫接管爬绳继续 Navigator 收尾；追击路线腾空帧保持不中断、不重复规划"
 
 
 def guard_chase_replan_throttle() -> str:
@@ -4476,7 +4845,9 @@ TESTS = (
     ("guard_search_no_goal", guard_search_chase_no_goal_fast_exit),
     ("guard_drag_best_score", drag_and_click_template_best_score_diagnostics),
     ("guard_chase_throttle", guard_chase_replan_throttle),
+    ("guard_climb_air_route", guard_climb_continue_and_airborne_route),
     ("guard_dual_confirm", guard_yolo_template_dual_confirmation),
+    ("guard_template_grace", guard_template_miss_grace_and_kill_hold),
     ("guard_track_relink", guard_track_relink_and_active_clear_sync),
     ("unicode_template_path", unicode_template_path_matching),
     ("move_to_replan", move_to_replans_after_nav_failure),

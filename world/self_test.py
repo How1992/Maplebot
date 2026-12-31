@@ -473,13 +473,13 @@ def rope_debounce_and_snap() -> str:
 def rope_x_quantization_attach() -> str:
     """绳轴 x 估计有量化误差（约 11px）时仍应识别挂绳；站在锚定平台时平台优先。"""
     payload = _payload(((0, 0, 600, 0),), ladders=((300.0, 2.0, 300.0),))
-    # 梯子中段，x 估计偏离绳轴 11px（小地图 x 量化误差 + 区间卡尔曼不拉格心）。
+    # 梯子中段，x 估计偏离绳轴 18px（实测绳顶小地图 x 量化误差 + 区间卡尔曼不拉格心）。
     tracker = _tracker(payload)
-    off_x = 300.0 - 11.0
+    off_x = 300.0 - 18.0
     for _ in range(2):
         attached = tracker.resolve(_state(off_x, 150.0))
     if attached.rope_id != 0 or abs(attached.wx - 300.0) > 1e-9:
-        raise AssertionError(f"偏离绳轴 11px 仍应挂绳并锁绳轴，实际 {attached}")
+        raise AssertionError(f"偏离绳轴 18px 仍应挂绳并锁绳轴，实际 {attached}")
     # 已站上平台时，同一 x 偏差走过绳端锚点不能被绳梯抢走归属。
     tracker2 = _tracker(payload)
     for _ in range(3):
@@ -490,7 +490,7 @@ def rope_x_quantization_attach() -> str:
         still = tracker2.resolve(_state(off_x, 10.0))
     if still.plat_id != 0 or still.rope_id is not None:
         raise AssertionError(f"绳端容差内不应被绳梯抢走，实际 {still}")
-    return "x 偏差 11px 仍能挂绳锁绳轴；绳端容差内平台优先不被抢归属"
+    return "x 偏差 18px 仍能挂绳锁绳轴；绳端容差内平台优先不被抢归属"
 
 
 def rope_top_anchor_stays_on_platform() -> str:

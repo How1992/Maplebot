@@ -135,6 +135,9 @@ class VisionAdapter:
         self._player_anchor_ts = 0.0
         # 双确认诊断日志限频：按 guard_key + confirmed 状态每秒最多一条。
         self._dual_confirm_log_at: dict[str, float] = {}
+        # 已确认守卫（GuardHandler ENGAGING_KILL/CLEARING 宽限期）的模板漏检保持宽限。
+        self._confirmed_guard_provider = None
+        self._guard_template_hold_state: dict[str, dict] = {}
 
         self._frame_id = 0
         self._epoch = 0
@@ -167,6 +170,29 @@ class VisionAdapter:
     @property
     def guard_recognizer(self) -> GuardRecognizer | None:
         return self._guard_recognizer
+
+    def set_confirmed_guard_provider(self, provider) -> None:
+        """注入 GuardHandler.confirmed_guard_keys 只读回调，用于已确认守卫的模板漏检保持。"""
+        self._confirmed_guard_provider = provider if callable(provider) else None
+
+    def _confirmed_guard_keys(self) -> set[str]:
+        provider = getattr(self, "_confirmed_guard_provider", None)
+        if not callable(provider):
+            return set()
+        try:
+            return {str(key) for key in (provider() or ()) if str(key or "")}
+        except Exception:
+            return set()
+
+    def _guard_profile_value(self, key: str, default: float) -> float:
+        recognizer = getattr(self, "_guard_recognizer", None)
+        profile = getattr(recognizer, "profile", None) if recognizer is not None else None
+        if isinstance(profile, dict) and key in profile:
+            try:
+                return float(profile[key])
+            except (TypeError, ValueError):
+                return default
+        return default
 
     def reload_guard_profile(
         self,
@@ -215,6 +241,9 @@ class VisionAdapter:
         # 切图/瞬移后上一帧主角色位置不再可信：就近门禁必须重新锚定。
         self._player_anchor = None
         self._player_anchor_ts = 0.0
+        hold_state = getattr(self, "_guard_template_hold_state", None)
+        if isinstance(hold_state, dict):
+            hold_state.clear()
 
     # ---- 每帧观测（视觉线程） -------------------------------------------
 
@@ -440,6 +469,51 @@ class VisionAdapter:
         except (TypeError, ValueError, IndexError):
             return False
 
+    @staticmethod
+    def _guard_position_continuous(item: dict, previous: dict) -> bool:
+        """YOLO 框与上一已确认位置是否连续（按目标尺寸动态门限，上限 180px）。"""
+        try:
+            cx = float(item.get("cx", 0.0))
+            cy = float(item.get("cy", 0.0))
+            px = float(previous.get("cx", cx))
+            py = float(previous.get("cy", cy))
+            bbox = item.get("bbox")
+            if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+                bw = abs(float(bbox[2]) - float(bbox[0]))
+                bh = abs(float(bbox[3]) - float(bbox[1]))
+            else:
+                bw = abs(float(item.get("w", 0.0) or 0.0))
+                bh = abs(float(item.get("h", 0.0) or 0.0))
+            pw = abs(float(previous.get("w", 0.0) or 0.0))
+            ph = abs(float(previous.get("h", 0.0) or 0.0))
+            span = max(bw, bh, pw, ph, 80.0)
+            limit = max(64.0, min(180.0, 0.8 * span))
+            return math.hypot(cx - px, cy - py) <= limit + 1e-9
+        except (TypeError, ValueError, IndexError):
+            return False
+
+    @staticmethod
+    def _guard_item_geometry(item: dict) -> tuple[float, float, float, float]:
+        try:
+            cx = float(item.get("cx", 0.0))
+            cy = float(item.get("cy", 0.0))
+        except (TypeError, ValueError):
+            cx = cy = 0.0
+        bbox = item.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+            try:
+                w = abs(float(bbox[2]) - float(bbox[0]))
+                h = abs(float(bbox[3]) - float(bbox[1]))
+                return cx, cy, w, h
+            except (TypeError, ValueError):
+                pass
+        try:
+            w = abs(float(item.get("w", 0.0) or 0.0))
+            h = abs(float(item.get("h", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            w = h = 0.0
+        return cx, cy, w, h
+
     def _log_dual_confirm(
         self,
         *,
@@ -448,6 +522,7 @@ class VisionAdapter:
         template_score: float | None,
         template_held: bool,
         confirmed: bool,
+        template_grace: bool = False,
     ) -> None:
         """限频记录双确认命中详情，便于复核真守卫漏检/误检。"""
         clock = getattr(self, "_clock", None)
@@ -477,6 +552,7 @@ class VisionAdapter:
                 yolo_score=yolo_value,
                 template_score=template_value,
                 template_held=bool(template_held),
+                template_grace=bool(template_grace),
                 confirmed=bool(confirmed),
             )
         except Exception:
@@ -500,6 +576,17 @@ class VisionAdapter:
         existing = list(packet.monsters or [])
         kept: list[dict] = []
         changed = False
+        confirmed_keys = self._confirmed_guard_keys()
+        grace_sec = max(
+            0.0, self._guard_profile_value("template_miss_grace_sec", 4.0)
+        )
+        min_yolo_score = self._guard_profile_value(
+            "template_hold_min_yolo_score", 0.7
+        )
+        hold_state = getattr(self, "_guard_template_hold_state", None)
+        if not isinstance(hold_state, dict):
+            hold_state = {}
+            self._guard_template_hold_state = hold_state
         for item in existing:
             if not isinstance(item, dict):
                 kept.append(item)
@@ -532,28 +619,95 @@ class VisionAdapter:
                     )
                     if matched is None:
                         best = max(same_key, key=_match_score) if same_key else None
+                        allow_grace = False
+                        grace_age = 0.0
+                        try:
+                            yolo_score = float(item.get("score", 0.0) or 0.0)
+                        except (TypeError, ValueError):
+                            yolo_score = 0.0
+                        previous = hold_state.get(key)
+                        if (
+                            key in confirmed_keys
+                            and grace_sec > 0.0
+                            and yolo_score >= min_yolo_score - 1e-9
+                            and isinstance(previous, dict)
+                        ):
+                            try:
+                                grace_age = float(packet.ts) - float(
+                                    previous.get("ts", float("-inf"))
+                                )
+                            except (TypeError, ValueError):
+                                grace_age = float("inf")
+                            if (
+                                0.0 <= grace_age <= grace_sec + 1e-9
+                                and self._guard_position_continuous(item, previous)
+                            ):
+                                allow_grace = True
+                        if allow_grace:
+                            self._log_dual_confirm(
+                                guard_key=key,
+                                yolo_score=item.get("score"),
+                                template_score=(best or {}).get("score"),
+                                template_held=bool(
+                                    (best or {}).get("template_held", False)
+                                ),
+                                confirmed=True,
+                                template_grace=True,
+                            )
+                            item = dict(
+                                item,
+                                template_confirmed=True,
+                                template_grace=True,
+                                template_miss_grace_sec=round(grace_age, 2),
+                            )
+                            # 宽限保持期间按当前帧位置滚动连续基准（保留首次确认时间戳
+                            # 以限制总宽限时长），避免镜头/走位移动在长宽限内误判跳变。
+                            cx, cy, width, height = self._guard_item_geometry(item)
+                            hold_state[key] = {
+                                "ts": previous.get("ts", float("-inf")),
+                                "cx": cx,
+                                "cy": cy,
+                                "w": width,
+                                "h": height,
+                            }
+                            changed = True
+                        else:
+                            self._log_dual_confirm(
+                                guard_key=key,
+                                yolo_score=item.get("score"),
+                                template_score=(best or {}).get("score"),
+                                template_held=bool(
+                                    (best or {}).get("template_held", False)
+                                ),
+                                confirmed=False,
+                            )
+                            # 首次确认或宽限已过期：YOLO 单独命中必须丢弃，防误触发。
+                            changed = True
+                            continue
+                    else:
                         self._log_dual_confirm(
                             guard_key=key,
                             yolo_score=item.get("score"),
-                            template_score=(best or {}).get("score"),
-                            template_held=bool(
-                                (best or {}).get("template_held", False)
-                            ),
-                            confirmed=False,
+                            template_score=matched.get("score"),
+                            template_held=bool(matched.get("template_held", False)),
+                            confirmed=True,
                         )
-                        # YOLO 单独命中黑山老妖等双确认规则：没有同目标模板确认时丢弃，
-                        # 避免单个类别误检直接触发主动消除流程。
+                        item = dict(item, template_confirmed=True)
                         changed = True
-                        continue
-                    self._log_dual_confirm(
-                        guard_key=key,
-                        yolo_score=item.get("score"),
-                        template_score=matched.get("score"),
-                        template_held=bool(matched.get("template_held", False)),
-                        confirmed=True,
-                    )
-                    item = dict(item, template_confirmed=True)
-                    changed = True
+                        try:
+                            confirmed_at = float(
+                                matched.get("obs_ts", packet.ts) or packet.ts
+                            )
+                        except (TypeError, ValueError):
+                            confirmed_at = float(packet.ts)
+                        cx, cy, width, height = self._guard_item_geometry(item)
+                        hold_state[key] = {
+                            "ts": confirmed_at,
+                            "cx": cx,
+                            "cy": cy,
+                            "w": width,
+                            "h": height,
+                        }
             kept.append(item)
         if changed:
             packet.monsters = kept

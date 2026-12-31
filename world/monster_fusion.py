@@ -222,6 +222,24 @@ class MonsterFusion:
         self._last_real_anchor_ts: float | None = None
         self._anchor_lost_sec = 0.0
         self._anchor_source = "none"
+        # 自身角色/技能特效被怪物模型误检：检测框中心落在角色脚底上方自身身高核心区
+        # （dx 极窄、dy≈角色中心高度）时禁止攻击，避免清完怪后对着自己原地空挥。
+        # 三个键缺省为 0 = 关闭，保持旧配置兼容。
+        self._self_half_width = max(
+            0.0, float(fusion.get("self_overlap_half_width_px", 0.0) or 0.0)
+        )
+        self._self_dy_min = float(fusion.get("self_overlap_dy_min_px", 0.0) or 0.0)
+        self._self_dy_max = float(fusion.get("self_overlap_dy_max_px", 0.0) or 0.0)
+        self._self_overlap_enabled = bool(
+            self._self_half_width > 0.0 and self._self_dy_max > self._self_dy_min
+        )
+
+    def reset_anchor_tracking(self) -> None:
+        """暂停/急停/换图/接管恢复后清空锚点时间轴，避免恢复首帧累计暂停时长。"""
+        self._retained_anchor = None
+        self._last_real_anchor_ts = None
+        self._anchor_lost_sec = 0.0
+        self._anchor_source = "none"
 
     # ---- 每帧融合 -------------------------------------------------------
 
@@ -546,6 +564,16 @@ class MonsterFusion:
         if usable and not reason and state in ("dying", "dead"):
             # 五-2：死亡怪物只渲染/消散，不吸引单体或 AoE 技能。
             reason = "dying"
+        if (
+            usable
+            and not reason
+            and not is_guard
+            and self._self_overlap_enabled
+            and abs(dx) <= self._self_half_width
+            and self._self_dy_min <= dy <= self._self_dy_max
+        ):
+            # 角色自身/施法特效误检为怪：中心几乎与角色脚底重合且高度等于角色自身中心。
+            reason = "player_self_overlap"
         if usable and not reason and obs_age > self._max_age:
             reason = "stale_observation"
         if usable and not reason and misses > self._max_misses:

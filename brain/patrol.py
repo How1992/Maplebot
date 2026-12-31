@@ -74,6 +74,11 @@ def _parse_hotspot(section: dict | None) -> dict:
         "count_weight": float(section["count_weight"]),
         "distance_weight": max(0.0, float(section["distance_weight"])),
         "switch_margin": max(0.0, float(section["switch_margin"])),
+        # 可选：热点改选的最大位移距离（0=不限制）；防止已走到平台远端后
+        # 被另一侧新刷的怪簇吸回去跨半个平台折返。
+        "max_switch_distance_px": max(
+            0.0, float(section.get("max_switch_distance_px", 0.0))
+        ),
         "skip_cooldown_sec": max(0.0, float(section["skip_cooldown_sec"])),
         "target_names": tuple(str(item) for item in (section.get("target_names") or ())),
     }
@@ -703,8 +708,14 @@ class Patrol:
         self,
         scores: dict[int, tuple[float, int, float]],
         exclude: int | None = None,
+        max_distance_px: float = 0.0,
     ) -> int | None:
-        candidates = [idx for idx in scores if idx != exclude]
+        limit = max(0.0, float(max_distance_px or 0.0))
+        candidates = [
+            idx
+            for idx in scores
+            if idx != exclude and (limit <= 0.0 or scores[idx][2] <= limit + 1e-9)
+        ]
         if not candidates:
             return None
         return max(
@@ -933,11 +944,32 @@ class Patrol:
                 and not self._combat_recently_engaged(float(now))
             ):
                 scores = self._score_hotspots(world, float(now))
-                best = self._pick_hotspot(scores)
+                best = self._pick_hotspot(
+                    scores,
+                    max_distance_px=float(
+                        self._hotspot.get("max_switch_distance_px", 0.0)
+                    ),
+                )
                 if best is not None and best != self._index:
                     current = scores.get(self._index)
                     margin = float(self._hotspot["switch_margin"])
-                    if current is None or scores[best][0] >= current[0] + margin:
+                    best_wp = self._waypoints[best]
+                    current_plat_live = bool(
+                        self._platform_alive_items(world, waypoint)
+                        if waypoint.plat_id is not None
+                        and world.plat_id is not None
+                        and int(waypoint.plat_id) == int(world.plat_id)
+                        else self.has_nearby_live_monster(world)
+                    )
+                    cross_platform_switch = bool(
+                        best_wp.plat_id is not None
+                        and world.plat_id is not None
+                        and int(best_wp.plat_id) != int(world.plat_id)
+                    )
+                    # 当前平台仍有可见活怪时，不因另一层热点分更高就把航点切走。
+                    if not (current_plat_live and cross_platform_switch) and (
+                        current is None or scores[best][0] >= current[0] + margin
+                    ):
                         self._index = best
                         self._last_hotspot_reason = f"switch:count={scores[best][1]}"
                         return PatrolDecision(
@@ -968,9 +1000,10 @@ class Patrol:
             or (self._clear_hard_max > 0.0 and hard_elapsed >= self._clear_hard_max - 1e-9)
         )
         if not same_platform_next:
-            if live_monsters and not force_advance:
-                # 已进入热区但下一步要离台且怪还没清完：保持 dwell 并清空防抖起点；
-                # 清怪后重新起算离台确认窗（最大等待计时 _zone_since 不重置）。
+            if (live_monsters or engaged_now) and not force_advance:
+                # 已进入热区但下一步要离台：仍有存活怪，或刚真实出招仍处于战斗宽限窗
+                # （目标可能闪白/受击漏检）时保持 dwell 并清空防抖起点；
+                # 清怪并安静一段时间后重新起算离台确认窗（最大等待计时 _zone_since 不重置）。
                 self._dwell_since = None
                 self._clear_since = None
                 return PatrolDecision(waypoint, self._index, reason="dwell")
@@ -987,8 +1020,9 @@ class Patrol:
             if (
                 flashing_near
                 or (self._same_platform_clear_guard and live_monsters)
+                or engaged_now
             ) and not force_advance:
-                # 同平台扫点但附近有存活/刚受击闪白漏检中的目标：先短暂停留清怪，
+                # 同平台扫点但仍有存活/刚受击闪白漏检/战斗仍在进行：先短暂停留清怪，
                 # 达到 platform_clear_max_wait_sec 上限后由 force_advance 强制推进。
                 self._dwell_since = None
                 self._clear_since = None
@@ -1023,9 +1057,63 @@ class Patrol:
         self._clear_activity_at = None
         self._last_live_count = 0
         self._consecutive_skip = 0
+        if force_advance and live_monsters and waypoint.plat_id is not None:
+            # 平台清怪等待超时但仍有存活怪时：若顺序下一航点会离开当前平台，
+            # 优先转到同平台内更靠近剩余活怪的航点继续清怪，避免把没死的怪丢下
+            # 直接跨层去下一个平台。
+            next_index = (self._index + 1) % len(self._waypoints)
+            next_wp = self._waypoints[next_index]
+            cross_platform = (
+                next_wp.plat_id is not None
+                and int(next_wp.plat_id) != int(waypoint.plat_id)
+            )
+            if cross_platform:
+                monster_xs: list[float] = []
+                for item in alive_items:
+                    try:
+                        monster_xs.append(float(world.wx) + float(item.get("dx", 0.0)))
+                    except (TypeError, ValueError):
+                        continue
+                target_x = (
+                    min(monster_xs, key=lambda value: abs(value - float(world.wx)))
+                    if monster_xs
+                    else float(world.wx)
+                )
+                nearest_live_dist = (
+                    abs(target_x - float(world.wx))
+                    if monster_xs
+                    else float("inf")
+                )
+                same_candidates: list[tuple[float, int]] = []
+                # 仅当剩余活怪仍在本地清怪半径内才改走同平台航点；远端另一侧
+                # 新刷出的落单怪不值得横穿平台折返（防止长平台被反复拖住）。
+                if nearest_live_dist <= float(self._clear_radius) + 1e-9:
+                    for idx, wp in enumerate(self._waypoints):
+                        if idx == self._index or wp.plat_id is None:
+                            continue
+                        if int(wp.plat_id) != int(waypoint.plat_id):
+                            continue
+                        if self._blocked_until.get(idx, 0.0) > now:
+                            continue
+                        same_candidates.append((abs(float(wp.x) - target_x), idx))
+                if same_candidates:
+                    self._index = min(same_candidates)[1]
+                    self._last_hotspot_reason = "force_clear_same_platform"
+                    return PatrolDecision(
+                        self.current,
+                        self._index,
+                        arrived=True,
+                        reason="arrived_same_platform_clear",
+                    )
         if self.hotspot_enabled and allow_hotspot:
             scores = self._score_hotspots(world, float(now))
-            next_idx = self._pick_hotspot(scores, exclude=self._index)
+            next_idx = self._pick_hotspot(
+                scores,
+                exclude=self._index,
+                max_distance_px=float(
+                    self._hotspot.get("max_switch_distance_px", 0.0)
+                ),
+            )
             if next_idx is not None:
                 self._index = next_idx
                 self._last_hotspot_reason = f"next:count={scores[next_idx][1]}"
@@ -1056,7 +1144,12 @@ class Patrol:
                 if self._last_world is not None
                 else {}
             )
-            next_idx = self._pick_hotspot(scores)
+            next_idx = self._pick_hotspot(
+                scores,
+                max_distance_px=float(
+                    self._hotspot.get("max_switch_distance_px", 0.0)
+                ),
+            )
             if next_idx is None:
                 next_idx = self._next_unblocked_index(self._index, now)
             self._consecutive_skip = 0

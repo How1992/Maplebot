@@ -888,6 +888,50 @@ def planner_approach_cost() -> str:
     return "站在 195 选近端 src=190；站在 5 选近端 src=10"
 
 
+def planner_rope_variant_failure_fallback() -> str:
+    """同一根绳左右两条起跳变体：单侧失败后应切换另一侧起跳点，不能反复选坏边。"""
+    from planner.map_compiler import CompiledEdge, CompiledMap, CompiledPlatform
+    from planner.path_planner import PathPlanner
+
+    def platform(pid: int, x: float, y: float) -> CompiledPlatform:
+        return CompiledPlatform(
+            plat_id=pid, role="main", decor_reason="",
+            segments=((x, y, x + 400.0, y),), x_min=x, x_max=x + 400.0, y_min=y, y_max=y,
+        )
+
+    def edge(sx: float, cost: float, takeoff: tuple[float, float]) -> CompiledEdge:
+        return CompiledEdge(
+            action="ROPE_GRAB", src_plat_id=0, dst_plat_id=1,
+            src_x=sx, src_y=0.0, dst_x=180.0, dst_y=-300.0,
+            takeoff_range=takeoff, land_x_range=(170.0, 190.0),
+            launch_span=abs(180.0 - sx), rope_id=3, is_static=False, cost=cost,
+        )
+
+    compiled = CompiledMap(
+        map_id=1,
+        map_name="rope-variant",
+        platforms=(platform(0, 0.0, 0.0), platform(1, 0.0, -300.0)),
+        ropes=(),
+        edges=(
+            edge(10.0, 102.0, (0.0, 20.0)),
+            edge(190.0, 100.0, (180.0, 200.0)),
+        ),
+        params={},
+    )
+    planner = PathPlanner(compiled)
+    world = _state(100.0, 0.0, 0)
+    plan = planner.plan(world, (180.0, -300.0), 1)
+    if not plan.steps or abs(plan.steps[0].src_x - 190.0) > 1e-6:
+        raise AssertionError(f"基线应选较便宜的右变体 src_x=190: {plan.steps}")
+    planner.note_failure(plan.steps[0])
+    switched = planner.plan(world, (180.0, -300.0), 1)
+    if not switched.steps or abs(switched.steps[0].src_x - 10.0) > 1e-6:
+        raise AssertionError(
+            f"右侧起跳变体失败后应切换左侧变体 src_x=10: {switched.steps}"
+        )
+    return "同绳左右起跳变体按 src_x 独立计失败；右变体失败后立即切左变体"
+
+
 def planner_climb_preference() -> str:
     """代价几乎相同时优先少爬绳（次级排序键必须真的能从 best 里生效）。"""
     from planner.map_compiler import CompiledEdge, CompiledMap, CompiledPlatform
@@ -2118,6 +2162,7 @@ _TESTS = (
     ("plan_stall_penalty", planner_stall_failure_prompt_penalty),
     ("plan_climb_pref", planner_climb_preference),
     ("plan_approach", planner_approach_cost),
+    ("plan_rope_variant", planner_rope_variant_failure_fallback),
     ("plan_contract", planner_contract),
     ("cache_signature", cache_signature),
     ("cache_levels", cache_three_levels),

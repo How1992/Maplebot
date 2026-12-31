@@ -99,6 +99,7 @@ def load_combat_params(path: Path | str | None = None) -> dict:
     for key in (
         "chase_dy_min_px",
         "chase_dy_max_px",
+        "stationary_chase_range_px",
         "attack_recovery_sec",
         "edge_knockback_margin_px",
         "edge_guard_oneshot_max_px",
@@ -616,6 +617,25 @@ class Combat:
             float(self._last_cast_lock_sec) + float(self._hold_post_lock_sec),
         )
         return (float(now) - last_attack) <= extended + 1e-9
+
+    def engagement_active(self, now: float) -> bool:
+        """当前是否处于应优先清怪的连续战斗承诺窗口。
+
+        组合根在跨平台离台路线上用它判断是否继续让 Combat 先清怪：
+        - 前摇/瞬移动作锁或近期真实出招（含目标闪白宽限）；
+        - 追怪/AoE 走位/聚怪预算尚未耗尽。
+        追怪预算耗尽、进入放弃冷却或交还后由 release_control 清空，返回 False，
+        让路线恢复推进，避免无上限死追。
+        """
+        if self.recently_engaged(now) or self.active_action_lock(now):
+            return True
+        if self._chase_until > 0.0 and float(now) <= self._chase_until + 1e-9:
+            return True
+        if self._aoe_until > 0.0 and float(now) <= self._aoe_until + 1e-9:
+            return True
+        if self._cluster_until > 0.0 and float(now) <= self._cluster_until + 1e-9:
+            return True
+        return False
 
     def teleport_cooldown_remaining(self, now: float) -> float:
         """瞬移物理冷却剩余秒数（供组合根与 Navigator 同步，避免交还后白按）。"""
@@ -1551,7 +1571,16 @@ class Combat:
             chosen = min(attackable, key=lambda t: t.distance)
             self._chase_track_id = chosen.track_id
             self._chase_hold_until = now + self._p["chase_hold_sec"]
-        if chosen.distance > self._p["chase_range_px"]:
+        chase_limit = float(self._p["chase_range_px"])
+        if not self._traveling:
+            # 驻点清怪（Patrol 原地等待清怪时）：同平台范围已由 bounds 限制，
+            # 允许追击比行进途中更远的目标，避免 320px 外的残怪导致原地空等
+            # 3.5s 后被迫离台。
+            chase_limit = max(
+                chase_limit,
+                float(self._p.get("stationary_chase_range_px", chase_limit) or chase_limit),
+            )
+        if chosen.distance > chase_limit:
             return None
         if self._chase_until <= 0.0:
             self._chase_until = now + self._p["chase_budget_sec"]
