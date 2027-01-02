@@ -6,7 +6,7 @@
   "max_engage_sec": 18.0,
   "cooldown_after_timeout_sec": 4.0,
   "template_scan_hz": 1.0,
-  "template_threshold": 0.8,
+  "template_threshold": 0.7,
   "template_miss_grace_sec": 4.0,
   "template_hold_min_yolo_score": 0.7,
   "kill_hold_sec": 1.0,
@@ -25,6 +25,7 @@
     "gap_sec": 0.25,
     "cooldown_sec": 15.0,
     "active_clear_retry_cooldown_sec": 15.0,
+    "active_clear_key_reset_absent_sec": 600.0,
     "workflow": {
       "enabled": false,
       "targets_by_map": {},
@@ -110,7 +111,7 @@
             },
             "211041400": {
               "target_plat_id": 2,
-              "target_x": 800.67,
+              "target_x": 784.64,
               "target_y": -386.0,
               "arrive_tol_px": 18.0
             }
@@ -161,18 +162,18 @@
         },
         {
           "type": "wait",
-          "duration_sec": 5.0
+          "duration_sec": 6.0
         },
         {
           "type": "attack_until_gone",
-          "timeout_sec": 10.0,
+          "timeout_sec": 15.0,
           "attack_key": "n",
           "target_template": "assets/heishan/箱子.png",
-          "threshold": 0.55,
-          "missing_frames": 10,
+          "threshold": 0.6,
+          "missing_frames": 15,
           "missing_confirm_sec": 2.0,
           "on_timeout": "handover",
-          "press_sec": 0.5,
+          "press_sec": 0.29,
           "gap_sec": 0.25
         }
       ]

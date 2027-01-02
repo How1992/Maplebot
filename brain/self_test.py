@@ -1633,19 +1633,35 @@ def runtime_map_switch_waypoints() -> str:
             raise AssertionError(f"地图 1 旧计划应向 x=-500 左走，实际按键={transport.pressed}")
         engine.snapshot = _snapshot(_world(10.0), map_id=2)
         engine.pulse()
+        # 换图即停手：运行中从地图 1 切到 2，必须先软停手（不自动在新图继续跑），
+        # 但新图航点/规划器要立刻切换到位、旧计划清空、按键全松。
+        if not runtime.paused or runtime.last_pause_reason != "map_changed":
+            raise AssertionError(
+                f"运行中换图应软停手(map_changed): paused={runtime.paused} "
+                f"reason={runtime.last_pause_reason}"
+            )
         if len(runtime.patrol.waypoints) != 2:
             raise AssertionError(f"换到地图 2 后应有 2 个航点，实际 {len(runtime.patrol.waypoints)}")
         if runtime.patrol.index != 0:
             raise AssertionError("换图后航点索引应归零")
         if runtime._engine_map_id != 2:  # noqa: SLF001
             raise AssertionError(f"换图后 runtime map_id 应为 2，实际 {runtime._engine_map_id}")  # noqa: SLF001
-        if runtime.navigator.plan is old_plan:
-            raise AssertionError("换图后不得继续沿用旧地图 RoutePlan")
+        if runtime.navigator.plan is not None or runtime.navigator.plan is old_plan:
+            raise AssertionError("换图后必须清空旧地图 RoutePlan，停手期间也不得保留")
         if runtime._planner is None or int(runtime._planner.map_id) != 2:  # noqa: SLF001
             raise AssertionError("换图后应重建新地图 PathPlanner")
+        if transport.pressed:
+            raise AssertionError(f"换图停手后不得残留按键: {transport.pressed}")
+        # 人工点“恢复运行”后，才按新地图航点继续（右走），且不得残跑旧计划（左走）。
+        runtime.resume()
+        engine.pulse()
+        if runtime.paused:
+            raise AssertionError(
+                f"恢复运行后不应仍处于停手: reason={runtime.last_pause_reason}"
+            )
         if "right" not in transport.pressed or "left" in transport.pressed:
             raise AssertionError(
-                f"换图后应立即执行新地图路线（右走），不得残跑旧计划（左走）: {transport.pressed}"
+                f"恢复运行后应按新地图路线右走，不得残跑旧计划（左走）: {transport.pressed}"
             )
         # 新地图快照尚未 ready 时也必须清空旧计划并切到新 map_id，不能继续旧图导航。
         engine.snapshot = _snapshot(_world(10.0), ready=False, map_id=3)
@@ -1655,7 +1671,10 @@ def runtime_map_switch_waypoints() -> str:
         if runtime.navigator.plan is not None:
             raise AssertionError("切到未 ready 的新地图时必须清空旧 RoutePlan")
         runtime.stop()
-    return "地图 1→1 航点/旧计划左走；切地图 2→2 航点/索引归零/旧计划清空并立即改右走；未 ready 新图也立刻清旧计划"
+    return (
+        "地图 1→1 航点/旧计划左走；切地图 2→软停手(map_changed)/2 航点/索引归零/旧计划清空/按键全松，"
+        "恢复运行后改右走；未 ready 新图也立刻切 map_id 并清旧计划"
+    )
 
 
 def runtime_route_failure_skips_waypoint() -> str:
@@ -2497,6 +2516,72 @@ def module_purity() -> str:
     return f"modules={checked}，无硬件/截图/跨层依赖"
 
 
+def runtime_map_change_paused_resume_absorb() -> str:
+    """换图停手只在运行中生效：停手后不自动恢复；待命期间换图，恢复运行后直接按新图开工。"""
+    import json
+
+    engine = _FakeEngine()
+    transport = _RecorderTransport()
+    service = InputService(transport)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "waypoints.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "maps": {
+                        "1": {"waypoints": [{"x": -500, "plat_id": 0}]},
+                        "2": {"waypoints": [{"x": 200, "plat_id": 0}]},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        runtime = BotRuntime(
+            engine,
+            service,
+            patrol=Patrol(map_id=1, waypoint_path=path),
+            planner_factory=lambda map_id: PathPlanner(_simple_compiled(map_id)),
+            waypoint_path=path,
+            enable_hotkey=False,
+        )
+        runtime.start()
+        engine.snapshot = _snapshot(_world(10.0), map_id=1)
+        engine.pulse()
+        # 运行中换图：软停手(map_changed)，后续多帧保持停手、不得自动恢复或在 2 号图空跑
+        engine.snapshot = _snapshot(_world(10.0), map_id=2)
+        engine.pulse()
+        if not runtime.paused or runtime.last_pause_reason != "map_changed":
+            raise AssertionError(
+                f"运行中换图应停手 map_changed: paused={runtime.paused} "
+                f"reason={runtime.last_pause_reason}"
+            )
+        for _ in range(3):
+            engine.pulse()
+        if not runtime.paused or runtime.last_pause_reason != "map_changed":
+            raise AssertionError(
+                f"换图停手后不得自动恢复: paused={runtime.paused} reason={runtime.last_pause_reason}"
+            )
+        # 待命期间换图（人工把角色带去别的图）→ 点恢复运行：以当前地图为起点直接开工
+        runtime.standby()
+        engine.snapshot = _snapshot(_world(10.0), map_id=1)
+        engine.pulse()
+        runtime.resume()
+        engine.pulse()
+        if runtime.paused:
+            raise AssertionError(
+                f"待命期间换图后恢复运行不应再被停手: {runtime.last_pause_reason}"
+            )
+        if runtime._engine_map_id != 1 or len(runtime.patrol.waypoints) != 1:  # noqa: SLF001
+            raise AssertionError(
+                f"恢复运行后应切到当前地图 1 及其航点: map={runtime._engine_map_id} "
+                f"waypoints={len(runtime.patrol.waypoints)}"
+            )
+        if "left" not in transport.pressed or "right" in transport.pressed:
+            raise AssertionError(f"恢复运行后应按当前地图航点左走: {transport.pressed}")
+        runtime.stop()
+    return "运行中换图停手(map_changed)且不自动恢复；待命期间换图后恢复运行直接按新图开工"
+
+
 def runtime_cross_map_patrol_degradation() -> str:
     """跨图巡逻泛化：手写航点图 / spawn_profile 自动航点图 / 无数据地图（no_waypoint 软停手）均零异常。"""
     import json
@@ -2562,13 +2647,20 @@ def runtime_cross_map_patrol_degradation() -> str:
                 raise AssertionError(
                     f"地图1 应加载 2 个手写航点，实际 {len(runtime.patrol.waypoints)}"
                 )
-            # 地图2：多层落差图，换图自动切换航点
+            # 地图2：多层落差图，换图自动切换航点；运行中换图先软停手，恢复后继续
             engine.snapshot = _snapshot(_world(50.0, y=400.0, plat_id=0), map_id=2)
             engine.pulse()
             if len(runtime.patrol.waypoints) != 1:
                 raise AssertionError(
                     f"地图2 应加载 1 个航点，实际 {len(runtime.patrol.waypoints)}"
                 )
+            if not runtime.paused or runtime.last_pause_reason != "map_changed":
+                raise AssertionError(
+                    f"换到地图2 应软停手(map_changed): paused={runtime.paused} "
+                    f"reason={runtime.last_pause_reason}"
+                )
+            runtime.resume()
+            engine.pulse()
             # 地图3：无手写航点 → 按 spawn_profile + 刷怪点自动生成 2 个猎区航点（换图零配置）
             # 角色位于 x=750（靠近第 2 个猎区 x≈800）：首帧应就近选起点航点，而不是从远端第 1 个开始。
             engine.snapshot = _snapshot(_world(750.0), map_id=3)
@@ -2577,12 +2669,19 @@ def runtime_cross_map_patrol_degradation() -> str:
                 raise AssertionError(
                     f"地图3 应按 spawn_profile 自动生成 2 个航点，实际 {len(runtime.patrol.waypoints)}"
                 )
+            if not runtime.paused or runtime.last_pause_reason != "map_changed":
+                raise AssertionError(
+                    f"换到地图3 应软停手(map_changed): paused={runtime.paused} "
+                    f"reason={runtime.last_pause_reason}"
+                )
+            runtime.resume()
+            engine.pulse()
+            if runtime.paused:
+                raise AssertionError(f"自动生成航点后恢复运行不应停手: {runtime.last_pause_reason}")
             if runtime.patrol.index != 1:
                 raise AssertionError(
-                    f"换图后应就近选起点航点 index=1，实际 {runtime.patrol.index}"
+                    f"换图恢复后应就近选起点航点 index=1，实际 {runtime.patrol.index}"
                 )
-            if runtime.paused:
-                raise AssertionError(f"自动生成航点后不应停手: {runtime.last_pause_reason}")
             # 地图4：无手写航点且无刷怪数据 → 按 no_waypoint 优雅软停手，不抛异常
             engine.snapshot = _snapshot(_world(150.0), map_id=424242)
             engine.pulse()
@@ -2998,16 +3097,41 @@ def patrol_edge_guard_skips_clear_wait() -> str:
         raise AssertionError(f"贴边拒战应跳过清怪等待并推进下一航点(edge_step_away): {first} idx={patrol.index}")
     if abs(float(patrol.current.x) - 1417.0) > 1e-6:
         raise AssertionError(f"应推进到同平台更靠台内的下一航点: {patrol.current}")
-    # 下一航点跨平台时保持原离台清怪等待（不因贴边拒战直接跨层离开）。
-    cross = Patrol(
+    # 下一航点跨平台：有同平台更靠台内航点时优先切过去；无备选则跳过清怪等待推进离台。
+    cross_pts = [
+        Waypoint(x=1672.0, plat_id=5),
+        Waypoint(x=2289.0, plat_id=6),
+        Waypoint(x=1200.0, plat_id=5),
+    ]
+    cross = Patrol(cross_pts, params=params)
+    cross.set_platform_bounds(
+        lambda pid: (-40.0, 1760.0) if int(pid) == 5 else (1760.0, 2380.0)
+    )
+    cross.set_combat_edge_blocked_provider(lambda now: True)
+    cross_switched = cross.update(world, 0.0)
+    if (
+        not cross_switched.arrived
+        or cross.index != 2
+        or cross_switched.reason != "edge_step_away"
+    ):
+        raise AssertionError(
+            f"跨平台下一航点应优先切同平台更靠台内航点: {cross_switched} idx={cross.index}"
+        )
+    no_alt = Patrol(
         [Waypoint(x=1672.0, plat_id=5), Waypoint(x=2289.0, plat_id=6)],
         params=params,
     )
-    cross.set_combat_edge_blocked_provider(lambda now: True)
-    cross_held = cross.update(world, 0.0)
-    if cross_held.arrived or cross_held.reason != "dwell":
-        raise AssertionError(f"跨平台离台仍应保留清怪等待: {cross_held}")
-    return "贴边拒战同平台立即推进下一航点（不再空等清怪），跨平台仍保留离台清怪等待"
+    no_alt.set_combat_edge_blocked_provider(lambda now: True)
+    no_alt_res = no_alt.update(world, 0.0)
+    if (
+        not no_alt_res.arrived
+        or no_alt.index != 1
+        or no_alt_res.reason != "edge_step_away"
+    ):
+        raise AssertionError(
+            f"跨平台且无同平台备选时应跳过清怪等待直接推进离台: {no_alt_res} idx={no_alt.index}"
+        )
+    return "贴边拒战同平台立即推进下一航点；跨平台优先切同平台靠内航点，无备选直接推进离台"
 
 
 def patrol_clear_activity_timeout() -> str:
@@ -5598,6 +5722,151 @@ def memory_oracle_isolation_scan() -> str:
     return f"扫描 {scanned} 个生产 py：零 ReadProcessMemory/内存真值引用；tools 探针零生产模块 import"
 
 
+def runtime_grab_runup_nav_rooted() -> str:
+    """ROPE_GRAB grab_runup 助跑期间即使离台路线遇战斗承诺，也必须 nav_rooted 禁止战斗瞬移/走位。"""
+    from motion.navigator import EXEC, NavResult
+
+    class _RunupCombat:
+        stand_max_vy_px = 40.0
+        last_reason = "cast:test"
+        attack_recovery_sec = 0.0
+
+        def __init__(self) -> None:
+            self.nav_rooted = False
+            self.traveling = False
+
+        def has_ready_attack(self, world, now: float) -> bool:
+            return True
+
+        def can_attack(self, world) -> bool:
+            return True
+
+        def active_action_lock(self, now: float) -> bool:
+            return False
+
+        def in_teleport_guard(self, now: float) -> bool:
+            return False
+
+        def engagement_active(self, now: float) -> bool:
+            return True
+
+        def recently_engaged(self, now: float) -> bool:
+            return True
+
+        def set_nav_rooted(self, active: bool) -> None:
+            self.nav_rooted = bool(active)
+
+        def set_traveling(self, active: bool) -> None:
+            self.traveling = bool(active)
+
+        def set_potion_hold(self, active: bool) -> None:
+            pass
+
+        def release_control(self) -> None:
+            pass
+
+    class _RunupBrain:
+        owner = "Patrol"
+        handover_resets_nav = True
+        buff = None
+
+        def __init__(self) -> None:
+            self.combat = _RunupCombat()
+            self.last_nav_busy: bool | None = None
+            self.calls = 0
+
+        def update(
+            self,
+            world,
+            now: float,
+            dt: float = 0.0,
+            *,
+            nav_state: str = "",
+            nav_busy: bool = False,
+        ):
+            self.calls += 1
+            self.last_nav_busy = bool(nav_busy)
+            if nav_busy:
+                previous = self.owner
+                self.owner = "Patrol"
+                return BrainDecision(
+                    owner="Patrol",
+                    request=None,
+                    reason="patrol",
+                    handover_from="Combat" if previous == "Combat" else None,
+                )
+            self.owner = "Combat"
+            combat_decision = CombatDecision(
+                True, KeyRequest((), COMBAT, 0.2), "cast:test"
+            )
+            return BrainDecision(
+                owner="Combat",
+                request=combat_decision.request,
+                reason="combat:cast:test",
+                combat=combat_decision,
+            )
+
+        def reset(self) -> None:
+            self.owner = "Patrol"
+
+    engine = _FakeEngine()
+    brain = _RunupBrain()
+    nav = Navigator(params=load_navigator_params())
+    now = [1.0]
+    patrol = Patrol(
+        [Waypoint(x=900.0, plat_id=0)],
+        params=dict(_params(), route_preempt_max_sec=0.2),
+    )
+    runtime = BotRuntime(
+        engine,
+        InputService(_RecorderTransport()),
+        patrol=patrol,
+        planner_factory=lambda map_id: PathPlanner(_simple_compiled()),
+        navigator=nav,
+        brain=brain,
+        enable_safety=False,
+        enable_event=False,
+        enable_buff=False,
+        enable_watchdog=False,
+        enable_override=False,
+        enable_hotkey=False,
+        clock=lambda: now[0],
+    )
+    step = RouteStep(
+        action="ROPE_GRAB",
+        src_plat_id=0,
+        dst_plat_id=1,
+        src_x=200.0,
+        src_y=300.0,
+        dst_x=260.0,
+        dst_y=100.0,
+        takeoff_range=(195.0, 205.0),
+        land_x_range=(255.0, 265.0),
+        launch_span=0.0,
+        rope_id=1,
+        is_static=False,
+        cost=0.0,
+    )
+    nav.set_plan(RoutePlan(steps=[step]))
+    nav._last = NavResult(EXEC, (), 0, 1, reason="grab_runup")  # noqa: SLF001
+    runtime._engine_map_id = 1  # noqa: SLF001
+    runtime.start()
+    try:
+        world = _world(20.0, y=300.0, plat_id=0)  # 距 src_x 180px > align_preempt_gap_px
+        engine.snapshot = _snapshot(world, map_id=1)
+        engine.pulse()
+        if brain.calls < 1:
+            raise AssertionError("grab_runup 期间应进入 Brain 调度")
+        if brain.combat.nav_rooted is not True:
+            raise AssertionError(
+                "grab_runup 助跑期间（即便离台路线遇战斗承诺 route_combat_suspend）"
+                "必须 nav_rooted=True 禁止战斗瞬移/追击走位"
+            )
+    finally:
+        runtime.stop()
+    return "grab_runup 助跑期间即使跨平台离台遇战斗承诺也强制 nav_rooted，禁止战斗瞬移/走位"
+
+
 def runtime_grab_runup_retry_preempt_suppressed() -> str:
     """ROPE_GRAB 发生过抢占超时或重试>=1 时整段 grab_runup 禁止 Combat 抢占。"""
     from types import SimpleNamespace
@@ -5930,6 +6199,7 @@ _TESTS = (
     ("patrol_config", patrol_config_driven),
     ("waypoints_by_map", waypoints_by_map),
     ("runtime_map_switch", runtime_map_switch_waypoints),
+    ("runtime_map_change_paused_resume", runtime_map_change_paused_resume_absorb),
     ("runtime_cross_map", runtime_cross_map_patrol_degradation),
     ("patrol_start", patrol_start_index_generic),
     ("patrol_clear", patrol_platform_clear),
@@ -5941,6 +6211,7 @@ _TESTS = (
     ("runtime_preempt", runtime_preempt_tightening),
     ("runtime_monster_first", runtime_monster_first_priority),
     ("runtime_grab_runup_retry_preempt", runtime_grab_runup_retry_preempt_suppressed),
+    ("runtime_grab_runup_rooted", runtime_grab_runup_nav_rooted),
     ("runtime_occlusion_unstuck", runtime_occlusion_unstuck_and_recovery),
     ("runtime_anchor_reset", runtime_resume_resets_anchor_tracking),
     ("runtime_standby_resume_unstuck", runtime_standby_resume_first_frame_no_occlusion_unstuck),

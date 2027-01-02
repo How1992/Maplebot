@@ -523,6 +523,7 @@ class VisionAdapter:
         template_held: bool,
         confirmed: bool,
         template_grace: bool = False,
+        template_partial: bool = False,
     ) -> None:
         """限频记录双确认命中详情，便于复核真守卫漏检/误检。"""
         clock = getattr(self, "_clock", None)
@@ -553,6 +554,7 @@ class VisionAdapter:
                 template_score=template_value,
                 template_held=bool(template_held),
                 template_grace=bool(template_grace),
+                template_partial=bool(template_partial),
                 confirmed=bool(confirmed),
             )
         except Exception:
@@ -651,6 +653,9 @@ class VisionAdapter:
                                 template_held=bool(
                                     (best or {}).get("template_held", False)
                                 ),
+                                template_partial=bool(
+                                    (best or {}).get("template_partial", False)
+                                ),
                                 confirmed=True,
                                 template_grace=True,
                             )
@@ -679,6 +684,9 @@ class VisionAdapter:
                                 template_held=bool(
                                     (best or {}).get("template_held", False)
                                 ),
+                                template_partial=bool(
+                                    (best or {}).get("template_partial", False)
+                                ),
                                 confirmed=False,
                             )
                             # 首次确认或宽限已过期：YOLO 单独命中必须丢弃，防误触发。
@@ -690,6 +698,7 @@ class VisionAdapter:
                             yolo_score=item.get("score"),
                             template_score=matched.get("score"),
                             template_held=bool(matched.get("template_held", False)),
+                            template_partial=bool(matched.get("template_partial", False)),
                             confirmed=True,
                         )
                         item = dict(item, template_confirmed=True)

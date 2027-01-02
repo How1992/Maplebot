@@ -156,6 +156,10 @@ class GuardHandler:
         self._evade_reposition_active = False
         self._rope_evade_active = False
         self._cleared_identities: set[tuple[str, int]] = set()
+        # 已确认锁定守卫的最后可见时刻 / 消除完成登记时刻：key 级已消除标记
+        # 超过 active_clear_key_reset_absent_sec 未再见该守卫即失效（新一轮刷新）。
+        self._last_guard_seen_at: dict[str, float] = {}
+        self._clear_marked_at: dict[str, float] = {}
         self._clear_retry_cooldown_until: dict[str, float] = {}
         self._last_seen_targets: dict[str, dict] = {}
         self._pending_chase: dict[str, dict] = {}
@@ -283,6 +287,8 @@ class GuardHandler:
         self._rope_evade_active = False
         self._cooldown_until.clear()
         self._cleared_identities.clear()
+        self._last_guard_seen_at.clear()
+        self._clear_marked_at.clear()
         self._clear_retry_cooldown_until.clear()
         self._last_seen_targets.clear()
         self._pending_chase.clear()
@@ -312,6 +318,15 @@ class GuardHandler:
             world = SimpleNamespace(monsters=list(world))
         self._observe_guard_deaths(world)
         candidates = self._extract_candidates(world)
+        # 先按「上次可见时刻」判定过期，再刷新本次可见，避免新刷新一出现就把
+        # 过期窗口续上、导致旧标记永久残留。
+        self._expire_stale_clear_marks(moment)
+        locked_key = "" if self._locked_identity is None else str(self._locked_identity[0])
+        if locked_key:
+            for item in candidates:
+                if str(item.get("guard_key") or "") == locked_key:
+                    self._last_guard_seen_at[locked_key] = moment
+                    break
         self._remember_last_seen(candidates, world, moment)
         self._prune_cooldowns(moment)
 
@@ -473,6 +488,8 @@ class GuardHandler:
             for identity in removed:
                 self._cleared_identities.discard(identity)
             self._clear_retry_cooldown_until.pop(key, None)
+            self._last_guard_seen_at.pop(key, None)
+            self._clear_marked_at.pop(key, None)
             self._last_seen_targets.pop(key, None)
             self._pending_chase.pop(key, None)
             if removed:
@@ -640,6 +657,7 @@ class GuardHandler:
         self._confirm_identity = None
         self._confirm_count = 0
         self._engaged_at = now
+        self._last_guard_seen_at[str(rule.key)] = float(now)
         self._budget_until = now + self._max_engage_sec
         self._clear_started_at = 0.0
         self._clearing_from = None
@@ -1082,6 +1100,55 @@ class GuardHandler:
         until = self._clear_retry_cooldown_until.get(key, 0.0)
         return float(now) >= float(until) - 1e-9
 
+    def clear_key_reset_absent_sec(self) -> float:
+        """key 级已消除标记的过期阈值（秒）；0 表示禁用。"""
+        active = self._profile.get("active_clear") or {}
+        try:
+            return max(
+                0.0,
+                float(active.get("active_clear_key_reset_absent_sec", 600.0) or 0.0),
+            )
+        except (TypeError, ValueError):
+            return 600.0
+
+    def _expire_stale_clear_marks(self, moment: float) -> None:
+        """守卫长时间未再出现后重置 key 级「已消除」标记。
+
+        实机 02:05 消除完成写入 (guard_heishan, 0)，之后到 03:06 近 1 小时未再
+        确认出现；但死亡框在 vision dying 分支没有 guard_key，_observe_guard_deaths
+        永远看不到死亡，标记一直残留，03:06 新刷新被误判「已消除」直接攻击导致回城。
+        黑山老妖每次出现都要重新走消除步骤：以最后可见/登记时刻起超过阈值即清理，
+        视为新一轮刷新。
+        """
+        ttl = self.clear_key_reset_absent_sec()
+        if ttl <= 0.0 or not self._cleared_identities:
+            return
+        keys = {key for key, _ in self._cleared_identities}
+        for key in keys:
+            last = self._last_guard_seen_at.get(key)
+            if last is None:
+                last = self._clear_marked_at.get(key)
+            if last is None:
+                continue
+            absent = float(moment) - float(last)
+            if absent <= ttl + 1e-9:
+                continue
+            self._cleared_identities = {
+                identity for identity in self._cleared_identities if identity[0] != key
+            }
+            self._clear_retry_cooldown_until.pop(key, None)
+            self._pending_chase.pop(key, None)
+            self._last_guard_seen_at.pop(key, None)
+            self._clear_marked_at.pop(key, None)
+            _LOG.log_event(
+                INFO,
+                SOURCE,
+                "守卫长时间未再出现，重置主动消除完成标记",
+                guard_key=key,
+                absent_sec=round(absent, 1),
+                reset_after_sec=round(ttl, 1),
+            )
+
     def is_active_clear_done(self, guard_key: str, track_id: int) -> bool:
         key = str(guard_key or "")
         tid = int(track_id or 0)
@@ -1104,6 +1171,8 @@ class GuardHandler:
         self._cleared_identities.add((key, tid))
         # 同 guard_key 的 key 级标记，MOT 重新分配 track_id 后也不重复消除。
         self._cleared_identities.add((key, 0))
+        self._clear_marked_at[key] = moment
+        self._last_guard_seen_at[key] = moment
         rule_for_key = self._rules.get(key)
         if rule_for_key is None and self._target is not None:
             rule_for_key = self._target.get("rule")

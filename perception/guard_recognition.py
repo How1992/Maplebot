@@ -36,6 +36,143 @@ def _imread_gray(path: str):
         return None
 
 
+# ---- 遮挡容忍模板匹配：整图 NCM 被角色/怪/绳梯等局部遮挡拉低时的分块回退 ----------
+_OCCLUSION_GRID = 3               # 遮挡回退分块网格 3x3（边长不足时退化为 2x2 / 1xN）
+_OCCLUSION_MIN_SIDE = 12            # 退化为 2x2 所需的最小模板边长
+_OCCLUSION_GRID3_MIN_SIDE = 15      # 拆 3x3 所需的最小模板边长（单块 ≥5px）
+_OCCLUSION_FULL_MARGIN = 0.45       # 整图最佳分低于阈值但高于 threshold-margin 才回退
+_OCCLUSION_PATCH_MIN_SCORE = 0.76   # 单个可见分块命中阈值（分块小、遮少，需更严格）
+_OCCLUSION_MIN_VISIBLE_RATIO = 0.34  # 可见分块面积占比下限（3x3 网格至少可见一整行/列 3 块）
+_OCCLUSION_PATCH_MIN_STD = 6.0      # 纯色分块/纯色画面块无可判别性，跳过且不计面积
+_OCCLUSION_PATCH_MIN_IMAGE_STD = 8.0  # 命中区域也要有纹理，防止纯色遮挡块伪命中
+_OCCLUSION_ORIGIN_TOL_PX = 8.0      # 分块反推原点一致性容差（像素）
+
+
+def _textured_std(region) -> float:
+    if region is None or getattr(region, "size", 0) < 9:
+        return 0.0
+    try:
+        value = float(region.std())
+    except Exception:
+        return 0.0
+    return value if np.isfinite(value) else 0.0
+
+
+def match_template_occlusion_tolerant(
+    gray, template, threshold: float, *, allow_partial: bool = True
+):
+    """整模板匹配 + 局部遮挡分块回退。
+
+    返回 ``(hit, full_score)``：``hit`` 为 ``None`` 或
+    ``(score, (x1, y1, x2, y2), partial, visible_ratio)``；``full_score`` 为整图
+    ``TM_CCOEFF_NORMED`` 最佳分（便于调用方记录诊断分，可为 None）。
+
+    - 整图分数 ≥ threshold：直接命中（partial=False, visible_ratio=1.0）；
+    - 整图分数落在 ``[threshold - margin, threshold)``：目标多半仍在场，只是被
+      玩家/怪物/绳梯挡住一部分，整图相关度被拉低。此时把模板拆成 3x3（边长不足退化
+      为 2x2 / 1xN）分块，各自在全帧搜索：仅“模板分块本身有纹理、自身分数达标、且命中区域不是
+      纯色块”的可见分块计入面积；按反推原点聚类，取面积最大的同簇，簇内可见面积
+      占可用面积比 ≥ 下限即判定目标存在，``score`` 取簇内按面积加权的平均相似度，
+      位置取簇内原点中位数。
+    - 整图分数低于 ``threshold - margin``：不回退（避免噪声误命中）。
+    """
+    th, tw = template.shape[:2]
+    height, width = gray.shape[:2]
+    if th <= 0 or tw <= 0 or th > height or tw > width:
+        return None, None
+    try:
+        matched = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
+    except cv2.error:
+        return None, None
+    if matched.size == 0:
+        return None, None
+    _, full_raw, _, full_loc = cv2.minMaxLoc(matched)
+    full_score = float(full_raw)
+    if not np.isfinite(full_score):
+        return None, None
+    x1 = float(full_loc[0])
+    y1 = float(full_loc[1])
+    limit = float(threshold)
+    if full_score >= limit - 1e-9:
+        return (full_score, (x1, y1, x1 + tw, y1 + th), False, 1.0), full_score
+    if not allow_partial or full_score < limit - _OCCLUSION_FULL_MARGIN - 1e-9:
+        return None, full_score
+    if th >= _OCCLUSION_GRID3_MIN_SIDE:
+        rows = _OCCLUSION_GRID
+    elif th >= _OCCLUSION_MIN_SIDE:
+        rows = 2
+    else:
+        rows = 1
+    if tw >= _OCCLUSION_GRID3_MIN_SIDE:
+        cols = _OCCLUSION_GRID
+    elif tw >= _OCCLUSION_MIN_SIDE:
+        cols = 2
+    else:
+        cols = 1
+    if rows * cols < 2:
+        return None, full_score
+    usable = 0.0
+    found: list[tuple[float, float, float, float]] = []  # (origin_x, origin_y, area, score)
+    for row in range(rows):
+        py0 = (th * row) // rows
+        py1 = (th * (row + 1)) // rows
+        for col in range(cols):
+            px0 = (tw * col) // cols
+            px1 = (tw * (col + 1)) // cols
+            patch = template[py0:py1, px0:px1]
+            if patch.size == 0 or patch.shape[0] > height or patch.shape[1] > width:
+                continue
+            if float(patch.std()) < _OCCLUSION_PATCH_MIN_STD:
+                continue
+            area = float((py1 - py0) * (px1 - px0))
+            usable += area
+            try:
+                part = cv2.matchTemplate(gray, patch, cv2.TM_CCOEFF_NORMED)
+            except cv2.error:
+                continue
+            if part.size == 0:
+                continue
+            _, part_raw, _, part_loc = cv2.minMaxLoc(part)
+            part_score = float(part_raw)
+            if not np.isfinite(part_score) or part_score < _OCCLUSION_PATCH_MIN_SCORE:
+                continue
+            fx = int(part_loc[0])
+            fy = int(part_loc[1])
+            region = gray[fy:fy + patch.shape[0], fx:fx + patch.shape[1]]
+            if _textured_std(region) < _OCCLUSION_PATCH_MIN_IMAGE_STD:
+                # 命中区域是纯色遮挡块（如角色挡在目标前）：OpenCV 对零方差窗口
+                # 的 NCM 数值无意义，必须剔除，避免“遮挡块反而命中”。
+                continue
+            found.append((float(fx - px0), float(fy - py0), area, part_score))
+    if usable <= 0.0 or not found:
+        return None, full_score
+    # 按原点聚类：同一簇原点差 ≤ 容差；取可见面积最大的簇。
+    clusters: list[list[tuple[float, float, float, float]]] = []
+    for item in found:
+        for cluster in clusters:
+            if abs(cluster[0][0] - item[0]) <= _OCCLUSION_ORIGIN_TOL_PX and abs(
+                cluster[0][1] - item[1]
+            ) <= _OCCLUSION_ORIGIN_TOL_PX:
+                cluster.append(item)
+                break
+        else:
+            clusters.append([item])
+    best_cluster = max(clusters, key=lambda group: sum(entry[2] for entry in group))
+    visible = sum(entry[2] for entry in best_cluster)
+    ratio = visible / usable
+    if ratio < _OCCLUSION_MIN_VISIBLE_RATIO - 1e-9:
+        return None, full_score
+    weighted = sum(entry[2] * entry[3] for entry in best_cluster)
+    xs = sorted(entry[0] for entry in best_cluster)
+    ys = sorted(entry[1] for entry in best_cluster)
+    ox = float(xs[len(xs) // 2])
+    oy = float(ys[len(ys) // 2])
+    ox = min(max(ox, 0.0), float(width - tw))
+    oy = min(max(oy, 0.0), float(height - th))
+    score = weighted / visible
+    return (score, (ox, oy, ox + tw, oy + th), True, ratio), full_score
+
+
 class GuardTemplateMatcher:
     """轻量 CV 模板匹配钩子：按 ``template_scan_hz`` 节流，无模板时完全惰性。"""
 
@@ -119,28 +256,20 @@ class GuardTemplateMatcher:
                 th, tw = template.shape[:2]
                 if th > gray.shape[0] or tw > gray.shape[1]:
                     continue
-                try:
-                    matched = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
-                except cv2.error:
+                result, _raw_full = match_template_occlusion_tolerant(
+                    gray, template, self._threshold
+                )
+                if result is None:
                     continue
-                if matched.size == 0:
-                    continue
-                _, score, _, location = cv2.minMaxLoc(matched)
-                score = float(score)
-                if score < self._threshold:
-                    continue
-                x1 = float(location[0])
-                y1 = float(location[1])
-                x2 = x1 + float(tw)
-                y2 = y1 + float(th)
+                score, (x1, y1, x2, y2), partial, visible_ratio = result
                 results.append(
                     {
                         "cls": -1,
                         "name": str(rule.get("display_name") or key),
-                        "score": score,
-                        "bbox": (x1, y1, x2, y2),
-                        "cx": (x1 + x2) * 0.5,
-                        "cy": (y1 + y2) * 0.5,
+                        "score": float(score),
+                        "bbox": (float(x1), float(y1), float(x2), float(y2)),
+                        "cx": (float(x1) + float(x2)) * 0.5,
+                        "cy": (float(y1) + float(y2)) * 0.5,
                         "w": float(tw),
                         "h": float(th),
                         "obs_ts": float(ts),
@@ -152,6 +281,9 @@ class GuardTemplateMatcher:
                         "guard_priority": int(rule.get("priority", 0) or 0),
                         "source": "guard_template",
                         "template_held": False,
+                        # 遮挡回退命中标记：真值表示整图 NCM 不足阈值、由可见分块拼出。
+                        "template_partial": bool(partial),
+                        "template_visible_ratio": round(float(visible_ratio), 3),
                     }
                 )
         self._cached_results = [dict(item) for item in results]
@@ -161,9 +293,14 @@ class GuardTemplateMatcher:
 class ActiveClearTemplateMatcher:
     """主动消除工作流按需模板匹配：懒加载灰度模板并缓存，失败静默返回 None。"""
 
+    # 消解步骤每帧都会调用匹配：整图失败后的分块回退开销较大，未命中时短时缓存，
+    # 避免“箱子消失后”每帧重复分块搜索拖慢主循环。
+    PARTIAL_RETRY_INTERVAL_SEC = 0.15
+
     def __init__(self, *, image_loader=None) -> None:
         self._image_loader = image_loader if image_loader is not None else self._load_image
         self._templates: dict[str, object | None] = {}
+        self._partial_next_at: dict[str, float] = {}
         self.last_score: float | None = None
 
     @staticmethod
@@ -172,6 +309,7 @@ class ActiveClearTemplateMatcher:
 
     def clear_cache(self) -> None:
         self._templates.clear()
+        self._partial_next_at.clear()
 
     def _template(self, template_path: str):
         key = str(template_path or "").strip()
@@ -221,25 +359,40 @@ class ActiveClearTemplateMatcher:
             th, tw = template.shape[:2]
             if th <= 0 or tw <= 0 or th > gray.shape[0] or tw > gray.shape[1]:
                 return None
-            matched = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
-            if matched.size == 0:
+            key = str(template_path or "").strip()
+            now = time.monotonic()
+            allow_partial = now >= float(self._partial_next_at.get(key, 0.0) or 0.0)
+            result, raw_full = match_template_occlusion_tolerant(
+                gray,
+                template,
+                float(threshold),
+                allow_partial=allow_partial,
+            )
+            self.last_score = raw_full
+            if result is None:
+                if (
+                    allow_partial
+                    and raw_full is not None
+                    and raw_full >= float(threshold) - _OCCLUSION_FULL_MARGIN - 1e-9
+                ):
+                    self._partial_next_at[key] = now + float(
+                        self.PARTIAL_RETRY_INTERVAL_SEC
+                    )
                 return None
-            _, score, _, location = cv2.minMaxLoc(matched)
-            score = float(score)
-            self.last_score = score
-            if score < float(threshold):
-                return None
-            x1 = float(location[0])
-            y1 = float(location[1])
-            x2 = x1 + float(tw)
-            y2 = y1 + float(th)
+            self._partial_next_at.pop(key, None)
+            score, (x1, y1, x2, y2), partial, visible_ratio = result
+            self.last_score = float(score)
             return {
-                "score": score,
-                "bbox": (x1, y1, x2, y2),
-                "cx": (x1 + x2) * 0.5,
-                "cy": (y1 + y2) * 0.5,
+                "score": float(score),
+                "bbox": (float(x1), float(y1), float(x2), float(y2)),
+                "cx": (float(x1) + float(x2)) * 0.5,
+                "cy": (float(y1) + float(y2)) * 0.5,
                 "w": float(tw),
                 "h": float(th),
+                # 遮挡回退命中标记：角色/怪挡在目标前时整图 NCM 不够阈值，
+                # 由可见分块拼出位置与置信度（partial=True）。
+                "partial": bool(partial),
+                "visible_ratio": round(float(visible_ratio), 3),
             }
         except cv2.error:
             return None

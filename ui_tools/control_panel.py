@@ -112,6 +112,7 @@ _PAUSE_REASONS = {
     "emergency:ui": "手动急停（界面按钮）",
     "emergency:patrol_exhausted": "巡逻航点全部不可达",
     "patrol_exhausted": "巡逻航点全部不可达，已停手（允许外部/人工接管）",
+    "map_changed": "地图已切换，已停手（允许外部/人工接管，点“恢复运行”继续）",
     "pause:ui": "手动暂停（界面按钮）",
     "ui": "手动暂停（界面按钮）",
     "state_not_ready": "感知长时间未就绪，已停手（允许外部/人工接管，检查游戏窗口/采集卡/小地图）",
@@ -460,7 +461,13 @@ class ControlPanel(QtWidgets.QWidget):
             return "danger"
         if reason_key in ("startup", "standby") or standby_mode:
             return "neutral"
-        if soft_mode or reason_key in ("pause:ui", "ui", "state_not_ready", "patrol_exhausted"):
+        if soft_mode or reason_key in (
+            "pause:ui",
+            "ui",
+            "state_not_ready",
+            "patrol_exhausted",
+            "map_changed",
+        ):
             return "warning"
         return "warning"
 
@@ -4242,6 +4249,7 @@ class ControlPanel(QtWidgets.QWidget):
                 "press_sec": 0.08,
                 "gap_sec": 0.25,
                 "cooldown_sec": 15.0,
+                "active_clear_key_reset_absent_sec": 600.0,
                 "workflow": {},
             }
         data: dict[str, Any] = {
@@ -6024,7 +6032,7 @@ class ControlPanel(QtWidgets.QWidget):
         # 自动软停手（航点全部不可达 / 感知未就绪）：bot 停手但仲裁器未冻结，外部可接管。
         soft_mode = bool(
             paused
-            and pause_reason in ("patrol_exhausted", "state_not_ready")
+            and pause_reason in ("patrol_exhausted", "state_not_ready", "map_changed")
             and not str(runtime_info.get("last_error") or "").startswith("emergency:")
         )
         state_key = (owner, paused, pause_reason, soft_mode)

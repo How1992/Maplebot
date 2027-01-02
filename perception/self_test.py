@@ -508,6 +508,85 @@ def capture_geometry_retry_helper() -> str:
     return "窗口几何重试 4 次：第 3 次成功返回；始终失败有界返回 None"
 
 
+def template_occlusion_fallback() -> str:
+    """角色/怪局部遮挡使整图 NCM 掉到阈值以下时，3x3 分块回退仍可命中；目标消失不误命中。"""
+    import tempfile
+
+    import cv2
+
+    from perception.guard_recognition import (
+        ActiveClearTemplateMatcher,
+        match_template_occlusion_tolerant,
+    )
+
+    rng = np.random.default_rng(7)
+    # 结构化模板：4x4 明暗方块（每象限都有判别特征），模拟 箱子/守卫 小模板
+    template = np.zeros((40, 28), dtype=np.uint8)
+    for gy in range(4):
+        for gx in range(4):
+            template[gy * 10:(gy + 1) * 10, gx * 7:(gx + 1) * 7] = 40 + int(
+                rng.integers(0, 190)
+            )
+    template = cv2.GaussianBlur(template, (3, 3), 0)
+
+    frame = np.full((200, 260), 90, dtype=np.uint8)
+    frame = np.clip(
+        frame.astype(np.int32)
+        + np.random.default_rng(11).integers(-12, 13, size=frame.shape),
+        0,
+        255,
+    ).astype(np.uint8)
+    origin_x, origin_y = 150, 96
+    frame[origin_y:origin_y + 40, origin_x:origin_x + 28] = template
+
+    # 1) 无遮挡：整图直接命中，bbox 精确
+    hit, raw = match_template_occlusion_tolerant(frame, template, 0.7)
+    if hit is None or hit[2] or hit[0] < 0.95:
+        raise AssertionError(f"无遮挡应整图命中: hit={hit} raw={raw}")
+    if abs(hit[1][0] - origin_x) > 1.5 or abs(hit[1][1] - origin_y) > 1.5:
+        raise AssertionError(f"无遮挡 bbox 错位: {hit[1]}")
+
+    # 2) 模拟角色挡在目标前：覆盖目标左侧约 57% 宽度（只剩右侧一列可见）
+    #    3x3 分块回退：可见整列 3/9 块，占比 0.357 ≥ 0.34 阈值 → 仍应命中
+    occluded = frame.copy()
+    occluded[origin_y - 4:origin_y + 44, origin_x - 6:origin_x + 16] = 230
+    hit2, raw2 = match_template_occlusion_tolerant(occluded, template, 0.7)
+    if raw2 is None or raw2 >= 0.7:
+        raise AssertionError(f"遮挡后整图分数应低于阈值: raw={raw2} hit={hit2}")
+    if hit2 is None or not hit2[2]:
+        raise AssertionError(f"遮挡后应走 3x3 分块回退命中: hit={hit2} raw={raw2}")
+    if hit2[3] < 0.34 or hit2[0] < 0.76:
+        raise AssertionError(f"分块可见占比/置信度不足: {hit2}")
+    if abs(hit2[1][0] - origin_x) > 6.0 or abs(hit2[1][1] - origin_y) > 6.0:
+        raise AssertionError(f"遮挡回退 bbox 偏差过大: {hit2[1]}")
+    # 覆盖超 2/3（只剩极窄一条）时仍应判不足、不得硬凑命中
+    too_much = frame.copy()
+    too_much[origin_y - 4:origin_y + 44, origin_x - 6:origin_x + 22] = 230
+    if match_template_occlusion_tolerant(too_much, template, 0.7)[0] is not None:
+        raise AssertionError("遮挡超过 2/3 时不应回退命中")
+
+    # 3) 目标消失（箱子被清掉）：不得命中
+    removed = frame.copy()
+    removed[origin_y:origin_y + 40, origin_x:origin_x + 28] = 90
+    hit3, raw3 = match_template_occlusion_tolerant(removed, template, 0.7)
+    if hit3 is not None:
+        raise AssertionError(f"目标消失不应命中: hit={hit3} raw={raw3}")
+
+    # 4) ActiveClearTemplateMatcher 走同一回退，且未命中仍保留整图诊断分
+    with tempfile.TemporaryDirectory() as name:
+        path = Path(name) / "box.png"
+        cv2.imwrite(str(path), template)
+        matcher = ActiveClearTemplateMatcher()
+        hit_m = matcher.match(occluded, str(path), threshold=0.7)
+        if hit_m is None or not hit_m.get("partial") or hit_m["score"] < 0.76:
+            raise AssertionError(f"消除步骤模板遮挡回退失败: {hit_m}")
+        if matcher.match(removed, str(path), threshold=0.7) is not None:
+            raise AssertionError("消除步骤目标消失不应命中")
+        if matcher.last_score is None:
+            raise AssertionError("未命中时应保留整图最佳分 last_score 供诊断")
+    return "整图命中正常；遮挡 57% 时 3x3 分块回退命中(bbox 偏差<6px)；遮挡>2/3 与目标消失不误命中"
+
+
 _OFFLINE_TESTS = (
     ("timing", timing_placeholders),
     ("packet_ts", packet_ts),
@@ -519,6 +598,7 @@ _OFFLINE_TESTS = (
     ("map_name_noise", map_name_banner_noise_filter),
     ("map_name_log_dedup", map_name_ocr_log_dedup),
     ("capture_geometry_retry", capture_geometry_retry_helper),
+    ("template_occlusion", template_occlusion_fallback),
 )
 _LIVE_TEST = ("live_60hz", live_capture)
 

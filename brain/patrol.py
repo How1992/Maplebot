@@ -1016,22 +1016,35 @@ class Patrol:
         # 贴边拒战：角色已在该航点热区内，但 Combat 因击退安全边距整轮拒战
         # （贴边 + 台内方向有怪 → 返回空目标）。此时同平台清怪等待永远等不到
         # 怪死（Combat 根本不出手），实机 211041400 P5 右端落点 (1674,94) 会原地
-        # 空等 3.5s 以上直到 force_advance。直接推进到同平台下一航点，由 Navigator
-        # 带角色走进台内、离开保护带后再接战。
+        # 空等 3.5s 以上直到 force_advance。
+        # - 下一航点同平台：直接推进到同平台下一航点，由 Navigator 带角色走进台内；
+        # - 下一航点跨平台（要离台）：优先切到同平台、离台沿更远的航点先走进台内；
+        #   没有同平台备选航点则跳过清怪等待直接推进离台（否则同样永远等不到怪死）。
         if (
             not force_advance
-            and same_platform_next
             and inside_now
             and (live_monsters or flashing_near or engaged_now)
             and self._combat_edge_blocked(float(now))
         ):
             prev_index = int(self._index)
+            if same_platform_next:
+                next_index = (prev_index + 1) % len(self._waypoints)
+                log_message = "贴边拒战，跳过清怪等待推进同平台下一航点"
+            else:
+                inner_index = self._edge_away_same_platform_index(waypoint, now)
+                if inner_index is not None:
+                    next_index = int(inner_index)
+                    log_message = "贴边拒战，切换到同平台更靠台内的航点"
+                else:
+                    next_index = (prev_index + 1) % len(self._waypoints)
+                    log_message = "贴边拒战且无同平台备选，跳过清怪等待推进离台"
             _LOG.log_event(
                 INFO,
                 "patrol",
-                "贴边拒战，跳过清怪等待推进同平台下一航点",
+                log_message,
                 reason="edge_step_away",
                 waypoint_index=prev_index,
+                next_index=next_index,
                 plat_id=waypoint.plat_id,
                 live_count=live_count,
                 world_x=round(float(world.wx), 1),
@@ -1043,7 +1056,7 @@ class Patrol:
             self._clear_activity_at = None
             self._last_live_count = 0
             self._consecutive_skip = 0
-            self._index = (prev_index + 1) % len(self._waypoints)
+            self._index = next_index
             return PatrolDecision(
                 self.current, self._index, arrived=True, reason="edge_step_away"
             )
@@ -1174,6 +1187,51 @@ class Patrol:
                 return PatrolDecision(self.current, self._index, arrived=True, reason="arrived")
         self._index = (self._index + 1) % len(self._waypoints)
         return PatrolDecision(self.current, self._index, arrived=True, reason="arrived")
+
+    def _edge_away_same_platform_index(
+        self, waypoint: Waypoint, now: float
+    ) -> int | None:
+        """贴边拒战时挑选同平台、离平台边缘更远的航点（跨平台离台前先走进台内）。
+
+        依赖注入的平台边界查询 ``_bounds_lookup``；无边界数据时返回 None，
+        由调用方退化为直接跳过清怪等待推进离台。
+        """
+        if waypoint.plat_id is None or self._bounds_lookup is None:
+            return None
+        try:
+            bounds = self._bounds_lookup(int(waypoint.plat_id))
+        except Exception:
+            bounds = None
+        if bounds is None:
+            return None
+        try:
+            lo, hi = float(bounds[0]), float(bounds[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+
+        def _edge_gap(x: float) -> float:
+            return min(float(x) - lo, hi - float(x))
+
+        current_gap = _edge_gap(float(waypoint.x))
+        blocked_until = getattr(self, "_blocked_until", {}) or {}
+        candidates: list[tuple[float, int]] = []
+        for idx, wp in enumerate(self._waypoints):
+            if idx == int(self._index):
+                continue
+            if wp.plat_id is None or int(wp.plat_id) != int(waypoint.plat_id):
+                continue
+            try:
+                if float(blocked_until.get(idx, 0.0)) > float(now):
+                    continue
+            except (TypeError, ValueError):
+                pass
+            gap = _edge_gap(float(wp.x))
+            if gap <= current_gap + 1e-6:
+                continue
+            candidates.append((-gap, idx))
+        if not candidates:
+            return None
+        return min(candidates)[1]
 
     def skip_unreachable(self, reason: str = "unreachable") -> PatrolDecision:
         """跳过当前航点，**返回新航点**；调用方拿到后必须立刻 return。"""

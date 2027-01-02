@@ -808,8 +808,8 @@ def edge_knockback_guard() -> str:
     # 绳顶落点 x=1372：距 P3 左沿 62px < 160px；怪在右侧（dx>0，受击被推向左）
     # → 贴边不接战，交给 Patrol 沿路点走离边缘。
     near_edge = combat.update(world(1372.0, [_monster(48.0, track_id=1)]), 1.0)
-    if near_edge.active or near_edge.reason != "no_target":
-        raise AssertionError(f"绳顶贴边有右侧怪时不应立刻接战: {near_edge}")
+    if near_edge.active or near_edge.reason != "edge_guard_blocked":
+        raise AssertionError(f"绳顶贴边有右侧怪时应贴边拒战优先交还: {near_edge}")
     if not combat.edge_guard_blocking(1.0):
         raise AssertionError("贴边拒战后应暴露 edge_guard_blocking 供 Patrol 解除清怪空等")
     if combat.edge_guard_blocking(1.5):
@@ -820,7 +820,7 @@ def edge_knockback_guard() -> str:
     mixed = combat.update(
         world(1376.0, [_monster(-46.0, track_id=1), _monster(48.0, track_id=2)]), 1.0
     )
-    if mixed.active or mixed.reason != "no_target":
+    if mixed.active or mixed.reason != "edge_guard_blocked":
         raise AssertionError(f"左侧怪可打但右侧还有危险怪时应整体不接战: {mixed}")
     # 同站位怪在左侧（受击被推向右=台内）：允许立即接战/转身。
     left_monster = combat.update(world(1372.0, [_monster(-15.0, track_id=2)]), 1.0)
@@ -865,6 +865,216 @@ def edge_knockback_guard() -> str:
     if blocked.reason == "aoe_reposition":
         raise AssertionError(f"击退安全边距内不得发起贴边 AoE 走位: {blocked}")
     return "绳顶 P3 x=1372 右侧怪/混合两侧怪均不接战、走离 160px 后恢复；窄平台按半宽；aoe 走位同受约束"
+
+
+def edge_guard_priority_handover() -> str:
+    """贴边拒战优先交还 Patrol：压过 hold_attack/flash/teleport_eval，cast_lock 内仍不动。"""
+    data = _profile()
+    data["combat"]["edge_knockback_margin_px"] = 160.0
+    data["combat"]["hold_attack_sec"] = 0.8
+    bounds_box = [(0.0, 2000.0)]
+    combat = _combat(profile=data)
+    combat.set_platform_bounds(
+        lambda plat_id: bounds_box[0] if plat_id == 1 else None
+    )
+
+    # 1) 安全区（平台宽 2000，wx=1000 居中）正常出招进入前摇 cast_lock。
+    cast = combat.update(_world([_monster(15.0, track_id=1)]), 1.0)
+    if not cast.active or not cast.reason.startswith("cast:"):
+        raise AssertionError(f"安全区应正常出招: {cast}")
+    # 2) 前摇硬锁内（cast_lock 300ms）平台变窄到左沿余量 100px<160，出现同层右侧怪：
+    #    硬锁不可打断，仍保持 cast_lock。
+    bounds_box[0] = (900.0, 1200.0)
+    locked = combat.update(_world([_monster(15.0, track_id=1)]), 1.05)
+    if not locked.active or locked.reason != "cast_lock":
+        raise AssertionError(f"前摇硬锁内贴边拒战仍应保持 cast_lock: {locked}")
+    # 3) 前摇结束但仍在 hold_attack 窗内（1.4-1.0=0.4 < hold 0.8）：必须立即
+    #    edge_guard_blocked 交还，而不是 hold_attack_empty 原地罚站。
+    handed = combat.update(_world([_monster(15.0, track_id=1)]), 1.4)
+    if handed.active or handed.reason != "edge_guard_blocked":
+        raise AssertionError(
+            f"hold_attack 窗内贴边拒战应优先交还 edge_guard_blocked: {handed}"
+        )
+    if not combat.edge_guard_blocking(1.4):
+        raise AssertionError("edge_guard_blocked 应刷新贴边拒战时刻")
+
+    # 4) teleport_eval 窗内同样优先交还：先远距瞬移，按键结束后评估窗内贴边拒战。
+    tp_cfg = {
+        "enabled": True,
+        "key": "e",
+        "horizontal_dist_px": 130.0,
+        "min_confirm_dist_px": 40.0,
+        "press_sec": 0.05,
+        "press_min_sec": 0.05,
+        "press_max_sec": 0.05,
+        "confirm_sec": 0.25,
+        "cooldown_sec": 0.6,
+        "cooldown_min_sec": 0.6,
+        "cooldown_max_sec": 0.6,
+        "walk_edge_margin_px": 30.0,
+        "walk_min_dist_px": 260.0,
+        "walk_speed_scale_min": 0.8,
+        "walk_prefer_margin_px": 8.0,
+        "guard_sec": 0.35,
+        "direction_pre_hold_sec": 0.0,
+        "up_pre_hold_sec": 0.0,
+        "up_post_hold_sec": 0.0,
+    }
+    eval_box = [(0.0, 2000.0)]
+    tp_data = _profile()
+    tp_data["combat"]["edge_knockback_margin_px"] = 160.0
+    tp = _combat(profile=tp_data)
+    tp.set_platform_bounds(lambda plat_id: eval_box[0] if plat_id == 1 else None)
+    tp.set_teleport_config(tp_cfg)
+    tp.set_teleport_available(True)
+    far = _monster(300.0, track_id=7)
+    launched = tp.update(_world([far]), 1.1)
+    if launched.reason != "combat:teleport":
+        raise AssertionError(f"远距应触发瞬移: {launched}")
+    # 1.17 按键结束开启 teleport_eval 窗；此时平台收窄到左沿余量 100px<160，
+    # 右侧怪成为贴边威胁 → 下一帧必须 edge_guard_blocked 而不是 teleport_eval。
+    tp.update(_world([far]), 1.17)
+    if not tp._in_teleport_eval(1.19):  # noqa: SLF001
+        raise AssertionError("瞬移按键结束后应处于 teleport_eval 评估窗")
+    eval_box[0] = (900.0, 1250.0)
+    eval_blocked = tp.update(_world([far]), 1.19)
+    if eval_blocked.active or eval_blocked.reason != "edge_guard_blocked":
+        raise AssertionError(
+            f"teleport_eval 窗内贴边拒战应优先交还 edge_guard_blocked: {eval_blocked}"
+        )
+    return "贴边拒战优先交还：cast_lock 内保持不动；hold_attack/teleport_eval 窗内返回 edge_guard_blocked(active=False)"
+
+
+def nav_rooted_blocks_teleport() -> str:
+    """nav_rooted（含 grab_runup 助跑）期间严禁发起战斗瞬移。"""
+    tp_cfg = {
+        "enabled": True,
+        "key": "e",
+        "horizontal_dist_px": 130.0,
+        "min_confirm_dist_px": 40.0,
+        "press_sec": 0.05,
+        "press_min_sec": 0.05,
+        "press_max_sec": 0.05,
+        "confirm_sec": 0.25,
+        "cooldown_sec": 0.6,
+        "cooldown_min_sec": 0.6,
+        "cooldown_max_sec": 0.6,
+        "walk_edge_margin_px": 30.0,
+        "walk_min_dist_px": 260.0,
+        "walk_speed_scale_min": 0.8,
+        "walk_prefer_margin_px": 8.0,
+        "guard_sec": 0.35,
+        "direction_pre_hold_sec": 0.0,
+        "up_pre_hold_sec": 0.0,
+        "up_post_hold_sec": 0.0,
+    }
+    combat = _combat()
+    combat.set_platform_bounds(lambda plat_id: (0.0, 2000.0) if plat_id == 1 else None)
+    combat.set_teleport_config(tp_cfg)
+    combat.set_teleport_available(True)
+    far = _monster(300.0, track_id=7)
+    combat.set_nav_rooted(True)
+    blocked = combat.update(_world([far]), 1.0)
+    if blocked.reason == "combat:teleport":
+        raise AssertionError(f"nav_rooted 期间不得发起战斗瞬移: {blocked}")
+    if getattr(combat, "_teleport_active", False):
+        raise AssertionError("nav_rooted 期间不得进入瞬移按键相位")
+    if blocked.request is not None and tuple(blocked.request.keys) == ("right", "e"):
+        raise AssertionError(f"nav_rooted 期间不得提交瞬移键: {blocked.request}")
+    # 直接入口校验：即使绕过上层走位门禁，_teleport_toward 自身也拒绝发起瞬移。
+    from world.monster_fusion import MonsterTarget
+
+    combat._teleport_diag_reason = ""  # noqa: SLF001
+    direct = combat._teleport_toward(  # noqa: SLF001
+        _world([far]), 300.0, 1.0, target=MonsterTarget.from_dict(far), skill="normal"
+    )
+    if direct is not None or combat._teleport_diag_reason != "nav_rooted":  # noqa: SLF001
+        raise AssertionError(
+            f"nav_rooted 时 _teleport_toward 应直接拒绝: {direct} diag={combat._teleport_diag_reason}"  # noqa: SLF001
+        )
+    # 解除 nav_rooted 后同条件应恢复可瞬移（冷却未被错误消耗）。
+    combat.set_nav_rooted(False)
+    allowed = combat.update(_world([far]), 1.05)
+    if allowed.reason != "combat:teleport":
+        raise AssertionError(f"解除 nav_rooted 后应恢复瞬移: {allowed}")
+    return "nav_rooted=True 时战斗瞬移被拦截（diag=nav_rooted），解除后恢复可瞬移"
+
+
+def patrol_cross_platform_edge_blocked() -> str:
+    """Patrol 贴边拒战遇跨平台下一航点：优先同平台靠内航点，否则跳过清怪等待离台。"""
+    from brain.patrol import Patrol, Waypoint, load_patrol_params
+
+    params = load_patrol_params()
+    params["hotspot"] = {"enabled": False}
+    params["same_platform_clear_guard"] = True
+    params["platform_clear_max_wait_sec"] = 3.5
+    world = WorldState(
+        wx=1674.0,
+        wy=94.0,
+        vx=0.0,
+        vy=0.0,
+        eff_x=1674.0,
+        plat_id=5,
+        rope_id=None,
+        monsters=[
+            {
+                "attackable": True,
+                "name": "僵尸",
+                "dx": -103.0,
+                "dy": 0.0,
+                "obs_age": 0.01,
+                "misses": 0,
+            }
+        ],
+    )
+
+    def bounds(plat_id: int):
+        if int(plat_id) == 5:
+            return (-40.0, 1760.0)
+        if int(plat_id) == 6:
+            return (1760.0, 2380.0)
+        return None
+
+    # 1) 跨平台下一航点 + 同平台存在更靠台内的备选航点 → 切到该备选航点。
+    patrol = Patrol(
+        [
+            Waypoint(x=1672.0, plat_id=5),
+            Waypoint(x=2289.0, plat_id=6),
+            Waypoint(x=1200.0, plat_id=5),
+        ],
+        params=params,
+    )
+    patrol.set_platform_bounds(bounds)
+    patrol.set_combat_edge_blocked_provider(lambda now: True)
+    switched = patrol.update(world, 0.0)
+    if not switched.arrived or patrol.index != 2 or switched.reason != "edge_step_away":
+        raise AssertionError(
+            f"跨平台下一航点时应先切同平台更靠内航点: {switched} idx={patrol.index}"
+        )
+
+    # 2) 跨平台下一航点 + 无同平台备选航点 → 不再 dwell 等满 3.5s，直接推进离台航点。
+    off = Patrol(
+        [Waypoint(x=1672.0, plat_id=5), Waypoint(x=2289.0, plat_id=6)],
+        params=params,
+    )
+    off.set_platform_bounds(bounds)
+    off.set_combat_edge_blocked_provider(lambda now: True)
+    advanced = off.update(world, 0.0)
+    if not advanced.arrived or off.index != 1 or advanced.reason != "edge_step_away":
+        raise AssertionError(
+            f"贴边拒战跨平台且无备选应跳过清怪等待推进离台: {advanced} idx={off.index}"
+        )
+
+    # 3) 对照：无贴边拒战信号时保持原 dwell 清怪等待（不误放行）。
+    held_patrol = Patrol(
+        [Waypoint(x=1672.0, plat_id=5), Waypoint(x=2289.0, plat_id=6)],
+        params=params,
+    )
+    held_patrol.set_platform_bounds(bounds)
+    held = held_patrol.update(world, 0.0)
+    if held.arrived or held.reason != "dwell":
+        raise AssertionError(f"未贴边拒战时应保持原 dwell 清怪等待: {held}")
+    return "跨平台下一航点+贴边拒战：优先切同平台靠内航点，无备选直接推进离台，不再空等清怪"
 
 
 def aoe_reposition_when_threshold_unmet() -> str:
@@ -3248,6 +3458,9 @@ _OFFLINE_TESTS = (
     ("aoe_bounds_guard", aoe_reposition_bounds_guard),
     ("aoe_edge_margin", aoe_reposition_edge_margin),
     ("edge_knockback_guard", edge_knockback_guard),
+    ("edge_guard_priority", edge_guard_priority_handover),
+    ("nav_rooted_teleport", nav_rooted_blocks_teleport),
+    ("patrol_cross_platform_edge", patrol_cross_platform_edge_blocked),
     ("cluster_early_exit", clustering_early_exit_clears_transient),
     ("nav_rooted_cast", nav_rooted_blocks_reposition_allows_cast),
     ("cluster_lure_guard", cluster_lure_switch_guard),

@@ -1220,6 +1220,7 @@ def guard_profile_rope_and_active_clear_validation() -> str:
         "gap_sec": 0.25,
         "cooldown_sec": 15.0,
         "active_clear_retry_cooldown_sec": 15.0,
+        "active_clear_key_reset_absent_sec": 600.0,
         "workflow": {
             "enabled": False,
             "targets_by_map": {},
@@ -2439,6 +2440,94 @@ def guard_clear_done_sticky_across_track_loss() -> str:
             f"新刷新守卫完成消除后累计次数应 +1: {handler.cleared_count}"
         )
     return "消除完成标记跨 track_id/暂失视野保持，重现直接击杀；仅在 dying/dead 或复位后重置；暂失视野不虚增累计消除"
+
+
+def guard_clear_mark_expires_after_absent() -> str:
+    """守卫长时间未再出现后重置 key 级已消除标记：新一轮刷新必须重新走消除步骤。
+
+    复现 02:05 消除完成 → 02:05:37 后长时间不可见 → 03:06 再次出现：
+    - 阈值内重现（同一轮遭遇，track_id 变化）仍直接击杀，不重复消除；
+    - 超过阈值（默认 600s，测试用 60s）后标记失效，再出现必须回到 ALERT_PAUSED 走消除步骤。
+    """
+    base = _profile()
+    heishan = dict(
+        base["guards"][1],
+        strategy="kill_priority",
+        prefer_skill_mode="coexist",
+        on_timeout="alert_pause",
+        clear_before_kill=True,
+        post_clear_strategy="kill_priority",
+        clear_steps=[
+            {
+                "type": "press_key",
+                "timeout_sec": 1.0,
+                "key": "a",
+                "press_sec": 0.08,
+                "gap_sec": 0.25,
+            }
+        ],
+    )
+    profile = _profile(
+        enabled=True,
+        confirm_frames=1,
+        clear_grace_sec=0.2,
+        active_clear={
+            "enabled": False,
+            "active_clear_retry_cooldown_sec": 15.0,
+            "active_clear_key_reset_absent_sec": 60.0,
+        },
+        guards=[heishan],
+    )
+    handler = GuardHandler(profile=profile)
+    if abs(handler.clear_key_reset_absent_sec() - 60.0) > 1e-9:
+        raise AssertionError(
+            f"过期阈值应读取配置 60s: {handler.clear_key_reset_absent_sec()}"
+        )
+    guard1 = _guard("guard_heishan", track_id=1, dx=60.0)
+    first = handler.update(_world([guard1]), 0.0)
+    if not first.active or handler.state != GuardState.ALERT_PAUSED:
+        raise AssertionError(
+            f"黑山老妖首次确认应等待消除步骤: {first} {handler.state}"
+        )
+    # 02:05 消除完成：登记 (guard_heishan, 1) 与 key 级 (guard_heishan, 0)。
+    if handler.mark_active_clear_done("guard_heishan", 1, 0.1) is not True:
+        raise AssertionError("消除完成应移交 kill_priority 击杀")
+    if handler.state != GuardState.ENGAGING_KILL:
+        raise AssertionError(f"消除完成应进入 ENGAGING_KILL: {handler.state}")
+    # 阈值内（5s 后）新 track_id 重现：保持直接击杀，不重复消除。
+    handler.update(_world([]), 1.0)
+    handler.update(_world([]), 2.0)
+    same_round = _guard("guard_heishan", track_id=2, dx=60.0)
+    again = handler.update(_world([same_round]), 5.0)
+    if (
+        not handler.is_active_clear_done("guard_heishan", 2)
+        or again.state != GuardState.ENGAGING_KILL
+    ):
+        raise AssertionError(
+            f"阈值内新 track_id 重现应直接击杀而非重复消除: {again} {handler.state}"
+        )
+    # 离开视野并锁定清空后，长时间（至 t=80，距最后可见 5s 已 75s > 60s）不可见。
+    handler.update(_world([]), 6.0)
+    handler.update(_world([]), 7.0)
+    handler.update(_world([]), 80.0)
+    if handler.is_active_clear_done("guard_heishan", 0):
+        raise AssertionError("超过阈值未再出现后 key 级已消除标记应失效")
+    cleared_before = handler.cleared_count
+    # 03:06 新一轮刷新（新 track_id）：必须重新回到 ALERT_PAUSED 走消除步骤。
+    fresh = _guard("guard_heishan", track_id=3, dx=60.0)
+    renewed = handler.update(_world([fresh]), 81.0)
+    if not renewed.active or handler.state != GuardState.ALERT_PAUSED:
+        raise AssertionError(
+            f"过期重置后新刷新必须重新等待消除步骤: {renewed} {handler.state}"
+        )
+    if handler.cleared_count != cleared_before:
+        raise AssertionError(
+            f"未完成新一轮消除前不得虚增累计消除次数: {handler.cleared_count}"
+        )
+    return (
+        "阈值内重现保持直接击杀；超过 active_clear_key_reset_absent_sec(默认600s)"
+        "后标记失效，新刷新重新走消除步骤"
+    )
 
 
 def guard_last_seen_pending_chase_after_lock_cleared() -> str:
@@ -4992,6 +5081,7 @@ TESTS = (
     ("workflow_config", active_clear_workflow_config_validation),
     ("workflow_handover", guard_mark_active_clear_done_handover),
     ("guard_clear_done_sticky", guard_clear_done_sticky_across_track_loss),
+    ("guard_clear_mark_expires", guard_clear_mark_expires_after_absent),
     ("guard_last_seen_chase", guard_last_seen_pending_chase_after_lock_cleared),
     ("guard_search_chase", guard_search_chase_after_handover),
     ("arbiter_mouse", arbiter_safety_mouse_channels),

@@ -78,6 +78,10 @@ _ACTIVE_CLEAR_DEFAULTS = {
     "gap_sec": 0.25,
     "cooldown_sec": 15.0,
     "active_clear_retry_cooldown_sec": 15.0,
+    # key 级「已消除」标记在守卫长时间未再出现后失效的阈值（秒）。
+    # 黑山老妖每次出现都必须重新走一次消除步骤；死亡框可能不带 guard_key，
+    # 不能只依赖 dying/dead 观测来清标记。0 表示禁用过期重置。
+    "active_clear_key_reset_absent_sec": 600.0,
 }
 _WORKFLOW_DEFAULTS = {
     "enabled": False,
@@ -780,6 +784,13 @@ def _normalize_active_clear(payload: dict) -> dict:
         ),
         "active_clear.active_clear_retry_cooldown_sec",
     )
+    key_reset_absent_sec = _non_negative_float(
+        raw.get(
+            "active_clear_key_reset_absent_sec",
+            _ACTIVE_CLEAR_DEFAULTS["active_clear_key_reset_absent_sec"],
+        ),
+        "active_clear.active_clear_key_reset_absent_sec",
+    )
     return {
         "enabled": enabled,
         "attack_key": attack_key,
@@ -788,6 +799,7 @@ def _normalize_active_clear(payload: dict) -> dict:
         "gap_sec": gap_sec,
         "cooldown_sec": cooldown_sec,
         "active_clear_retry_cooldown_sec": retry_cooldown_sec,
+        "active_clear_key_reset_absent_sec": key_reset_absent_sec,
         "workflow": _normalize_active_clear_workflow(raw),
     }
 

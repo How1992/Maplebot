@@ -910,6 +910,13 @@ class Combat:
                 skill=self._last_skill,
                 cast_locked=True,
             )
+        if self._edge_guard_hit:
+            # 贴边击退安全边距整轮拒战：显式交还 Patrol 走离边缘，不能进入
+            # hold_attack_empty / flash_hold_active / teleport_eval 原地罚站
+            # （Combat 不会出手，Patrol 又在等同平台清怪 → 实机 P5 右端卡 5~7s）。
+            # 只有硬性前摇锁 cast_lock 允许压过本分支（动画不可打断）。
+            self._clear_target()
+            return self._decision(False, None, "edge_guard_blocked")
         if self._potion_hold:
             # 安全层吃药窗口：不开始新技能，避免药键与技能键同帧竞争导致被游戏吞掉。
             return self._decision(True, None, "potion_hold")

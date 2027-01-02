@@ -1406,6 +1406,22 @@ class BotRuntime:
         self._last_ts = None
         self._reset_anchor_tracking()
         self._reset_occlusion_unstuck(now=self._clock(), reason="resume", log=False)
+        # 暂停/待命期间若游戏已换图（例如人工把角色走到别的图），恢复运行时以当前地图
+        # 为新起点静默同步，不把“暂停期间的换图”当成运行中换图再次停手。
+        try:
+            snap_now = self._engine.latest_snapshot()
+            cur_map = (
+                getattr(snap_now, "map_id", None) if snap_now is not None else None
+            )
+        except Exception:
+            cur_map = None
+        if cur_map is not None and cur_map != self._engine_map_id:
+            try:
+                self._on_map_changed(
+                    int(cur_map), self._clock(), stop_on_switch=False
+                )
+            except Exception:
+                pass
         if self._mode == "single":
             # 从 HUD 点“恢复运行”时 HUD 是前台；单机键鼠只能注入前台窗口，自动把焦点还给游戏。
             try:
@@ -1772,7 +1788,12 @@ class BotRuntime:
         if decision.handover_from == "Combat":
             combat_decision = getattr(decision, "combat", None)
             exit_reason = str(getattr(combat_decision, "reason", "") or "")
-            if exit_reason not in ("out_of_range", "no_target", "turn_blocked"):
+            if exit_reason not in (
+                "out_of_range",
+                "no_target",
+                "turn_blocked",
+                "edge_guard_blocked",
+            ):
                 return False
         nav = self._navigator
         plan = getattr(nav, "plan", None)
@@ -4114,6 +4135,7 @@ class BotRuntime:
             button=button,
             count=int(count),
             score=round(float(hit.get("score", 0.0) or 0.0), 3),
+            partial=bool(hit.get("partial", False)),
         )
         try:
             self._arbiter.tick()
@@ -4171,6 +4193,8 @@ class BotRuntime:
             step_vars["item_hit"] = {
                 "cx": float(hit.get("cx", 0.0)),
                 "cy": float(hit.get("cy", 0.0)),
+                "score": float(hit.get("score", 0.0) or 0.0),
+                "partial": bool(hit.get("partial", False)),
             }
             state["subphase"] = "click_item"
             return
@@ -4235,6 +4259,13 @@ class BotRuntime:
                 step_type="drag_item_drop",
                 item_abs=step_vars.get("item_abs"),
                 drop_abs=step_vars.get("drop_abs"),
+                item_score=round(
+                    float((step_vars.get("item_hit") or {}).get("score", 0.0) or 0.0),
+                    3,
+                ),
+                item_partial=bool(
+                    (step_vars.get("item_hit") or {}).get("partial", False)
+                ),
             )
             return
 
@@ -4365,6 +4396,19 @@ class BotRuntime:
                 step_vars["best_score"] = round(
                     max(prev_best, raw_score), 4
                 )
+            if isinstance(hit, dict):
+                step_vars["target_partial"] = bool(hit.get("partial", False))
+                bbox = hit.get("bbox")
+                if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+                    try:
+                        step_vars["last_bbox"] = [
+                            round(float(bbox[0]), 1),
+                            round(float(bbox[1]), 1),
+                            round(float(bbox[2]), 1),
+                            round(float(bbox[3]), 1),
+                        ]
+                    except (TypeError, ValueError):
+                        pass
             if hit is None:
                 streak = int(step_vars.get("missing_streak", 0) or 0) + 1
                 step_vars["missing_streak"] = streak
@@ -4487,6 +4531,8 @@ class BotRuntime:
             timeout_sec=round(timeout, 2),
             target_seen=bool(sv.get("target_seen", False)),
             best_score=round(best, 4),
+            target_partial=bool(sv.get("target_partial", False)),
+            best_bbox=sv.get("last_bbox"),
             missing_streak=int(sv.get("missing_streak", 0) or 0),
             attacks_sent=int(sv.get("attacks_sent", 0) or 0),
         )
@@ -6259,8 +6305,11 @@ class BotRuntime:
             print(f"[warn] watchdog: {alarm}")
         self.alarms = self.alarms[-20:]
 
-    def _on_map_changed(self, map_id: int | None, now: float) -> None:
+    def _on_map_changed(
+        self, map_id: int | None, now: float, *, stop_on_switch: bool = True
+    ) -> None:
         """切图清理：即使新地图快照尚未 ready，也必须立即清空旧图计划与瞬态。"""
+        old_map = self._engine_map_id
         if self._buff_active:
             self._cancel_buff(now, "map_change")
         self._knockback_hold = False
@@ -6296,6 +6345,23 @@ class BotRuntime:
         self._reset_guard_runtime_state(clear_plan=False)
         self._guard_rope_warned_map = None
         self._sync_map(map_id)
+        if (
+            stop_on_switch
+            and old_map is not None
+            and map_id is not None
+            and int(map_id) != int(old_map)
+            and getattr(self, "_map_waypoints", None)
+        ):
+            # 运行中换图（回城/被传送/进错图）即停手：回城后在新图继续巡逻只会空跑
+            # （实机 18:29 回城后在 211040200 空转 5 分半无收益），等人工确认后点“恢复运行”。
+            self._soft_stop("map_changed")
+            _LOG.log_event(
+                INFO,
+                "runtime",
+                "地图切换后停手（换图即停，等待人工恢复运行；允许外部接管）",
+                old_map=int(old_map),
+                new_map=int(map_id),
+            )
 
     def _occlusion_unstuck_config(self) -> dict:
         params = getattr(self, "_watchdog_params", None)
@@ -6559,6 +6625,9 @@ class BotRuntime:
             # OCR 已切换 map_id 但新图尚未 ready（无底图/几何缺失）时也必须立刻切换，
             # 清空旧图 plan 并禁止继续执行旧地图航点动作。
             self._on_map_changed(snapshot.map_id, now)
+            if self._paused:
+                # 换图即停手：本帧不再评估/下发任何动作，下一帧直接走 paused 分支。
+                return
         if snapshot is None or not snapshot.ready:
             if self._ready_at is None:
                 self._ready_at = now
@@ -7034,6 +7103,16 @@ class BotRuntime:
             and grounded_now
             and not route_combat_suspend
         )
+        # ROPE_GRAB 的 grab_runup 助跑阶段：即使因「跨平台离台路线遇战斗承诺」触发
+        # route_combat_suspend（此时 align_guard 会失效），也绝不允许 Combat 的瞬移/
+        # 追击/AoE 走位把角色带离助跑（实机 01:31:25 grab_runup 中战斗瞬移，从 P4
+        # x=1111 瞬移到 x=1275 掉到 P5 并触发 runup_reset）。只 root 位移，不屏蔽
+        # 原地出招，保持「远距赶路允许清怪」的既有语义。
+        grab_runup_rooted = bool(
+            step_action == "ROPE_GRAB"
+            and nav_state_text in ("ALIGN", "EXEC")
+            and nav_result_reason == "grab_runup"
+        )
         nav_rooted = (
             (
                 step_action
@@ -7048,6 +7127,7 @@ class BotRuntime:
                 )
             )
             or align_guard
+            or grab_runup_rooted
             or preempt_starved
         )
         rooted_setter = getattr(combat, "set_nav_rooted", None)
