@@ -56,6 +56,17 @@ from ui_tools.labels import (
     owner_label,
     snapshot_stale_text,
 )
+from ui_tools.minimap_pip import (
+    GeofenceZone,
+    coerce_geofences,
+    crop_frame_for_minimap,
+    map_display_name as _map_display_name,
+    norm_to_pip_pos as _pip_norm_to_pos,
+    norm_to_world as _pip_norm_to_world,
+    pip_pos_to_norm as _pip_pos_to_norm,
+    to_rgb_array as _pip_to_rgb_array,
+    world_to_norm as _pip_world_to_norm,
+)
 from ui_tools.theme import (
     ACCENT,
     ACCENT_SOFT,
@@ -692,6 +703,19 @@ def _point_segment_distance(px: float, py: float, x1: float, y1: float, x2: floa
     return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
 
 
+# ---- 实时小地图浮窗（PiP）布局常量：固定屏幕坐标，不随拓扑缩放/平移变 ------------
+_PIP_LEFT = 12.0
+_PIP_TOP = 40.0              # 避开左上角「精简/全图」按钮行 (y=10..32)
+_PIP_TITLE_H = 20.0
+_PIP_PAD = 4.0
+_PIP_MIN_W = 140.0
+_PIP_MAX_W = 240.0
+_PIP_MAX_H = 190.0
+_PIP_PLACEHOLDER_H = 44.0
+_PIP_MIN_INTERVAL_SEC = 0.08  # 裁剪/转图节流 ≤12.5Hz，避免每帧重复深拷贝
+_PIP_OFFLINE_ROOT = _PROJECT_ROOT / "data" / "client" / "minimap_images"
+
+
 class TopologyCanvas(QtWidgets.QWidget):
     """世界坐标系拓扑画布（Y 向下，与游戏世界一致）。"""
 
@@ -720,6 +744,25 @@ class TopologyCanvas(QtWidgets.QWidget):
         self._legend_collapsed = False
         self._view_btn_rects: list[tuple[QtCore.QRectF, str]] = []
         self._missing_banner_rect: QtCore.QRectF | None = None
+        # 实时小地图浮窗（PiP）：固定屏幕坐标的圆角卡片，只读实时帧 + 防残影/节流。
+        self.show_minimap_pip = True
+        self._minimap_collapsed = False
+        self._minimap_pip_rect: QtCore.QRectF | None = None
+        self._minimap_image_rect: QtCore.QRectF | None = None
+        self._minimap_collapse_rect: QtCore.QRectF | None = None
+        self._minimap_pip_image: QtGui.QImage | None = None
+        self._minimap_pip_pixmap: QtGui.QPixmap | None = None
+        self._minimap_pip_source_px: tuple[int, int] | None = None
+        self._minimap_pip_last_inner: tuple[int, int, int, int] | None = None
+        self._minimap_pip_map_id: int | None = None
+        self._minimap_pip_name = ""
+        self._minimap_pip_status = ""
+        self._minimap_pip_static = False
+        self._minimap_pip_updated_at = 0.0
+        # 电子围栏预留：纯数据列表（默认空，不参与任何业务决策），仅在浮窗图像上叠加绘制。
+        self._geofences: tuple[GeofenceZone, ...] = ()
+        self.minimap_geometry_provider = None
+        self._minimap_geometry_cache: tuple | None = None
         # 视图缩放 / 平移（滚轮缩放、左键拖拽、右键菜单复位），只影响显示。
         self._zoom = 1.0
         self._pan_x = 0.0
@@ -768,6 +811,460 @@ class TopologyCanvas(QtWidgets.QWidget):
     def toggle_action_visible(self, action: str) -> None:
         if action in self._action_visible:
             self.set_action_visible(action, not self._action_visible[action])
+
+    # ---- 实时小地图浮窗（PiP）与电子围栏预留接口 ---------------------------
+
+    def set_minimap_pip_visible(self, visible: bool, *, notify: bool = True) -> None:
+        """显示/隐藏左上角实时小地图浮窗（右下角胶囊开关与偏好持久化共用入口）。"""
+        value = bool(visible)
+        if value == self.show_minimap_pip:
+            return
+        self.show_minimap_pip = value
+        if not value:
+            self._minimap_pip_rect = None
+            self._minimap_image_rect = None
+            self._minimap_collapse_rect = None
+            self._reset_minimap_pip("")
+        self.update()
+        if notify:
+            self._notify_view_changed()
+
+    def toggle_minimap_pip(self) -> None:
+        self.set_minimap_pip_visible(not self.show_minimap_pip)
+
+    def set_geofences(self, zones) -> None:
+        """电子围栏预留入口：喂入 GeofenceZone/dict 列表即可叠加显示（默认空列表）。"""
+        self._geofences = coerce_geofences(zones)
+        self.update()
+
+    @property
+    def geofences(self) -> tuple[GeofenceZone, ...]:
+        return self._geofences
+
+    def _set_minimap_pip_map(self, map_id: int | None, name: str = "") -> None:
+        """同步浮窗标题所用的地图标识：优先中文名，缺失回退编号。"""
+        self._minimap_pip_map_id = map_id
+        if map_id is None:
+            self._minimap_pip_name = ""
+        else:
+            self._minimap_pip_name = _map_display_name(map_id, fallback=name)
+
+    def _reset_minimap_pip(self, status: str = "") -> None:
+        self._minimap_pip_image = None
+        self._minimap_pip_pixmap = None
+        self._minimap_pip_source_px = None
+        self._minimap_pip_last_inner = None
+        self._minimap_pip_static = False
+        self._minimap_pip_updated_at = 0.0
+        self._minimap_pip_status = str(status or "")
+
+    def update_minimap_pip(self, snapshot, frame, now: float) -> None:
+        """按 minimap_view.inner_box 从实时帧只读裁剪小地图并转 QImage（带节流/降级）。"""
+        if not self.show_minimap_pip:
+            if self._minimap_pip_image is not None or self._minimap_pip_status:
+                self._reset_minimap_pip("")
+            return
+        map_id = None if snapshot is None else getattr(snapshot, "map_id", None)
+        if map_id is None:
+            self._set_minimap_pip_map(None)
+            self._reset_minimap_pip("无实时地图")
+            self.update()
+            return
+        if self._minimap_pip_map_id != map_id:
+            self._set_minimap_pip_map(map_id)
+            self._reset_minimap_pip("等待实时画面…")
+            self.update()
+        view = getattr(snapshot, "minimap_view", None)
+        inner_box = None if view is None else getattr(view, "inner_box", None)
+        if not inner_box:
+            if (
+                self._minimap_pip_image is not None
+                or self._minimap_pip_status != "等待小地图识别…"
+            ):
+                self._reset_minimap_pip("等待小地图识别…")
+                self.update()
+            return
+        if frame is None:
+            if (
+                self._minimap_pip_image is not None
+                or self._minimap_pip_status != "等待实时画面…"
+            ):
+                self._reset_minimap_pip("等待实时画面…")
+                self.update()
+            return
+        try:
+            box_key = tuple(int(round(float(value))) for value in list(inner_box)[:4])
+            if len(box_key) != 4:
+                box_key = None
+        except (TypeError, ValueError):
+            box_key = None
+        if box_key is None:
+            if (
+                self._minimap_pip_image is not None
+                or self._minimap_pip_status != "小地图框无效"
+            ):
+                self._reset_minimap_pip("小地图框无效")
+                self.update()
+            return
+        # 节流只对「同一个裁剪框 + 已有图像」生效：内框变化（重框选）要立即重裁/清空。
+        if (
+            self._minimap_pip_image is not None
+            and box_key == self._minimap_pip_last_inner
+            and float(now) - float(self._minimap_pip_updated_at) < _PIP_MIN_INTERVAL_SEC
+        ):
+            return
+        self._minimap_pip_last_inner = box_key
+        crop = crop_frame_for_minimap(frame, box_key)
+        rgb = _pip_to_rgb_array(crop) if crop is not None else None
+        if rgb is None:
+            if (
+                self._minimap_pip_image is not None
+                or self._minimap_pip_status != "小地图框无效"
+            ):
+                self._reset_minimap_pip("小地图框无效")
+                self.update()
+            return
+        height, width = int(rgb.shape[0]), int(rgb.shape[1])
+        image = QtGui.QImage(
+            rgb.data, width, height, int(rgb.strides[0]), QtGui.QImage.Format_RGB888
+        ).copy()
+        if image.isNull():
+            self._reset_minimap_pip("小地图渲染失败")
+            self.update()
+            return
+        self._minimap_pip_image = image
+        self._minimap_pip_pixmap = QtGui.QPixmap.fromImage(image)
+        self._minimap_pip_source_px = (width, height)
+        self._minimap_pip_static = False
+        self._minimap_pip_status = ""
+        self._minimap_pip_updated_at = float(now)
+        self.update()
+
+    def set_minimap_static_map(self, map_id: int | None) -> None:
+        """离线查看模式回退：读静态底图 minimap_images/<map_id>.png，缺失则占位提示。"""
+        if not self.show_minimap_pip:
+            return
+        if map_id is None:
+            self._set_minimap_pip_map(None)
+            self._reset_minimap_pip("离线查看 · 无小地图底图")
+            self.update()
+            return
+        if (
+            self._minimap_pip_map_id == int(map_id)
+            and self._minimap_pip_static
+            and self._minimap_pip_image is not None
+        ):
+            return
+        compiled_name = ""
+        compiled = self._compiled
+        if compiled is not None and getattr(compiled, "map_id", None) == int(map_id):
+            compiled_name = str(getattr(compiled, "map_name", "") or "")
+        self._set_minimap_pip_map(int(map_id), name=compiled_name)
+        path = _PIP_OFFLINE_ROOT / f"{int(map_id)}.png"
+        image = QtGui.QImage(str(path)) if path.is_file() else QtGui.QImage()
+        if image.isNull():
+            self._reset_minimap_pip("离线查看 · 无小地图底图")
+            self.update()
+            return
+        self._minimap_pip_image = image
+        self._minimap_pip_pixmap = QtGui.QPixmap.fromImage(image)
+        self._minimap_pip_source_px = (int(image.width()), int(image.height()))
+        self._minimap_pip_static = True
+        self._minimap_pip_status = ""
+        self._minimap_pip_updated_at = 0.0
+        self.update()
+
+    def _minimap_pip_metrics(self):
+        """计算浮窗卡片/图像区/标题条矩形（固定屏幕坐标；写入缓存供鼠标命中）。"""
+        self._minimap_pip_rect = None
+        self._minimap_image_rect = None
+        self._minimap_collapse_rect = None
+        if not self.show_minimap_pip:
+            return None
+        width = float(self.width())
+        height = float(self.height())
+        if width < 120.0 or height < 80.0:
+            return None
+        left = _PIP_LEFT
+        top = _PIP_TOP
+        right_limit = width - _PIP_LEFT
+        legend = self._legend_box
+        if legend is not None and float(legend.left()) > left + 60.0:
+            right_limit = min(right_limit, float(legend.left()) - 8.0)
+        max_w = min(_PIP_MAX_W, max(_PIP_MIN_W, width * 0.32))
+        avail = right_limit - left
+        if avail >= 90.0:
+            max_w = min(max_w, avail)
+        else:
+            max_w = max(90.0, avail)
+        max_h = max(84.0, min(_PIP_MAX_H, height - top - 34.0))
+        aspect = None
+        if self._minimap_pip_source_px:
+            sw, sh = self._minimap_pip_source_px
+            if sw > 0 and sh > 0:
+                aspect = float(sw) / float(sh)
+        title_h = _PIP_TITLE_H
+        pad = _PIP_PAD
+        image_rect = None
+        if aspect is not None and not self._minimap_collapsed:
+            img_max_w = max(40.0, max_w - 2.0 * pad)
+            img_max_h = max(30.0, max_h - title_h - 2.0 * pad)
+            img_w = img_max_w
+            img_h = img_w / aspect
+            if img_h > img_max_h:
+                img_h = img_max_h
+                img_w = img_h * aspect
+            card_w = img_w + 2.0 * pad
+            card_h = title_h + img_h + 2.0 * pad
+            image_rect = QtCore.QRectF(left + pad, top + title_h + pad, img_w, img_h)
+        else:
+            card_w = min(max_w, 150.0 if self._minimap_collapsed else 168.0)
+            card_h = title_h if self._minimap_collapsed else title_h + _PIP_PLACEHOLDER_H
+        card = QtCore.QRectF(left, top, card_w, card_h)
+        header = QtCore.QRectF(left, top, card_w, title_h)
+        self._minimap_pip_rect = card
+        self._minimap_image_rect = image_rect
+        self._minimap_collapse_rect = header
+        return card, image_rect, header
+
+    # ---- 坐标映射辅助（归一化 <-> 浮窗像素 <-> 世界坐标） --------------------
+
+    def _minimap_image_rect_parts(self):
+        rect = self._minimap_image_rect
+        if rect is None:
+            metrics = self._minimap_pip_metrics()
+            rect = metrics[1] if metrics is not None else None
+        if rect is None:
+            return None
+        return (
+            float(rect.left()),
+            float(rect.top()),
+            float(rect.width()),
+            float(rect.height()),
+        )
+
+    def pip_pos_to_norm(self, pos) -> tuple[float, float] | None:
+        """浮窗图像区屏幕坐标（QPointF / (x, y)）→ 小地图归一化坐标 [0..1]；不可用返回 None。"""
+        try:
+            px = float(pos.x()) if hasattr(pos, "x") else float(pos[0])
+            py = float(pos.y()) if hasattr(pos, "y") else float(pos[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        rect = self._minimap_image_rect_parts()
+        if rect is None:
+            return None
+        return _pip_pos_to_norm(px, py, rect)
+
+    def norm_to_pip_pos(self, nx: float, ny: float) -> tuple[float, float] | None:
+        rect = self._minimap_image_rect_parts()
+        if rect is None:
+            return None
+        return _pip_norm_to_pos(nx, ny, rect)
+
+    def _minimap_viewport_px(self):
+        snapshot = self._snapshot
+        view = getattr(snapshot, "minimap_view", None) if snapshot is not None else None
+        inner = getattr(view, "inner_box", None) if view is not None else None
+        if inner:
+            try:
+                w = float(inner[2])
+                h = float(inner[3])
+                if w > 0.0 and h > 0.0:
+                    return (w, h)
+            except (TypeError, ValueError, IndexError):
+                pass
+        if self._minimap_pip_source_px:
+            return (
+                float(self._minimap_pip_source_px[0]),
+                float(self._minimap_pip_source_px[1]),
+            )
+        return None
+
+    def _minimap_geometry(self):
+        provider = self.minimap_geometry_provider
+        snapshot = self._snapshot
+        map_id = getattr(snapshot, "map_id", None) if snapshot is not None else None
+        if not callable(provider) or map_id is None:
+            return None
+        cache = self._minimap_geometry_cache
+        if cache is not None and cache[0] == map_id and cache[1] is provider:
+            return cache[2]
+        try:
+            geometry = provider(int(map_id))
+        except Exception:
+            geometry = None
+        self._minimap_geometry_cache = (map_id, provider, geometry)
+        return geometry
+
+    def norm_to_world(self, nx: float, ny: float) -> tuple[float, float] | None:
+        """浮窗归一化坐标 → 游戏世界坐标（复用 MinimapGeometry 与卷轴偏移；缺信息 None）。"""
+        snapshot = self._snapshot
+        view = getattr(snapshot, "minimap_view", None) if snapshot is not None else None
+        geometry = self._minimap_geometry()
+        viewport = self._minimap_viewport_px()
+        if geometry is None or viewport is None or view is None:
+            return None
+        return _pip_norm_to_world(
+            nx,
+            ny,
+            geometry,
+            viewport_px=viewport,
+            scroll_offset=(
+                getattr(view, "scroll_offset_x", 0.0),
+                getattr(view, "scroll_offset_y", 0.0),
+            ),
+        )
+
+    def world_to_norm(self, wx: float, wy: float) -> tuple[float, float] | None:
+        snapshot = self._snapshot
+        view = getattr(snapshot, "minimap_view", None) if snapshot is not None else None
+        geometry = self._minimap_geometry()
+        viewport = self._minimap_viewport_px()
+        if geometry is None or viewport is None or view is None:
+            return None
+        return _pip_world_to_norm(
+            wx,
+            wy,
+            geometry,
+            viewport_px=viewport,
+            scroll_offset=(
+                getattr(view, "scroll_offset_x", 0.0),
+                getattr(view, "scroll_offset_y", 0.0),
+            ),
+        )
+
+    def _paint_minimap_pip(self, painter: QtGui.QPainter) -> None:
+        """左上角实时小地图浮窗：固定屏幕坐标的圆角卡片（不随拓扑缩放/平移变形）。"""
+        metrics = self._minimap_pip_metrics()
+        if metrics is None:
+            return
+        card, image_rect, _header = metrics
+        painter.save()
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(qcolor(OVERLAY_BG, 0.92))
+        painter.drawRoundedRect(card, RADIUS_MD, RADIUS_MD)
+        # 标题条（半透明深色，顶部圆角）
+        header_clip = QtGui.QPainterPath()
+        header_clip.addRoundedRect(card, RADIUS_MD, RADIUS_MD)
+        painter.save()
+        painter.setClipPath(header_clip)
+        painter.setBrush(qcolor(SURFACE_RAISED, 0.85))
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.drawRect(QtCore.QRectF(card.left(), card.top(), card.width(), _PIP_TITLE_H))
+        painter.restore()
+        painter.setFont(theme_font(8, bold=True))
+        painter.setPen(_TEXT_STRONG)
+        title_metrics = painter.fontMetrics()
+        map_id = self._minimap_pip_map_id
+        map_name = self._minimap_pip_name
+        chevron = "▸" if self._minimap_collapsed else "▾"
+        if map_id is None:
+            title = "实时小地图"
+        elif map_name:
+            # 标题优先显示中文地图名（本地表/编译产物），编号作缺失兜底。
+            title = f"实时小地图 · {map_name}"
+        else:
+            title = f"实时小地图 · {map_id}"
+        chev_w = title_metrics.horizontalAdvance(chevron) + 12.0
+        text_rect = QtCore.QRectF(
+            card.left() + 8.0,
+            card.top(),
+            max(10.0, card.width() - chev_w - 10.0),
+            _PIP_TITLE_H,
+        )
+        painter.drawText(
+            text_rect,
+            QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft,
+            title_metrics.elidedText(title, QtCore.Qt.ElideRight, int(text_rect.width())),
+        )
+        painter.setPen(_ACCENT)
+        painter.drawText(
+            QtCore.QRectF(card.right() - chev_w, card.top(), chev_w - 4.0, _PIP_TITLE_H),
+            QtCore.Qt.AlignCenter,
+            chevron,
+        )
+        if image_rect is not None and self._minimap_pip_image is not None:
+            painter.save()
+            clip = QtGui.QPainterPath()
+            clip.addRoundedRect(image_rect, RADIUS_SM, RADIUS_SM)
+            painter.setClipPath(clip)
+            painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
+            if self._minimap_pip_pixmap is not None:
+                painter.drawPixmap(
+                    image_rect,
+                    self._minimap_pip_pixmap,
+                    QtCore.QRectF(self._minimap_pip_pixmap.rect()),
+                )
+            else:
+                painter.drawImage(image_rect, self._minimap_pip_image)
+            # 电子围栏叠加层：绘制完实时小地图图片后、浮窗边框前（预留接口）。
+            self._paint_minimap_geofence_overlay(painter, image_rect)
+            painter.restore()
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.setPen(QtGui.QPen(qcolor(OVERLAY_BORDER, 0.25), 1.0))
+            painter.drawRoundedRect(image_rect, RADIUS_SM, RADIUS_SM)
+        elif not self._minimap_collapsed:
+            placeholder = QtCore.QRectF(
+                card.left() + 6.0,
+                card.top() + _PIP_TITLE_H,
+                card.width() - 12.0,
+                max(10.0, card.height() - _PIP_TITLE_H - 4.0),
+            )
+            painter.setPen(_MUTED)
+            painter.setFont(theme_font(8))
+            painter.drawText(
+                placeholder,
+                QtCore.Qt.AlignCenter,
+                self._minimap_pip_status or "等待实时画面…",
+            )
+        # 卡片边框最后画，避免盖住图像/围栏。
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.setPen(QtGui.QPen(qcolor(OVERLAY_BORDER, 0.45), 1.0))
+        painter.drawRoundedRect(card, RADIUS_MD, RADIUS_MD)
+        painter.restore()
+
+    def _paint_minimap_geofence_overlay(
+        self, painter: QtGui.QPainter, image_rect: QtCore.QRectF
+    ) -> None:
+        """电子围栏叠加层（预留）：归一化顶点映射到浮窗图像矩形；默认无数据零开销。"""
+        if not self._geofences or image_rect is None:
+            return
+        parts = (
+            float(image_rect.left()),
+            float(image_rect.top()),
+            float(image_rect.width()),
+            float(image_rect.height()),
+        )
+        if parts[2] <= 0.0 or parts[3] <= 0.0:
+            return
+        for zone in self._geofences:
+            if not getattr(zone, "enabled", True):
+                continue
+            pts = zone.polygon_norm()
+            if len(pts) < 3:
+                continue
+            polygon = QtGui.QPolygonF()
+            for nx, ny in pts:
+                mapped = _pip_norm_to_pos(nx, ny, parts)
+                if mapped is None:
+                    polygon = QtGui.QPolygonF()
+                    break
+                polygon.append(QtCore.QPointF(mapped[0], mapped[1]))
+            if polygon.isEmpty():
+                continue
+            tone = (
+                SUCCESS
+                if str(getattr(zone, "kind", "forbid")).strip().lower() == "allow"
+                else DANGER
+            )
+            painter.save()
+            brush = QtGui.QColor(tone)
+            brush.setAlpha(48)
+            painter.setBrush(brush)
+            painter.setPen(QtGui.QPen(QtGui.QColor(tone), 1.6))
+            painter.drawPolygon(polygon)
+            painter.restore()
 
     def _edge_state(self, edge) -> tuple[bool, int]:
         """返回 (是否人工禁用, 失败惩罚次数)。"""
@@ -878,6 +1375,22 @@ class TopologyCanvas(QtWidgets.QWidget):
         self._snapshot = snapshot
         self._topology = topology
         self._compiled = compiled
+        if snapshot is not None:
+            new_map_id = snapshot.map_id
+            if (
+                self._minimap_pip_map_id is not None
+                and self._minimap_pip_map_id != new_map_id
+            ):
+                # 切图保护：立即清空旧图小地图，避免新图首帧前保留上一张图的残影。
+                self._reset_minimap_pip("等待实时画面…")
+            compiled_name = ""
+            if (
+                compiled is not None
+                and new_map_id is not None
+                and getattr(compiled, "map_id", None) == new_map_id
+            ):
+                compiled_name = str(getattr(compiled, "map_name", "") or "")
+            self._set_minimap_pip_map(new_map_id, name=compiled_name)
         world = snapshot.world if snapshot is not None else None
         self.missing_platform = bool(
             world is not None and world.plat_id is None and world.rope_id is None
@@ -933,12 +1446,22 @@ class TopologyCanvas(QtWidgets.QWidget):
     # ---- 交互（仅影响视图，不触碰引擎） -----------------------------------
 
     def wheelEvent(self, event: QtGui.QWheelEvent) -> None:  # noqa: N802 - Qt 命名
+        metrics = self._minimap_pip_metrics()
+        if metrics is not None and metrics[0].contains(event.position()):
+            # 鼠标落在小地图浮窗内：拦截滚轮，不缩放底层拓扑画布。
+            event.accept()
+            return
         step = 1.2 if event.angleDelta().y() > 0 else 1.0 / 1.2
         self._zoom = min(40.0, max(1.0, self._zoom * step))
         self.update()
 
     def contextMenuEvent(self, event: QtGui.QContextMenuEvent) -> None:  # noqa: N802 - Qt 命名
         """右键菜单：添加航点 / 切换禁用边 / 复位视图。"""
+        metrics = self._minimap_pip_metrics()
+        if metrics is not None and metrics[0].contains(event.pos()):
+            # 浮窗内右键不触发拓扑编辑菜单（避免误在世界坐标下落航点/禁边）。
+            event.accept()
+            return
         menu = QtWidgets.QMenu(self)
         wx, wy = self._world_at(event.pos())
         add_action = menu.addAction(f"添加航点（x={wx:.0f}, y={wy:.0f}）")
@@ -1025,6 +1548,18 @@ class TopologyCanvas(QtWidgets.QWidget):
         return None
 
     def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802 - Qt 命名
+        metrics = self._minimap_pip_metrics()
+        if metrics is not None and metrics[0].contains(event.position()):
+            # 浮窗内按下：整块拦截（不启动底层拖拽）；左键点标题条切换折叠/展开。
+            if (
+                event.button() == QtCore.Qt.LeftButton
+                and metrics[2] is not None
+                and metrics[2].contains(event.position())
+            ):
+                self._minimap_collapsed = not self._minimap_collapsed
+                self._drag = None
+                self.update()
+            return
         if event.button() == QtCore.Qt.LeftButton:
             pos = event.position()
             for rect, mode in self._mode_rects:
@@ -1041,6 +1576,9 @@ class TopologyCanvas(QtWidgets.QWidget):
                         self._legend_collapsed = not self._legend_collapsed
                         self._hover_edge = None
                         self.update()
+                    elif action == "minimap":
+                        self.toggle_minimap_pip()
+                        return
                     elif action == "reset":
                         self._zoom = 1.0
                         self._pan_x = 0.0
@@ -1072,6 +1610,7 @@ class TopologyCanvas(QtWidgets.QWidget):
             painter.setFont(theme_font(10))
             text = "等待地图数据…" if snapshot is None else f"地图 ID={snapshot.map_id} 暂无拓扑"
             painter.drawText(self.rect(), QtCore.Qt.AlignCenter, text)
+            self._paint_minimap_pip(painter)
             self._paint_missing_border(painter)
             self._paint_view_controls(painter)
             painter.end()
@@ -1179,6 +1718,7 @@ class TopologyCanvas(QtWidgets.QWidget):
             painter.setFont(theme_font(8, mono=True))
             painter.drawText(QtCore.QPointF(px + 8, py - 6), f"({world.wx:.0f},{world.wy:.0f})")
 
+        self._paint_minimap_pip(painter)
         self._paint_missing_border(painter)
         self._paint_view_controls(painter)
         painter.end()
@@ -1401,6 +1941,7 @@ class TopologyCanvas(QtWidgets.QWidget):
         painter.setFont(theme_font(8, mono=True))
         metrics = painter.fontMetrics()
         entries = [
+            ("minimap", "小地图"),
             ("legend_toggle", "图例 ▾" if not self._legend_collapsed else "图例 ▸"),
             ("reset", "复位视图"),
             ("zoom", f"{self._zoom:.1f}x"),
@@ -1417,7 +1958,12 @@ class TopologyCanvas(QtWidgets.QWidget):
             painter.setBrush(_OVERLAY_BG)
             painter.drawRoundedRect(rect, btn_h / 2.0, btn_h / 2.0)
             painter.setBrush(QtCore.Qt.NoBrush)
-            painter.setPen(_TEXT if action != "zoom" else _ACCENT)
+            if action == "zoom":
+                painter.setPen(_ACCENT)
+            elif action == "minimap":
+                painter.setPen(_ACCENT if self.show_minimap_pip else _MUTED)
+            else:
+                painter.setPen(_TEXT)
             painter.drawText(rect, QtCore.Qt.AlignCenter, label)
             self._view_btn_rects.append((rect, action))
             x += width + gap
@@ -1429,6 +1975,14 @@ class TopologyCanvas(QtWidgets.QWidget):
         top_y = 40.0
         left = 12.0
         right = float(self.width()) - 12.0
+        # 左上角实时小地图浮窗也要避让：告警横幅从浮窗右侧起算。
+        if self.show_minimap_pip:
+            pip_rect = self._minimap_pip_rect
+            if pip_rect is None:
+                metrics = self._minimap_pip_metrics()
+                pip_rect = metrics[0] if metrics is not None else None
+            if pip_rect is not None:
+                left = max(left, float(pip_rect.right()) + 8.0)
         if self._legend_box is not None:
             right = min(right, self._legend_box.left() - 8.0)
         # 底部悬浮控制条所在高度也要避开（小画布时）。
@@ -3018,6 +3572,8 @@ class HudWindow(QtWidgets.QMainWindow):
         compiled_provider=None,
         offline_map_id: int | None = None,
         frame_provider=None,
+        snapshot_frame_provider=None,
+        minimap_geometry_provider=None,
         vision_status_provider=None,
         command_sink=None,
         penalty_provider=None,
@@ -3034,6 +3590,10 @@ class HudWindow(QtWidgets.QMainWindow):
         self._compiled_provider = compiled_provider
         self._offline_map_id = offline_map_id
         self._frame_provider = frame_provider
+        # 实时小地图 PiP 优先用「与最新快照同帧」的底图（对齐 minimap_view.inner_box），
+        # 未注入时退回 frame_provider。
+        self._snapshot_frame_provider = snapshot_frame_provider
+        self._minimap_geometry_provider = minimap_geometry_provider
         self._vision_status_provider = vision_status_provider
         self._command_sink = command_sink
         self._penalty_provider = penalty_provider
@@ -3070,6 +3630,7 @@ class HudWindow(QtWidgets.QMainWindow):
         self._panel_last_width = 480
 
         self.canvas = TopologyCanvas()
+        self.canvas.minimap_geometry_provider = self._minimap_geometry_provider
         self.vision_canvas = VisionCanvas()
         self._apply_ui_prefs_to_canvases()
         self.canvas.on_view_changed = self._save_ui_prefs
@@ -3194,7 +3755,7 @@ class HudWindow(QtWidgets.QMainWindow):
         self.map_ready_label.setSizePolicy(
             QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed
         )
-        self.map_ready_label.setToolTip("当前地图 ID 与就绪状态（完整性能诊断见 Maplebot 悬停提示）")
+        self.map_ready_label.setToolTip("当前地图中文名/ID 与就绪状态（完整性能诊断见 Maplebot 悬停提示）")
         header_layout.insertWidget(1, self.map_ready_label)
         header_layout.setAlignment(self.map_ready_label, QtCore.Qt.AlignVCenter)
         self.vitals_label = QtWidgets.QLabel("HP — · MP —")
@@ -3375,6 +3936,9 @@ class HudWindow(QtWidgets.QMainWindow):
             if isinstance(actions, dict):
                 for action, visible in actions.items():
                     self.canvas.set_action_visible(str(action), bool(visible))
+            show_pip = topo.get("show_minimap_pip")
+            if isinstance(show_pip, bool):
+                self.canvas.set_minimap_pip_visible(show_pip, notify=False)
         vision = prefs.get("vision")
         if isinstance(vision, dict):
             mode = vision.get("mode")
@@ -3393,6 +3957,7 @@ class HudWindow(QtWidgets.QMainWindow):
             "topology": {
                 "mode": self.canvas.view_mode,
                 "actions": self.canvas.action_visibility,
+                "show_minimap_pip": bool(self.canvas.show_minimap_pip),
             },
             "vision": {
                 "mode": self.vision_canvas.view_mode,
@@ -3662,6 +4227,28 @@ class HudWindow(QtWidgets.QMainWindow):
         self._render_enabled = bool(enabled)
         self.vision_canvas.set_render_enabled(self._render_enabled)
 
+    def _refresh_minimap_pip(self, snapshot, now: float) -> None:
+        """左上角实时小地图：仅开关开启且处于拓扑/寻路页时才裁剪最新帧（只读）。"""
+        if not self.canvas.show_minimap_pip:
+            self.canvas.update_minimap_pip(None, None, now)
+            return
+        if self.tabs.currentIndex() != 0 or self.isMinimized():
+            return
+        if snapshot is None:
+            self.canvas.update_minimap_pip(None, None, now)
+            return
+        view = getattr(snapshot, "minimap_view", None)
+        inner_box = getattr(view, "inner_box", None) if view is not None else None
+        frame_now = None
+        if inner_box and self._render_enabled:
+            provider = self._snapshot_frame_provider or self._frame_provider
+            if provider is not None:
+                try:
+                    frame_now = provider()
+                except Exception:
+                    frame_now = None
+        self.canvas.update_minimap_pip(snapshot, frame_now, now)
+
     def _refresh_preview_frame(self) -> bool:
         """30Hz 预览刷新：只在视觉页可见且渲染开启时拉最新帧，无新帧不重绘。"""
         if not self._render_enabled or self._frame_provider is None:
@@ -3694,9 +4281,15 @@ class HudWindow(QtWidgets.QMainWindow):
     @staticmethod
     def _format_map_badge(snapshot: UIStateSnapshot) -> str:
         map_id = snapshot.map_id if snapshot.map_id is not None else "—"
+        map_name = _map_display_name(snapshot.map_id)
         ready = bool(snapshot.ready)
         tone = SUCCESS if ready else DANGER
-        state_text = "就绪" if ready else "未就绪"
+        if map_name:
+            return (
+                f'<span style="color:{tone};">●</span>'
+                f'<span style="color:{TEXT_STRONG};"> {map_name}</span>'
+                f'<span style="color:{MUTED};"> {map_id}</span>'
+            )
         return (
             f'<span style="color:{tone};">●</span>'
             f'<span style="color:{TEXT_STRONG};"> {map_id}</span>'
@@ -3778,6 +4371,7 @@ class HudWindow(QtWidgets.QMainWindow):
             self.vision_canvas.set_state(None, None, self._vision_status())
             self._update_vision_hint()
             if self._offline_map_id is None:
+                self.canvas.update_minimap_pip(None, None, now)
                 self._set_top_info("等待感知数据…")
                 self._set_map_badge(
                     f'<span style="color:{MUTED};">○</span>'
@@ -3789,13 +4383,26 @@ class HudWindow(QtWidgets.QMainWindow):
             # 离线验收：没有引擎快照，只画编译产物。
             compiled = self._load_compiled(self._offline_map_id)
             self.canvas.set_state(None, None, compiled)
+            self.canvas.set_minimap_static_map(self._offline_map_id)
             self._set_top_info(
                 f"离线查看地图 ID={self._offline_map_id}"
                 f" | 编译产物={'已加载' if compiled is not None else '未找到'}"
             )
+            offline_name = _map_display_name(
+                self._offline_map_id,
+                fallback=(
+                    str(getattr(compiled, "map_name", "") or "")
+                    if compiled is not None
+                    and getattr(compiled, "map_id", None) == self._offline_map_id
+                    else ""
+                ),
+            )
+            offline_label = (
+                f"{offline_name} {self._offline_map_id}" if offline_name else str(self._offline_map_id)
+            )
             self._set_map_badge(
                 f'<span style="color:{ACCENT};">●</span>'
-                f'<span style="color:{TEXT_STRONG};"> {self._offline_map_id} · 离线</span>'
+                f'<span style="color:{TEXT_STRONG};"> {offline_label} · 离线</span>'
             )
             self._set_label_text(self.bottom_label, "离线查看模式")
             self._set_label_text(self.link_label, "离线查看（未连接引擎）")
@@ -3835,6 +4442,7 @@ class HudWindow(QtWidgets.QMainWindow):
         self.vision_canvas.set_state(
             snapshot, frame, self._vision_status(), with_frame=with_frame
         )
+        self._refresh_minimap_pip(snapshot, now)
         self._set_label_text(self.vision_label, self._format_vision(snapshot))
         self._sync_vision_canvas_height()
         self._update_vision_hint()
@@ -3968,8 +4576,14 @@ class HudWindow(QtWidgets.QMainWindow):
     def _format_top(snapshot: UIStateSnapshot) -> str:
         perf = snapshot.perf
         step = "—" if snapshot.measurement_step_px is None else f"{snapshot.measurement_step_px:.2f}px"
+        map_name = _map_display_name(snapshot.map_id)
+        map_text = (
+            snapshot.map_id if snapshot.map_id is not None else "—"
+        )
+        if map_name:
+            map_text = f"{map_name}({map_text})"
         return (
-            f"地图={snapshot.map_id if snapshot.map_id is not None else '—'}"
+            f"地图={map_text}"
             f" | 就绪={'是' if snapshot.ready else '否'}"
             f" | 量化刻度={step}"
             f" | 小地图={perf.get('minimap_ms', 0.0):.2f}ms"
@@ -4094,6 +4708,8 @@ def main(argv: list[str] | None = None) -> int:
         topology_provider = lambda map_id: None  # noqa: E731
         on_close = None
         frame_provider = None
+        snapshot_frame_provider = None
+        minimap_geometry_provider = None
         vision_status_provider = None
     else:
         engine = build_engine(args)
@@ -4102,6 +4718,8 @@ def main(argv: list[str] | None = None) -> int:
         topology_provider = engine.topology
         on_close = engine.stop
         frame_provider = engine.latest_frame
+        snapshot_frame_provider = getattr(engine, "latest_snapshot_frame", None)
+        minimap_geometry_provider = getattr(engine, "minimap_geometry", None)
 
         def vision_status_provider() -> str:
             """预览页状态行：实际推理执行器 + CV 标定/降级原因。"""
@@ -4129,6 +4747,8 @@ def main(argv: list[str] | None = None) -> int:
         compiled_provider=compiled_provider,
         offline_map_id=args.offline_map_id,
         frame_provider=frame_provider,
+        snapshot_frame_provider=snapshot_frame_provider,
+        minimap_geometry_provider=minimap_geometry_provider,
         vision_status_provider=vision_status_provider,
     )
     window.show()

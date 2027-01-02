@@ -934,8 +934,18 @@ def topology_overlay_controls() -> str:
         for rect, _mode in canvas._mode_rects:  # noqa: SLF001
             if banner.intersects(rect):
                 raise AssertionError(f"告警横幅与精简/全图按钮重叠: {banner} vs {rect}")
-        if len(canvas._view_btn_rects) != 3:  # noqa: SLF001
-            raise AssertionError(f"右下角应有 图例折叠/复位/缩放 3 个悬浮胶囊: {canvas._view_btn_rects}")
+        if len(canvas._view_btn_rects) != 4:  # noqa: SLF001
+            raise AssertionError(
+                f"右下角应有 小地图/图例折叠/复位/缩放 4 个悬浮胶囊: {canvas._view_btn_rects}"
+            )
+        pip_rect = canvas._minimap_pip_rect  # noqa: SLF001
+        if pip_rect is None:
+            raise AssertionError("左上角实时小地图浮窗（占位态）应已绘制")
+        if banner.intersects(pip_rect):
+            raise AssertionError(f"告警横幅与小地图浮窗重叠: {banner} vs {pip_rect}")
+        for rect, _mode in canvas._mode_rects:  # noqa: SLF001
+            if rect.intersects(pip_rect):
+                raise AssertionError(f"精简/全图按钮与小地图浮窗重叠: {rect} vs {pip_rect}")
         for rect, action in canvas._view_btn_rects:  # noqa: SLF001
             if banner.intersects(rect):
                 raise AssertionError(f"告警横幅与悬浮胶囊 {action} 重叠")
@@ -979,10 +989,23 @@ def topology_overlay_controls() -> str:
         click(reset_rect.center())
         if abs(canvas._zoom - 1.0) > 1e-6 or abs(canvas._pan_x) > 1e-6:  # noqa: SLF001
             raise AssertionError(f"复位视图未恢复 zoom/pan: {canvas._zoom}, {canvas._pan_x}")
+        # 右下角「小地图」胶囊一键显隐浮窗（并通知外层持久化偏好）。
+        if not canvas.show_minimap_pip:
+            raise AssertionError("默认应显示实时小地图浮窗")
+        pip_btn = next(rect for rect, action in canvas._view_btn_rects if action == "minimap")  # noqa: SLF001
+        click(pip_btn.center())
+        canvas.grab()
+        if canvas.show_minimap_pip or canvas._minimap_pip_rect is not None:  # noqa: SLF001
+            raise AssertionError("点击「小地图」胶囊后应隐藏浮窗并清空命中矩形")
+        pip_btn = next(rect for rect, action in canvas._view_btn_rects if action == "minimap")  # noqa: SLF001
+        click(pip_btn.center())
+        canvas.grab()
+        if not canvas.show_minimap_pip or canvas._minimap_pip_rect is None:  # noqa: SLF001
+            raise AssertionError("再次点击「小地图」胶囊应重新显示浮窗")
     finally:
         canvas.close()
         app.processEvents()
-    return "告警横幅不遮挡预设/图例/悬浮胶囊；图例折叠/展开与复位视图可点击"
+    return "告警横幅不遮挡预设/图例/悬浮胶囊/小地图浮窗；图例折叠/展开、复位视图与小地图显隐可点击"
 
 
 

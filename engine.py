@@ -426,6 +426,22 @@ class PerceptionEngine:
         frame = self._snapshot_frame if self._snapshot_frame is not None else self._last_frame
         return self._fit_frame(frame, max_width)
 
+    def minimap_geometry(self, map_id: int | None = None) -> MinimapGeometry | None:
+        """只读入口：当前小地图几何（与感知同一份 step_x / 卷轴偏移口径）。
+
+        仅供 HUD 小地图浮窗 / 电子围栏做归一化↔世界坐标换算，不参与任何业务决策；
+        地图不一致或几何未就绪时返回 None。
+        """
+        adapter = self._minimap
+        try:
+            current = getattr(adapter, "map_id", None)
+            if map_id is not None and current is not None and int(current) != int(map_id):
+                return None
+            geometry = getattr(adapter, "geometry", None)
+        except Exception:
+            return None
+        return geometry if isinstance(geometry, MinimapGeometry) else None
+
     @staticmethod
     def _fit_frame(frame, max_width: int = 0):
         if frame is None:

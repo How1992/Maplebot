@@ -11,7 +11,8 @@
       "ROPE_GRAB": true,
       "ROPE_CHAIN": true,
       "TELEPORT": true
-    }
+    },
+    "show_minimap_pip": true
   },
   "vision": {
     "mode": "compact",

@@ -171,6 +171,11 @@ class MinimapAdapter:
         return self._map_id
 
     @property
+    def geometry(self) -> MinimapGeometry | None:
+        """只读：当前使用的小地图几何（HUD 小地图浮窗/电子围栏做世界坐标换算复用同一份口径）。"""
+        return self._geometry
+
+    @property
     def inner_box(self) -> tuple[int, int, int, int] | None:
         """当前帧锁定的纯净内画布 (x, y, w, h)，帧坐标系。"""
         return self._inner_box

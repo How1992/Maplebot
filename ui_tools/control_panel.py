@@ -274,7 +274,7 @@ class ControlPanel(QtWidgets.QWidget):
         self._header_bar.setMinimumHeight(HEADER_HEIGHT)
         self._header_layout = QtWidgets.QHBoxLayout(self._header_bar)
         self._header_layout.setContentsMargins(SPACE_MD, 6, SPACE_MD, 6)
-        self._header_layout.setSpacing(5)
+        self._header_layout.setSpacing(4)
         self._owner_label = QtWidgets.QLabel("掌权=—")
         self._owner_label.setStyleSheet(badge_style(_MUTED))
         self._owner_label.setSizePolicy(

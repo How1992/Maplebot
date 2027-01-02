@@ -1145,6 +1145,397 @@ def manual_preview_button() -> str:
     return "人工接管按钮 begin/续租/结束与状态文案正确"
 
 
+def minimap_pip_and_geofence() -> str:
+    """拓扑页左上角实时小地图浮窗：裁剪/切图清空/缩放不变/鼠标隔离/偏好持久化 + 电子围栏预留接口。"""
+    import json
+    import tempfile
+
+    from PySide6 import QtGui
+
+    from ui_tools.minimap_pip import GeofenceZone, map_display_name
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    topology = PlatformMap.load(_MAP_ID, _ROOT / "data" / "maps")
+    compiled = None
+    try:
+        from planner.map_compiler import load_compiled
+
+        compiled = load_compiled(_ROOT / "data" / "compiled" / f"{_MAP_ID}.json")
+    except Exception:
+        compiled = None
+    base = _snapshot(topology.platforms[0])
+    frame = np.full((768, 1366, 3), 24, np.uint8)
+    box = (100, 60, 160, 120)  # x, y, w, h（帧坐标系内画布框）
+    frame[60:180, 100:260] = (0, 0, 255)  # BGR 红：校验 PiP 图像确实来自裁剪区域
+    minimap = MinimapView(inner_box=box, match_reason="no_scroll", matched_x=True, matched_y=True)
+    state = {"snapshot": replace(base, minimap_view=minimap, ready=True, map_id=_MAP_ID), "frames": 0}
+
+    def frame_provider(max_width=0):
+        state["frames"] += 1
+        return frame
+
+    class _FakeGeometry:
+        step_x = 2.0
+        step_y = 2.0
+        center_x = 100.0
+        center_y = 50.0
+        display_scale = 1.0
+
+        def world(self, canvas_x, canvas_y):
+            return (
+                (canvas_x + 0.5) * self.step_x - self.center_x,
+                canvas_y * self.step_y - self.center_y,
+            )
+
+    def geometry_provider(map_id):
+        return _FakeGeometry() if map_id == _MAP_ID else None
+
+    def click(canvas, point, button=QtCore.Qt.LeftButton):
+        canvas.mousePressEvent(
+            QtGui.QMouseEvent(
+                QtCore.QEvent.MouseButtonPress,
+                QtCore.QPointF(point),
+                button,
+                button,
+                QtCore.Qt.NoModifier,
+            )
+        )
+        canvas.mouseReleaseEvent(
+            QtGui.QMouseEvent(
+                QtCore.QEvent.MouseButtonRelease,
+                QtCore.QPointF(point),
+                button,
+                QtCore.Qt.NoButton,
+                QtCore.Qt.NoModifier,
+            )
+        )
+        app.processEvents()
+
+    with tempfile.TemporaryDirectory() as folder:
+        window = HudWindow(
+            lambda: state["snapshot"],
+            lambda mid: topology if mid == _MAP_ID else None,
+            refresh_hz=12.0,
+            compiled_provider=lambda mid: compiled if mid == _MAP_ID else None,
+            frame_provider=frame_provider,
+            snapshot_frame_provider=frame_provider,
+            minimap_geometry_provider=geometry_provider,
+            config_dir=folder,
+        )
+        try:
+            window._timer.stop()  # noqa: SLF001 - 测试手动驱动刷新
+            window._preview_timer.stop()  # noqa: SLF001
+            window.resize(1280, 720)
+            window.show()
+            app.processEvents()
+            window.refresh_once()
+            app.processEvents()
+            canvas = window.canvas
+            if window.tabs.currentIndex() != 0:
+                raise AssertionError("测试应位于拓扑/寻路页")
+            # 1) 有帧：按 inner_box 裁剪并渲染到左上角固定浮窗。
+            if not canvas.show_minimap_pip or canvas._minimap_pip_image is None:  # noqa: SLF001
+                raise AssertionError("开启开关且有实时帧时浮窗应显示小地图图像")
+            card = canvas._minimap_pip_rect  # noqa: SLF001
+            image_rect = canvas._minimap_image_rect  # noqa: SLF001
+            if card is None or image_rect is None:
+                raise AssertionError("浮窗卡片/图像矩形未计算")
+            if abs(card.left() - 12.0) > 0.5 or abs(card.top() - 40.0) > 0.5:
+                raise AssertionError(f"浮窗应固定在画布左上角(12,40): {card}")
+            if card.width() > 260 or card.height() > 210:
+                raise AssertionError(f"浮窗尺寸超出上限: {card.width()}x{card.height()}")
+            aspect = image_rect.width() / image_rect.height()
+            if abs(aspect - 160.0 / 120.0) > 0.03:
+                raise AssertionError(f"浮窗应保持小地图宽高比(4:3): {aspect}")
+            if not card.contains(image_rect):
+                raise AssertionError(f"图像区超出卡片: {image_rect} not in {card}")
+            # 地图中文名：浮窗标题与顶栏徽章都应显示本地表中文名而不是纯编号（未知图回退编号）。
+            expected_name = map_display_name(_MAP_ID)
+            if not expected_name:
+                raise AssertionError("本地地图表应能查到测试地图的中文名")
+            if canvas._minimap_pip_name != expected_name:  # noqa: SLF001
+                raise AssertionError(
+                    f"浮窗标题应带地图中文名: {canvas._minimap_pip_name!r} != {expected_name!r}"
+                )
+            if expected_name not in window.map_ready_label.text():
+                raise AssertionError(
+                    f"顶栏地图徽章应显示中文名 {expected_name}: {window.map_ready_label.text()}"
+                )
+            if map_display_name(999999) != "":
+                raise AssertionError("未知地图 ID 应回退空串由编号兜底")
+            for rect, _mode in canvas._mode_rects:  # noqa: SLF001
+                if card.intersects(rect):
+                    raise AssertionError(f"浮窗不应遮挡 精简/全图 按钮: {card} vs {rect}")
+            legend = canvas._legend_box  # noqa: SLF001
+            if legend is not None and card.intersects(legend):
+                raise AssertionError(f"浮窗不应遮挡右上图例: {card} vs {legend}")
+            grab = canvas.grab().toImage()
+            cx = int(round(image_rect.center().x()))
+            cy = int(round(image_rect.center().y()))
+            color = grab.pixelColor(cx, cy)
+            if not (color.red() > 180 and color.green() < 90 and color.blue() < 90):
+                raise AssertionError(f"浮窗图像应来自裁剪的小地图区域(红): {color.name()}")
+
+            # 2) 坐标映射：归一化 <-> 浮窗像素 <-> 世界坐标。
+            pip_pos = canvas.norm_to_pip_pos(0.25, 0.75)
+            if pip_pos is None:
+                raise AssertionError("norm_to_pip_pos 应返回像素坐标")
+            expect_x = image_rect.left() + 0.25 * image_rect.width()
+            expect_y = image_rect.top() + 0.75 * image_rect.height()
+            if abs(pip_pos[0] - expect_x) > 1e-6 or abs(pip_pos[1] - expect_y) > 1e-6:
+                raise AssertionError(f"norm_to_pip_pos 映射错误: {pip_pos} != {(expect_x, expect_y)}")
+            back_norm = canvas.pip_pos_to_norm(QtCore.QPointF(*pip_pos))
+            if back_norm is None or abs(back_norm[0] - 0.25) > 1e-6 or abs(back_norm[1] - 0.75) > 1e-6:
+                raise AssertionError(f"pip_pos_to_norm 往返错误: {back_norm}")
+            world = canvas.norm_to_world(0.5, 0.5)
+            # canvas_x = 0 + 0.5*160 = 80；canvas_y = 0.5*120 = 60 → world=(80.5*2-100, 60*2-50)=(61,70)
+            if world is None or abs(world[0] - 61.0) > 1e-6 or abs(world[1] - 70.0) > 1e-6:
+                raise AssertionError(f"norm_to_world 换算错误: {world} != (61, 70)")
+            world_back = canvas.world_to_norm(61.0, 70.0)
+            if world_back is None or abs(world_back[0] - 0.5) > 1e-6 or abs(world_back[1] - 0.5) > 1e-6:
+                raise AssertionError(f"world_to_norm 逆变换错误: {world_back}")
+
+            # 3) 鼠标隔离：浮窗内滚轮/按下/拖拽不缩放、不平移、不触发底层操作。
+            zoom0, pan0 = canvas._zoom, (canvas._pan_x, canvas._pan_y)  # noqa: SLF001
+            center = card.center()
+            wheel = QtGui.QWheelEvent(
+                center,
+                canvas.mapToGlobal(center.toPoint()),
+                QtCore.QPoint(0, 0),
+                QtCore.QPoint(0, 120),
+                QtCore.Qt.NoButton,
+                QtCore.Qt.NoModifier,
+                QtCore.Qt.NoScrollPhase,
+                False,
+            )
+            canvas.wheelEvent(wheel)
+            if abs(canvas._zoom - zoom0) > 1e-9:  # noqa: SLF001
+                raise AssertionError("浮窗内滚轮不应缩放底层拓扑画布")
+            canvas.mousePressEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseButtonPress,
+                    center,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            move = QtCore.QPointF(center.x() + 40.0, center.y() + 30.0)
+            canvas.mouseMoveEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseMove,
+                    move,
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            canvas.mouseReleaseEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseButtonRelease,
+                    move,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            if canvas._drag is not None:  # noqa: SLF001
+                raise AssertionError("浮窗内按下不应启动底层画布拖拽")
+            if abs(canvas._pan_x - pan0[0]) > 1e-9 or abs(canvas._pan_y - pan0[1]) > 1e-9:  # noqa: SLF001
+                raise AssertionError("浮窗内拖拽不应平移底层拓扑画布")
+            # 浮窗外（画布中部）按下拖动仍应正常平移。
+            outside = QtCore.QPointF(canvas.width() * 0.55, canvas.height() * 0.6)
+            canvas.mousePressEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseButtonPress,
+                    outside,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            canvas.mouseMoveEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseMove,
+                    QtCore.QPointF(outside.x() + 30.0, outside.y()),
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            canvas.mouseReleaseEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseButtonRelease,
+                    outside,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            if abs(canvas._pan_x - pan0[0]) < 1e-6:  # noqa: SLF001
+                raise AssertionError("浮窗外拖拽应正常平移拓扑画布")
+            canvas._pan_x = 0.0  # noqa: SLF001
+            canvas._pan_y = 0.0  # noqa: SLF001
+
+            # 4) 缩放/平移时浮窗位置与大小固定不变（固定屏幕坐标，不随拓扑变形）。
+            rect_before = (card.left(), card.top(), card.width(), card.height())
+            canvas._zoom = 2.6  # noqa: SLF001
+            canvas._pan_x = 35.0  # noqa: SLF001
+            canvas._pan_y = -18.0  # noqa: SLF001
+            canvas.grab()
+            card2 = canvas._minimap_pip_rect  # noqa: SLF001
+            rect_after = (card2.left(), card2.top(), card2.width(), card2.height())
+            if any(abs(a - b) > 1e-6 for a, b in zip(rect_before, rect_after)):
+                raise AssertionError(f"缩放/平移后浮窗位置尺寸应固定: {rect_before} -> {rect_after}")
+            canvas._zoom = 1.0  # noqa: SLF001
+            canvas._pan_x = 0.0  # noqa: SLF001
+            canvas._pan_y = 0.0  # noqa: SLF001
+
+            # 5) 电子围栏叠加接口：喂入测试矩形/多边形后正确映射绘制，清空后恢复默认。
+            def px_at(nx, ny):
+                return grab_img.pixelColor(
+                    int(round(image_rect.left() + nx * image_rect.width())),
+                    int(round(image_rect.top() + ny * image_rect.height())),
+                )
+
+            grab_img = canvas.grab().toImage()
+            base_rect = px_at(0.3, 0.3)      # 测试矩形内（0.1..0.5）
+            base_out = px_at(0.15, 0.8)      # 矩形与多边形外
+            base_poly = px_at(0.78, 0.72)    # 测试多边形内（三角形内部）
+            canvas.set_geofences(
+                [
+                    GeofenceZone(
+                        zone_id="test_rect",
+                        name="测试矩形",
+                        kind="forbid",
+                        shape="rect",
+                        points_norm=((0.1, 0.1), (0.5, 0.5)),
+                    ),
+                    GeofenceZone(
+                        zone_id="test_poly",
+                        name="测试多边形",
+                        kind="allow",
+                        shape="polygon",
+                        points_norm=((0.6, 0.55), (0.95, 0.6), (0.8, 0.95)),
+                    ),
+                ]
+            )
+            grab_img = canvas.grab().toImage()
+            fence_rect = px_at(0.3, 0.3)
+            fence_out = px_at(0.15, 0.8)
+            fence_poly = px_at(0.78, 0.72)
+            if abs(fence_rect.green() - base_rect.green()) < 4:
+                raise AssertionError(
+                    f"围栏矩形内应被半透明叠加绘制: {base_rect.name()} -> {fence_rect.name()}"
+                )
+            if abs(fence_poly.green() - base_poly.green()) < 20:
+                raise AssertionError(
+                    f"围栏多边形内应被叠加绘制: {base_poly.name()} -> {fence_poly.name()}"
+                )
+            if abs(fence_out.green() - base_out.green()) > 3:
+                raise AssertionError(
+                    f"围栏外的像素不应被改动: {base_out.name()} -> {fence_out.name()}"
+                )
+            canvas.set_geofences([])
+            if canvas.geofences:
+                raise AssertionError("清空围栏后应保持默认空列表")
+            grab_img = canvas.grab().toImage()
+            reset_rect = px_at(0.3, 0.3)
+            if abs(reset_rect.green() - base_rect.green()) > 3:
+                raise AssertionError("清空围栏后叠加层应消失")
+
+            # 6) 右下角「小地图」胶囊开关 + ui_preferences.json 持久化。
+            pip_btn = next(
+                rect for rect, action in canvas._view_btn_rects if action == "minimap"  # noqa: SLF001
+            )
+            click(canvas, pip_btn.center())
+            if canvas.show_minimap_pip:
+                raise AssertionError("点击「小地图」胶囊应关闭浮窗")
+            prefs_file = Path(folder) / "ui_preferences.json"
+            prefs = json.loads(prefs_file.read_text(encoding="utf-8"))
+            if prefs.get("topology", {}).get("show_minimap_pip") is not False:
+                raise AssertionError(f"开关应持久化到 ui_preferences.json: {prefs}")
+            frames_before = state["frames"]
+            window.refresh_once()
+            window.refresh_once()
+            if state["frames"] != frames_before:
+                raise AssertionError("关闭浮窗后拓扑页不应再拉取实时帧裁剪")
+            # 关闭状态再开图（新窗口读取偏好）应为关闭。
+            window2 = HudWindow(
+                lambda: state["snapshot"],
+                lambda mid: topology if mid == _MAP_ID else None,
+                refresh_hz=12.0,
+                frame_provider=frame_provider,
+                config_dir=folder,
+            )
+            try:
+                if window2.canvas.show_minimap_pip:
+                    raise AssertionError("新窗口应读取到 show_minimap_pip=false 偏好")
+            finally:
+                window2.close()
+                app.processEvents()
+            # 再点一次恢复显示，并刷新出图像。
+            pip_btn = next(
+                rect for rect, action in canvas._view_btn_rects if action == "minimap"  # noqa: SLF001
+            )
+            click(canvas, pip_btn.center())
+            if not canvas.show_minimap_pip:
+                raise AssertionError("再次点击应恢复浮窗显示")
+            prefs = json.loads(prefs_file.read_text(encoding="utf-8"))
+            if prefs.get("topology", {}).get("show_minimap_pip") is not True:
+                raise AssertionError(f"恢复显示后偏好应写回 true: {prefs}")
+            window.refresh_once()
+            app.processEvents()
+            if canvas._minimap_pip_image is None:  # noqa: SLF001
+                raise AssertionError("重新开启后应刷新出实时小地图图像")
+
+            # 7) 切图 / 无帧 / 非法裁剪框：立即清空旧图，不保留上一张图残影。
+            other = replace(
+                state["snapshot"],
+                map_id=_DECOR_MAP_ID,
+                minimap_view=MinimapView(),
+                ready=True,
+            )
+            state["snapshot"] = other
+            window.refresh_once()
+            app.processEvents()
+            if canvas._minimap_pip_image is not None:  # noqa: SLF001
+                raise AssertionError("切图后应立即清空上一张图的实时小地图（无残影）")
+            if canvas._minimap_pip_map_id != _DECOR_MAP_ID:  # noqa: SLF001
+                raise AssertionError(f"浮窗应跟随换图: {canvas._minimap_pip_map_id}")  # noqa: SLF001
+            state["snapshot"] = replace(base, minimap_view=minimap, ready=True, map_id=_MAP_ID)
+            window.refresh_once()
+            app.processEvents()
+            if canvas._minimap_pip_image is None:  # noqa: SLF001
+                raise AssertionError("切回有帧地图后应重新出现实时小地图")
+            bad_box = replace(
+                base,
+                minimap_view=MinimapView(inner_box=(5000, 5000, 10, 10)),
+                ready=True,
+                map_id=_MAP_ID,
+            )
+            state["snapshot"] = bad_box
+            window.refresh_once()
+            app.processEvents()
+            if canvas._minimap_pip_image is not None:  # noqa: SLF001
+                raise AssertionError("非法/越界 inner_box 应清空旧图并降级为占位提示")
+            state["snapshot"] = replace(base, minimap_view=minimap, ready=True, map_id=_MAP_ID)
+            window.refresh_once()
+            app.processEvents()
+            state["snapshot"] = replace(base, minimap_view=None, ready=True, map_id=_MAP_ID)
+            window.refresh_once()
+            app.processEvents()
+            if canvas._minimap_pip_image is not None:  # noqa: SLF001
+                raise AssertionError("minimap_view 无效时应清空旧图（不保留残影）")
+        finally:
+            window.close()
+            app.processEvents()
+    return (
+        "浮窗固定左上角/保持宽高比/不遮按钮与图例；缩放平移不变；浮窗内滚轮与拖拽被隔离；"
+        "围栏叠加对齐且默认空；开关持久化；切图/无帧/非法框即清空无残影"
+    )
+
+
 _TESTS = (
     ("snapshot_rate", snapshot_rate),
     ("engine_binding", engine_map_binding),
@@ -1156,6 +1547,7 @@ _TESTS = (
     ("action_coverage", action_coverage),
     ("vision_tab", vision_tab),
     ("ui_polish", ui_polish),
+    ("minimap_pip", minimap_pip_and_geofence),
     ("measure", measure_analysis),
     ("replay", replay_window),
 )
