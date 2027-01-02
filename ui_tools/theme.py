@@ -144,6 +144,12 @@ CV_ESTIMATE = "#ffb428"
 MINIMAP_BOX = "#3cf028"
 MINIMAP_DOT = "#ffff00"
 ATTACK_RANGE = "#6ea8ff"
+# 战斗意图叠加：追击/聚怪/站位/锁定/贴边禁战（复用现有状态色体系）。
+INTENT_CHASE = "#ff9f43"
+INTENT_CLUSTER = "#b388ff"
+INTENT_STAND = "#4dd0e1"
+INTENT_LOCK = "#ffd166"
+INTENT_EDGE_FORBID = DANGER
 # 拓扑/寻路高亮语义色：活动路线、人工禁用边、失败惩罚边。
 ROUTE_ACTIVE = "#ffd166"
 EDGE_DISABLED = "#657384"
@@ -204,6 +210,11 @@ COLORS = {
     "edge_punished": EDGE_PUNISHED,
     "ladder": LADDER,
     "ladder_current": LADDER_CURRENT,
+    "intent_chase": INTENT_CHASE,
+    "intent_cluster": INTENT_CLUSTER,
+    "intent_stand": INTENT_STAND,
+    "intent_lock": INTENT_LOCK,
+    "intent_edge_forbid": INTENT_EDGE_FORBID,
     "overlay_bg": OVERLAY_BG,
     "overlay_border": OVERLAY_BORDER,
     "divider": DIVIDER,

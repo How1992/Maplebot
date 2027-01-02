@@ -1536,6 +1536,451 @@ def minimap_pip_and_geofence() -> str:
     )
 
 
+def combat_intent_overlay() -> str:
+    """视觉/拓扑画布战斗意图叠加：范围框符号、锁定连线、走位旗标、贴边禁战、图层开关与偏好持久化。"""
+    import json
+    import tempfile
+
+    from PySide6 import QtGui
+
+    from contracts import VisionView
+    from planner.map_compiler import load_compiled
+    from ui_tools.hud import HudWindow, TopologyCanvas, VisionCanvas
+    from ui_tools.theme import DANGER, GUARD, INTENT_CHASE, INTENT_CLUSTER, INTENT_STAND
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def _near(color: QtGui.QColor, hex_value: str, tol: int = 38) -> bool:
+        target = QtGui.QColor(hex_value)
+        return (
+            abs(color.red() - target.red()) <= tol
+            and abs(color.green() - target.green()) <= tol
+            and abs(color.blue() - target.blue()) <= tol
+        )
+
+    def _count_near(
+        image: QtGui.QImage,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        hex_value: str,
+        *,
+        tol: int = 38,
+        step: int = 1,
+    ) -> int:
+        left = max(0, int(min(x0, x1)))
+        right = min(image.width() - 1, int(max(x0, x1)))
+        top = max(0, int(min(y0, y1)))
+        bottom = min(image.height() - 1, int(max(y0, y1)))
+        hits = 0
+        for px in range(left, right + 1, step):
+            for py in range(top, bottom + 1, step):
+                if _near(image.pixelColor(px, py), hex_value, tol):
+                    hits += 1
+        return hits
+
+    def _vision_snapshot(combat: dict, monsters: list[dict]) -> UIStateSnapshot:
+        world = WorldState(
+            wx=0.0, wy=0.0, vx=0.0, vy=0.0, eff_x=0.0, plat_id=1, rope_id=None,
+            monsters=list(monsters),
+        )
+        yolo_player = {
+            "bbox": (600.0, 300.0, 640.0, 380.0),
+            "feet": (620.0, 380.0),
+            "facing": "right",
+        }
+        cv_player = {
+            "bbox": (600, 300, 40, 80),
+            "feet": (620.0, 380.0),
+            "facing": "right",
+            "source": "nametag_text",
+            "fresh": True,
+            "matched": True,
+        }
+        return UIStateSnapshot(
+            ts=10.0,
+            control_owner="Combat",
+            pressed_keys=(),
+            world=world,
+            route=None,
+            nav_state="IDLE",
+            perf={},
+            alerts=(),
+            map_id=1,
+            frame_size=(1366, 768),
+            vision=VisionView(frame_id=2, batch_ts=9.98, usable_for_attack=True),
+            yolo_player=yolo_player,
+            cv_player=cv_player,
+            combat=combat,
+        )
+
+    def _monster(
+        dx: float,
+        dy: float,
+        *,
+        track_id: int,
+        attackable: bool = True,
+        extrapolated: bool = False,
+        is_guard: bool = False,
+        gate_reason: str = "",
+    ) -> dict:
+        cx = 620.0 + dx
+        cy = 380.0 - dy
+        return {
+            "track_id": track_id,
+            "cls": 0,
+            "name": "守卫" if is_guard else "僵尸",
+            "score": 0.9,
+            "bbox": (cx - 20.0, cy - 30.0, cx + 20.0, cy + 30.0),
+            "cx": cx,
+            "cy": cy,
+            "dx": dx,
+            "dy": dy,
+            "attackable": attackable,
+            "extrapolated": extrapolated,
+            "gate_reason": gate_reason,
+            "is_guard": is_guard,
+            "guard_key": "guard_test" if is_guard else "",
+            "guard_priority": 100 if is_guard else 0,
+            "facing": "right",
+        }
+
+    frame = np.full((768, 1366, 3), (35, 45, 60), np.uint8)
+    base_ranges = {
+        "reach": {
+            "skill": "群体治愈",
+            "reach_x": 220.0,
+            "behind_x": 180.0,
+            "up": 120.0,
+            "down": 95.0,
+        },
+        "chase": {
+            "range_x": 260.0,
+            "stationary_range_x": 420.0,
+            "dy_min": -40.0,
+            "dy_max": 70.0,
+        },
+        "cluster": {
+            "enabled": True,
+            "window_half_width": 180.0,
+            "dy_min": -40.0,
+            "dy_max": 80.0,
+        },
+        "edge_knockback_margin_px": 160.0,
+    }
+
+    # ---- VisionCanvas ----
+    canvas = VisionCanvas()
+    canvas.resize(1000, 600)
+    try:
+        canvas.set_view_mode("debug")
+        canvas.show()
+        app.processEvents()
+        scale, ox, oy, _dw, _dh = canvas._geometry(1366, 768)  # noqa: SLF001
+        sx = lambda value: ox + float(value) * scale
+        sy = lambda value: oy + float(value) * scale
+        anchor_y = sy(380.0)
+
+        # 1) 追击框 dy 符号：dy_min=20, dy_max=80（两只都在脚底上方）→ 橙色框应在锚点上方。
+        sign_ranges = dict(base_ranges)
+        sign_ranges["chase"] = {
+            "range_x": 240.0,
+            "stationary_range_x": 420.0,
+            "dy_min": 20.0,
+            "dy_max": 80.0,
+        }
+        sign_snap = _vision_snapshot(
+            {
+                "reason": "chase",
+                "skill": "",
+                "target_track_id": None,
+                "aoe_stand_x": None,
+                "edge_guard_active": False,
+                "intent_kind": "chase",
+                "ranges": sign_ranges,
+            },
+            [],
+        )
+        canvas.set_state(sign_snap, frame, "")
+        app.processEvents()
+        img = canvas.grab().toImage()
+        orange_pts = []
+        for px in range(0, img.width(), 2):
+            for py in range(0, img.height(), 2):
+                color = img.pixelColor(px, py)
+                if _near(color, INTENT_CHASE, 26):
+                    orange_pts.append((px, py))
+        if not orange_pts:
+            raise AssertionError("debug 模式追击框应绘制橙色点线")
+        if max(py for _px, py in orange_pts) >= anchor_y:
+            raise AssertionError(
+                f"追击框 dy 符号颠倒（应在脚底上方）: max_y={max(py for _px, py in orange_pts)} >= anchor={anchor_y}"
+            )
+
+        # 2) 主场景：目标(cast)+外推怪+守卫+aoe站位+贴边拒战。
+        cast_combat = {
+            "reason": "cast:群体治愈",
+            "skill": "群体治愈",
+            "target_track_id": 7,
+            "aoe_stand_x": 812.0,
+            "edge_guard_active": True,
+            "intent_kind": "aoe_reposition",
+            "ranges": base_ranges,
+        }
+        monsters = [
+            _monster(120.0, 40.0, track_id=7),
+            _monster(-40.0, -10.0, track_id=8, attackable=False, extrapolated=True, gate_reason="extrapolated"),
+            _monster(-160.0, 60.0, track_id=9, is_guard=True),
+        ]
+        snap = _vision_snapshot(cast_combat, monsters)
+        canvas.set_state(snap, frame, "")
+        app.processEvents()
+        img_on = canvas.grab().toImage()
+        # 锁定目标(7)屏幕位置
+        tx, ty = sx(740.0), sy(340.0)
+        stand_sx = sx(812.0)
+        # aoe_reposition 连线是青色 INTENT_STAND；验证目标附近有青色 + 站位旗标在 stand_sx 列。
+        lock_cyan = _count_near(img_on, tx - 28, ty - 28, tx + 28, ty + 28, INTENT_STAND, tol=40)
+        if lock_cyan <= 0:
+            raise AssertionError("aoe_reposition 意图连线应为青色（INTENT_STAND）")
+        stand_cyan = _count_near(
+            img_on, stand_sx - 8, anchor_y - 150.0 * scale, stand_sx + 8, anchor_y + 10, INTENT_STAND, tol=40
+        )
+        if stand_cyan <= 0:
+            raise AssertionError("aoe_stand_x 位置应绘制站位竖向虚线与旗标")
+        # 聚怪扫描窗：debug + cluster.enabled → 淡紫框。
+        purple = _count_near(img_on, 0, 0, img_on.width(), img_on.height(), INTENT_CLUSTER, tol=42, step=2)
+        if purple <= 0:
+            raise AssertionError("debug 模式且 cluster.enabled 时应绘制聚怪扫描窗（淡紫点划线）")
+        # 贴边拒战：锚点附近应有红色警示标签/像素。
+        edge_red = _count_near(img_on, sx(620.0) - 10, sy(380.0) - 70, sx(620.0) + 130, sy(380.0), DANGER, tol=16)
+        if edge_red <= 0:
+            raise AssertionError("edge_guard_active=True 时脚底附近应出现红色「贴边拒战」警示")
+
+        # 出招意图：橙色实线锁定连线/准星。
+        cast_snap = _vision_snapshot(
+            dict(cast_combat, intent_kind="cast", edge_guard_active=False), monsters
+        )
+        canvas.set_state(cast_snap, frame, "")
+        app.processEvents()
+        img_cast = canvas.grab().toImage()
+        cast_orange = _count_near(img_cast, tx - 28, ty - 28, tx + 28, ty + 28, INTENT_CHASE, tol=34)
+        if cast_orange <= 0:
+            raise AssertionError("出招意图应在锁定目标附近绘制橙色实线连线/准星")
+        canvas.set_state(snap, frame, "")
+        app.processEvents()
+        canvas.grab()
+
+        # 关闭战斗意图：连线/旗标/贴边警示消失，但范围层仍可独立。
+        canvas.set_layer("intent", False)
+        app.processEvents()
+        canvas.grab()
+        img_no_intent = canvas.grab().toImage()
+        if (
+            _count_near(img_no_intent, tx - 28, ty - 28, tx + 28, ty + 28, INTENT_STAND, tol=40) > 0
+            or _count_near(img_no_intent, stand_sx - 8, anchor_y - 150.0 * scale, stand_sx + 8, anchor_y + 10, INTENT_STAND, tol=40) > 0
+            or _count_near(img_no_intent, sx(620.0) - 10, sy(380.0) - 70, sx(620.0) + 130, sy(380.0), DANGER, tol=16) > 0
+        ):
+            raise AssertionError("关闭「战斗意图」图层后连线/旗标/贴边警示应消失")
+        canvas.set_layer("intent", True)
+        canvas.set_layer("intent_ranges", False)
+        app.processEvents()
+        canvas.set_state(sign_snap, frame, "")
+        app.processEvents()
+        img_no_ranges = canvas.grab().toImage()
+        if _count_near(img_no_ranges, 0, 0, img_no_ranges.width(), img_no_ranges.height(), INTENT_CHASE, tol=26, step=2) > 0:
+            raise AssertionError("关闭「追击/聚怪框」图层后追击框应消失")
+    finally:
+        canvas.close()
+        app.processEvents()
+
+    # ---- TopologyCanvas ----
+    topo_map_id = 100000203  # schema v3 编译产物齐全的地图
+    topology = PlatformMap.load(topo_map_id, _ROOT / "data" / "maps")
+    compiled = load_compiled(_ROOT / "data" / "compiled" / f"{topo_map_id}.json")
+    plat = max(
+        (p for p in compiled.platforms if getattr(p, "role", "main") == "main"),
+        key=lambda p: p.width,
+    )
+    base = _snapshot(plat)
+    wx0, wy0 = float(base.world.wx), float(base.world.wy)
+    topo_monsters = [
+        {
+            "track_id": 5, "name": "僵尸", "dx": 140.0, "dy": 40.0, "cx": 900.0, "cy": 400.0,
+            "attackable": True, "extrapolated": False, "gate_reason": "", "is_guard": False,
+        },
+        {
+            "track_id": 9, "name": "守卫", "dx": -160.0, "dy": 20.0, "cx": 400.0, "cy": 420.0,
+            "attackable": True, "extrapolated": False, "gate_reason": "", "is_guard": True,
+        },
+        {
+            "track_id": 11, "name": "占位", "dx": 0.0, "dy": 0.0, "cx": 600.0, "cy": 440.0,
+            "attackable": False, "extrapolated": False, "gate_reason": "no_player_anchor", "is_guard": False,
+        },
+    ]
+    topo_combat = {
+        "reason": "cast:群体治愈",
+        "skill": "群体治愈",
+        "target_track_id": 5,
+        "aoe_stand_x": None,
+        "cluster_world_x": wx0 + 80.0,
+        "edge_guard_active": True,
+        "intent_kind": "cast",
+        "ranges": base_ranges,
+    }
+    topo_world = replace(base.world, monsters=list(topo_monsters))
+    topo_snap = replace(base, map_id=topo_map_id, world=topo_world, combat=topo_combat)
+    topo = TopologyCanvas()
+    topo.resize(1000, 680)
+    try:
+        topo.show()
+        app.processEvents()
+        topo.set_state(topo_snap, topology, compiled)
+        app.processEvents()
+        img_on = topo.grab().toImage()
+        t_sx, t_sy, t_scale = topo._transform(topo.width(), topo.height())  # noqa: SLF001
+        actions = [action for _r, action in topo._view_btn_rects]  # noqa: SLF001
+        if "combat_intent" not in actions:
+            raise AssertionError(f"拓扑右下角应有「战斗」悬浮胶囊: {actions}")
+        pip_rect = topo._minimap_pip_rect  # noqa: SLF001
+        legend = topo._legend_box  # noqa: SLF001
+        btn = next(r for r, a in topo._view_btn_rects if a == "combat_intent")  # noqa: SLF001
+        if pip_rect is not None and btn.intersects(pip_rect):
+            raise AssertionError("战斗胶囊不应遮挡小地图浮窗")
+        if legend is not None and btn.intersects(legend):
+            raise AssertionError("战斗胶囊不应遮挡图例")
+        # 守卫散点（紫红菱形）与目标锁定（橙色连线/圆环）。
+        gx, gy = t_sx(wx0 - 160.0), t_sy(wy0 - 20.0)
+        guard_on = _count_near(img_on, gx - 8, gy - 8, gx + 8, gy + 8, GUARD, tol=45)
+        if guard_on <= 0:
+            raise AssertionError("拓扑画布守卫散点应绘制紫红菱形")
+        tx0, ty0 = t_sx(wx0 + 140.0), t_sy(wy0 - 40.0)
+        lock_on = _count_near(img_on, tx0 - 16, ty0 - 16, tx0 + 16, ty0 + 16, INTENT_CHASE, tol=34)
+        if lock_on <= 0:
+            raise AssertionError("拓扑锁定目标应有橙色圆环/连线")
+        # 当前平台贴边禁战红带（左端安全边距内）。
+        p_lo, p_hi = float(plat.x_min), float(plat.x_max)
+        margin = min(160.0, (p_hi - p_lo) * 0.5)
+        band_x = p_lo + margin * 0.5
+        band_sx = t_sx(band_x)
+        # 采样点落在平台线/当前平台光晕下方、红带填充内部（避免采样到平台线本身）。
+        band_sy = t_sy(float(plat.surface_y_at(band_x))) + 7.0
+        px_on = img_on.pixelColor(int(band_sx), int(band_sy))
+        # 聚怪站位旗标（cluster_world_x，紫色三角旗/竖虚线）。
+        flag_wx = wx0 + 80.0
+        flag_x = t_sx(flag_wx)
+        flag_base_y = t_sy(float(plat.surface_y_at(min(max(flag_wx, p_lo), p_hi))))
+        flag_on = _count_near(img_on, flag_x - 14, flag_base_y - 56, flag_x + 16, flag_base_y, INTENT_CLUSTER, tol=45)
+        if flag_on <= 0:
+            raise AssertionError("拓扑画布应绘制聚怪站位紫色旗标")
+        # 关闭叠加层：以上元素消失，PiP/图例/按钮仍正常。
+        topo.set_combat_intent_visible(False)
+        app.processEvents()
+        img_off = topo.grab().toImage()
+        # 底图边/路线可能使用相近橙色，按「叠加后像素数增加」比较，避免与地图元素混淆。
+        guard_off = _count_near(img_off, gx - 8, gy - 8, gx + 8, gy + 8, GUARD, tol=45)
+        lock_off = _count_near(img_off, tx0 - 16, ty0 - 16, tx0 + 16, ty0 + 16, INTENT_CHASE, tol=34)
+        flag_off = _count_near(img_off, flag_x - 14, flag_base_y - 56, flag_x + 16, flag_base_y, INTENT_CLUSTER, tol=45)
+        if guard_off >= guard_on:
+            raise AssertionError(f"关闭战斗意图后守卫散点应消失: off={guard_off} on={guard_on}")
+        if lock_off >= lock_on:
+            raise AssertionError(f"关闭战斗意图后锁定连线应消失: off={lock_off} on={lock_on}")
+        if flag_off >= flag_on:
+            raise AssertionError(f"关闭战斗意图后聚怪旗标应消失: off={flag_off} on={flag_on}")
+        px_off = img_off.pixelColor(int(band_sx), int(band_sy))
+        if px_on.red() <= px_off.red() + 8:
+            raise AssertionError(
+                f"贴边禁战红带应给平台边缘像素加红: on={px_on.name()} off={px_off.name()}"
+            )
+        if topo._minimap_pip_rect is None or topo._legend_box is None:  # noqa: SLF001
+            raise AssertionError("关闭叠加层后小地图浮窗/图例仍应正常存在")
+        topo.show()
+        app.processEvents()
+        topo.grab()
+        topo.set_combat_intent_visible(True)
+        if not topo.show_combat_intent:
+            raise AssertionError("set_combat_intent_visible(True) 应恢复叠加层")
+    finally:
+        topo.close()
+        app.processEvents()
+
+    # ---- 偏好持久化（拓扑开关 + 视觉图层）----
+    with tempfile.TemporaryDirectory() as folder:
+        window = HudWindow(
+            lambda: topo_snap,
+            lambda mid: topology if mid == topo_map_id else None,
+            refresh_hz=12.0,
+            compiled_provider=lambda mid: compiled if mid == topo_map_id else None,
+            config_dir=folder,
+        )
+        try:
+            window._timer.stop()  # noqa: SLF001
+            window._preview_timer.stop()  # noqa: SLF001
+            window.resize(1280, 720)
+            window.show()
+            app.processEvents()
+            window.refresh_once()
+            app.processEvents()
+            c = window.canvas
+            c.grab()
+            app.processEvents()
+            btn = next(r for r, a in c._view_btn_rects if a == "combat_intent")  # noqa: SLF001
+            c.mousePressEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseButtonPress,
+                    btn.center(),
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            c.mouseReleaseEvent(
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseButtonRelease,
+                    btn.center(),
+                    QtCore.Qt.LeftButton,
+                    QtCore.Qt.NoButton,
+                    QtCore.Qt.NoModifier,
+                )
+            )
+            app.processEvents()
+            if c.show_combat_intent:
+                raise AssertionError("点击战斗胶囊应关闭叠加层")
+            prefs_file = Path(folder) / "ui_preferences.json"
+            prefs = json.loads(prefs_file.read_text(encoding="utf-8"))
+            if prefs.get("topology", {}).get("show_combat_intent") is not False:
+                raise AssertionError(f"拓扑战斗意图开关应持久化: {prefs}")
+            if "intent" not in window.vision_layer_checks or "intent_ranges" not in window.vision_layer_checks:
+                raise AssertionError("视觉工具条应有 战斗意图 / 追击聚怪框 两个开关")
+            window.vision_layer_checks["intent_ranges"].setChecked(True)
+            app.processEvents()
+            prefs = json.loads(prefs_file.read_text(encoding="utf-8"))
+            if prefs.get("vision", {}).get("layers", {}).get("intent_ranges") is not True:
+                raise AssertionError(f"视觉意图范围层开关应持久化: {prefs}")
+            window2 = HudWindow(
+                lambda: topo_snap,
+                lambda mid: topology if mid == topo_map_id else None,
+                refresh_hz=12.0,
+                config_dir=folder,
+            )
+            try:
+                if window2.canvas.show_combat_intent:
+                    raise AssertionError("新窗口应读取 show_combat_intent=false")
+                if window2.vision_canvas.layers.get("intent_ranges") is not True:
+                    raise AssertionError("新窗口应读取 intent_ranges=true")
+            finally:
+                window2.close()
+                app.processEvents()
+        finally:
+            window.close()
+            app.processEvents()
+    return (
+        "视觉/拓扑意图叠加：范围框 dy 符号正确、锁定准星/连线、站位旗标、贴边禁战红带、"
+        "图层开关与偏好持久化均正常"
+    )
+
+
 _TESTS = (
     ("snapshot_rate", snapshot_rate),
     ("engine_binding", engine_map_binding),
@@ -1548,6 +1993,7 @@ _TESTS = (
     ("vision_tab", vision_tab),
     ("ui_polish", ui_polish),
     ("minimap_pip", minimap_pip_and_geofence),
+    ("combat_intent", combat_intent_overlay),
     ("measure", measure_analysis),
     ("replay", replay_window),
 )

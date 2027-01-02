@@ -5670,3 +5670,561 @@
 20:54:42.825 reason=combat:cast_lock keys=() target=#861 僵尸 dx=-68 dy=42 side=front facing=left attackable=True attackable_count=3
 20:54:43.426 reason=combat:cast:群体治愈 keys=('a',) target=#855 僵尸 dx=195 dy=-26 side=back facing=left attackable=True attackable_count=4
 20:54:43.596 reason=combat:cast_lock keys=() target=#864 僵尸 dx=-290 dy=44 side=front facing=left attackable=True attackable_count=3
+21:27:31.372 reason=combat:test keys=('ctrl',) target=none attackable=0
+21:27:31.990 reason=combat:test keys=('ctrl',) target=none attackable=0
+22:59:40.414 reason=combat:aoe_reposition keys=('right',) target=none attackable=8
+22:59:40.900 reason=combat:cast:群体治愈 keys=('a',) target=#12 僵尸 dx=-121 dy=46 side=back facing=right attackable=True attackable_count=8
+22:59:40.909 reason=combat:cast_lock keys=() target=#12 僵尸 dx=-143 dy=45 side=back facing=right attackable=True attackable_count=8
+22:59:41.505 reason=combat:cast:群体治愈 keys=('a',) target=#12 僵尸 dx=-146 dy=47 side=back facing=right attackable=True attackable_count=6
+22:59:41.518 reason=combat:cast_lock keys=() target=#12 僵尸 dx=-146 dy=47 side=back facing=right attackable=True attackable_count=5
+22:59:42.111 reason=combat:cast:群体治愈 keys=('a',) target=#8 僵尸 dx=-122 dy=48 side=back facing=right attackable=True attackable_count=6
+22:59:42.120 reason=combat:cast_lock keys=() target=#8 僵尸 dx=-123 dy=49 side=back facing=right attackable=True attackable_count=6
+22:59:43.008 reason=combat:cast:群体治愈 keys=('a',) target=#12 僵尸 dx=-200 dy=93 side=front facing=left attackable=True attackable_count=2
+22:59:43.017 reason=combat:cast_lock keys=() target=#12 僵尸 dx=-200 dy=93 side=front facing=left attackable=True attackable_count=2
+22:59:43.612 reason=combat:hold_attack keys=() target=none attackable=3
+22:59:43.920 reason=combat:cast:群体治愈 keys=('a',) target=#12 僵尸 dx=-208 dy=93 side=front facing=left attackable=True attackable_count=3
+22:59:43.932 reason=combat:cast_lock keys=() target=#12 僵尸 dx=-208 dy=93 side=front facing=left attackable=True attackable_count=3
+22:59:44.520 reason=combat:hold_attack keys=() target=none attackable=3
+22:59:47.258 reason=combat:combat:teleport_pre keys=('left',) target=#26 僵尸 dx=-311 dy=45 side=front facing=left attackable=True attackable_count=2
+22:59:47.263 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=2
+22:59:47.296 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=2
+22:59:47.301 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=2
+22:59:47.348 reason=combat:chase keys=('left',) target=#26 僵尸 dx=-303 dy=45 side=front facing=left attackable=True attackable_count=2
+22:59:47.381 reason=combat:teleport_eval keys=() target=none attackable=0
+22:59:47.677 reason=combat:cast:群体治愈 keys=('a',) target=#26 僵尸 dx=-128 dy=44 side=front facing=left attackable=True attackable_count=1
+22:59:47.687 reason=combat:cast_lock keys=() target=#26 僵尸 dx=-128 dy=44 side=front facing=left attackable=True attackable_count=1
+23:00:16.340 reason=combat:combat:teleport_pre keys=('left',) target=#41 僵尸 dx=-369 dy=45 side=front facing=left attackable=True attackable_count=3
+23:00:16.345 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=3
+23:00:16.362 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=3
+23:00:16.369 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=3
+23:00:16.424 reason=combat:chase keys=('left',) target=#41 僵尸 dx=-366 dy=45 side=front facing=left attackable=True attackable_count=3
+23:00:16.460 reason=combat:cast:群体治愈 keys=('a',) target=#41 僵尸 dx=-171 dy=46 side=front facing=left attackable=True attackable_count=3
+23:00:16.468 reason=combat:cast_lock keys=() target=#41 僵尸 dx=-171 dy=46 side=front facing=left attackable=True attackable_count=3
+23:00:17.071 reason=combat:cast:群体治愈 keys=('a',) target=#41 僵尸 dx=-191 dy=47 side=front facing=left attackable=True attackable_count=1
+23:00:17.079 reason=combat:cast_lock keys=() target=#41 僵尸 dx=-191 dy=47 side=front facing=left attackable=True attackable_count=1
+23:00:17.733 reason=combat:cast:群体治愈 keys=('a',) target=#41 僵尸 dx=-195 dy=46 side=front facing=left attackable=True attackable_count=1
+23:00:17.743 reason=combat:cast_lock keys=() target=#41 僵尸 dx=-188 dy=46 side=front facing=left attackable=True attackable_count=1
+23:00:18.350 reason=combat:cast:群体治愈 keys=('a',) target=#41 僵尸 dx=-205 dy=46 side=front facing=left attackable=True attackable_count=1
+23:00:18.367 reason=combat:cast_lock keys=() target=#41 僵尸 dx=-205 dy=46 side=front facing=left attackable=True attackable_count=1
+23:00:18.956 reason=combat:cast:群体治愈 keys=('a',) target=#41 僵尸 dx=-176 dy=46 side=front facing=left attackable=True attackable_count=1
+23:00:18.965 reason=combat:cast_lock keys=() target=#41 僵尸 dx=-171 dy=47 side=front facing=left attackable=True attackable_count=1
+23:00:19.545 reason=combat:hold_attack keys=() target=none attackable=0
+23:00:27.062 reason=combat:cast:群体治愈 keys=('a',) target=#46 僵尸 dx=58 dy=46 side=front facing=right attackable=True attackable_count=1
+23:00:27.070 reason=combat:cast_lock keys=() target=#46 僵尸 dx=58 dy=46 side=front facing=right attackable=True attackable_count=1
+23:00:27.682 reason=combat:cast:群体治愈 keys=('a',) target=#46 僵尸 dx=73 dy=46 side=front facing=right attackable=True attackable_count=1
+23:00:27.833 reason=combat:cast_lock keys=() target=#46 僵尸 dx=73 dy=46 side=front facing=right attackable=True attackable_count=1
+23:00:28.292 reason=combat:cast:群体治愈 keys=('a',) target=#46 僵尸 dx=71 dy=42 side=front facing=right attackable=True attackable_count=1
+23:00:28.302 reason=combat:cast_lock keys=() target=#46 僵尸 dx=71 dy=42 side=front facing=right attackable=True attackable_count=1
+23:00:31.045 reason=guard:engaging_kill:chase keys=('right',) target=#49 黑山老妖 dx=287 dy=-8 side=front facing=right attackable=True attackable_count=2
+23:00:31.064 reason=guard:engaging_kill:not_grounded keys=() target=none attackable=3
+23:00:31.227 reason=guard:engaging_kill:chase keys=('right',) target=#49 黑山老妖 dx=278 dy=3 side=front facing=right attackable=True attackable_count=4
+23:00:31.299 reason=guard:engaging_kill:not_grounded keys=() target=none attackable=4
+23:00:31.456 reason=guard:engaging_kill:chase keys=('right',) target=#49 黑山老妖 dx=293 dy=7 side=front facing=right attackable=True attackable_count=4
+23:00:32.450 reason=guard:engaging_kill:chase keys=('right',) target=#49 黑山老妖 dx=252 dy=8 side=front facing=right attackable=True attackable_count=5
+23:00:32.794 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#49 黑山老妖 dx=203 dy=5 side=front facing=right attackable=True attackable_count=4
+23:00:32.802 reason=guard:engaging_kill:cast_lock keys=() target=#49 黑山老妖 dx=203 dy=5 side=front facing=right attackable=True attackable_count=4
+23:00:33.397 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#49 黑山老妖 dx=195 dy=13 side=front facing=right attackable=True attackable_count=3
+23:00:33.406 reason=guard:engaging_kill:cast_lock keys=() target=#49 黑山老妖 dx=195 dy=13 side=front facing=right attackable=True attackable_count=3
+23:00:33.988 reason=guard:engaging_kill:hold_attack keys=() target=none attackable=3
+23:00:34.171 reason=guard:engaging_kill:out_of_range keys=() target=none attackable=3
+23:00:34.870 reason=guard:engaging_kill:chase_budget_exhausted keys=() target=none attackable=3
+23:00:34.891 reason=guard:engaging_kill:out_of_range keys=() target=none attackable=3
+23:00:35.008 reason=guard:engaging_kill:aoe_reposition keys=('right',) target=none attackable=4
+23:00:35.133 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#57 黑山老妖 dx=208 dy=8 side=front facing=right attackable=True attackable_count=4
+23:00:35.146 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=208 dy=8 side=front facing=right attackable=True attackable_count=4
+23:00:35.284 reason=guard:engaging_kill:not_grounded keys=() target=none attackable=4
+23:00:35.370 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=197 dy=17 side=front facing=right attackable=True attackable_count=4
+23:00:35.880 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#57 黑山老妖 dx=186 dy=23 side=front facing=right attackable=True attackable_count=4
+23:00:35.892 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=185 dy=24 side=front facing=right attackable=True attackable_count=4
+23:00:36.372 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#57 黑山老妖 dx=176 dy=20 side=front facing=right attackable=True attackable_count=4
+23:00:36.380 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=176 dy=20 side=front facing=right attackable=True attackable_count=4
+23:00:36.644 reason=guard:engaging_kill:not_grounded keys=() target=none attackable=4
+23:00:36.711 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=221 dy=6 side=front facing=right attackable=True attackable_count=4
+23:00:36.867 reason=guard:engaging_kill:not_grounded keys=() target=none attackable=4
+23:00:36.940 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=223 dy=20 side=front facing=right attackable=True attackable_count=5
+23:00:36.979 reason=guard:engaging_kill:aoe_reposition keys=('right',) target=none attackable=5
+23:00:37.100 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#57 黑山老妖 dx=203 dy=20 side=front facing=right attackable=True attackable_count=5
+23:00:37.109 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=203 dy=20 side=front facing=right attackable=True attackable_count=5
+23:00:37.701 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#57 黑山老妖 dx=197 dy=22 side=front facing=right attackable=True attackable_count=5
+23:00:37.709 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=193 dy=21 side=front facing=right attackable=True attackable_count=5
+23:00:38.319 reason=guard:engaging_kill:aoe_reposition keys=('right',) target=none attackable=4
+23:00:38.581 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#57 黑山老妖 dx=203 dy=7 side=front facing=right attackable=True attackable_count=4
+23:00:38.591 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=203 dy=7 side=front facing=right attackable=True attackable_count=4
+23:00:39.181 reason=guard:engaging_kill:aoe_reposition keys=('right',) target=none attackable=4
+23:00:39.381 reason=guard:engaging_kill:not_grounded keys=() target=none attackable=4
+23:00:39.548 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#57 黑山老妖 dx=183 dy=33 side=front facing=right attackable=True attackable_count=4
+23:00:39.561 reason=guard:engaging_kill:cast_lock keys=() target=#57 黑山老妖 dx=183 dy=33 side=front facing=right attackable=True attackable_count=4
+23:00:40.136 reason=guard:engaging_kill:hold_attack keys=() target=none attackable=3
+23:00:40.156 reason=guard:engaging_kill:out_of_range keys=() target=none attackable=3
+23:00:42.727 reason=combat:combat:teleport_pre keys=('right',) target=#53 僵尸 dx=386 dy=-16 side=front facing=right attackable=True attackable_count=3
+23:00:42.731 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=3
+23:00:42.754 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=3
+23:00:42.759 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=3
+23:00:44.314 reason=combat:cast:群体治愈 keys=('a',) target=#53 僵尸 dx=171 dy=46 side=front facing=right attackable=True attackable_count=3
+23:00:44.323 reason=combat:cast_lock keys=() target=#53 僵尸 dx=171 dy=46 side=front facing=right attackable=True attackable_count=3
+23:00:45.034 reason=combat:cast:群体治愈 keys=('a',) target=#53 僵尸 dx=76 dy=46 side=front facing=right attackable=True attackable_count=4
+23:00:45.042 reason=combat:cast_lock keys=() target=#53 僵尸 dx=76 dy=46 side=front facing=right attackable=True attackable_count=4
+23:00:45.635 reason=combat:cast:群体治愈 keys=('a',) target=#53 僵尸 dx=60 dy=42 side=front facing=right attackable=True attackable_count=4
+23:00:45.650 reason=combat:cast_lock keys=() target=#53 僵尸 dx=60 dy=42 side=front facing=right attackable=True attackable_count=4
+23:00:46.235 reason=combat:cast:群体治愈 keys=('a',) target=#53 僵尸 dx=82 dy=47 side=front facing=right attackable=True attackable_count=5
+23:00:46.250 reason=combat:cast_lock keys=() target=#53 僵尸 dx=82 dy=47 side=front facing=right attackable=True attackable_count=5
+23:00:46.940 reason=combat:aoe_reposition keys=('right',) target=none attackable=4
+23:00:48.279 reason=combat:cast:群体治愈 keys=('a',) target=#65 僵尸 dx=210 dy=45 side=front facing=right attackable=True attackable_count=6
+23:00:48.291 reason=combat:cast_lock keys=() target=none attackable=0
+23:00:48.543 reason=combat:cast:群体治愈 keys=('a',) target=#54 僵尸 dx=141 dy=40 side=front facing=right attackable=True attackable_count=5
+23:00:48.556 reason=combat:cast_lock keys=() target=#54 僵尸 dx=141 dy=40 side=front facing=right attackable=True attackable_count=5
+23:00:49.146 reason=combat:cast:群体治愈 keys=('a',) target=#67 黑山老妖 dx=-81 dy=69 side=back facing=right attackable=True attackable_count=5
+23:00:49.154 reason=combat:cast_lock keys=() target=#67 黑山老妖 dx=-81 dy=69 side=back facing=right attackable=True attackable_count=5
+23:00:49.195 reason=guard:engaging_kill:cast_lock keys=() target=#67 黑山老妖 dx=-81 dy=69 side=back facing=right attackable=True attackable_count=5
+23:00:49.745 reason=guard:engaging_kill:cast:群体治愈 keys=('a',) target=#67 黑山老妖 dx=-81 dy=71 side=back facing=right attackable=True attackable_count=5
+23:00:49.759 reason=guard:engaging_kill:cast_lock keys=() target=#67 黑山老妖 dx=-81 dy=71 side=back facing=right attackable=True attackable_count=5
+23:00:50.337 reason=guard:engaging_kill:out_of_range keys=() target=none attackable=4
+23:00:52.823 reason=combat:cast:群体治愈 keys=('a',) target=#65 僵尸 dx=198 dy=44 side=front facing=right attackable=True attackable_count=3
+23:00:52.837 reason=combat:cast_lock keys=() target=#65 僵尸 dx=193 dy=45 side=front facing=right attackable=True attackable_count=3
+23:00:53.441 reason=combat:cast:群体治愈 keys=('a',) target=#65 僵尸 dx=208 dy=46 side=front facing=right attackable=True attackable_count=3
+23:00:53.450 reason=combat:cast_lock keys=() target=#65 僵尸 dx=208 dy=46 side=front facing=right attackable=True attackable_count=3
+23:00:54.045 reason=combat:cast:群体治愈 keys=('a',) target=#65 僵尸 dx=184 dy=45 side=front facing=right attackable=True attackable_count=3
+23:00:54.054 reason=combat:cast_lock keys=() target=#65 僵尸 dx=184 dy=45 side=front facing=right attackable=True attackable_count=3
+23:00:54.640 reason=combat:hold_attack keys=() target=none attackable=2
+23:00:56.547 reason=combat:cast:群体治愈 keys=('a',) target=#62 僵尸 dx=208 dy=105 side=front facing=right attackable=True attackable_count=3
+23:00:56.563 reason=combat:cast_lock keys=() target=#62 僵尸 dx=208 dy=105 side=front facing=right attackable=True attackable_count=3
+23:01:05.691 reason=combat:cast:群体治愈 keys=('a',) target=#62 僵尸 dx=177 dy=103 side=front facing=right attackable=True attackable_count=5
+23:01:05.699 reason=combat:cast_lock keys=() target=#62 僵尸 dx=177 dy=103 side=front facing=right attackable=True attackable_count=5
+23:01:06.314 reason=combat:cast:群体治愈 keys=('a',) target=#62 僵尸 dx=180 dy=107 side=front facing=right attackable=True attackable_count=5
+23:01:06.321 reason=combat:cast_lock keys=() target=#62 僵尸 dx=180 dy=107 side=front facing=right attackable=True attackable_count=5
+23:01:06.923 reason=combat:cast:群体治愈 keys=('a',) target=#74 僵尸 dx=67 dy=48 side=front facing=right attackable=True attackable_count=3
+23:01:06.940 reason=combat:cast_lock keys=() target=#74 僵尸 dx=70 dy=49 side=front facing=right attackable=True attackable_count=3
+23:01:07.525 reason=combat:cast:群体治愈 keys=('a',) target=#74 僵尸 dx=23 dy=46 side=front facing=right attackable=True attackable_count=4
+23:01:07.533 reason=combat:cast_lock keys=() target=#74 僵尸 dx=32 dy=46 side=front facing=right attackable=True attackable_count=4
+23:01:08.254 reason=combat:cast:群体治愈 keys=('a',) target=#74 僵尸 dx=132 dy=46 side=front facing=right attackable=True attackable_count=4
+23:01:08.262 reason=combat:cast_lock keys=() target=#74 僵尸 dx=132 dy=46 side=front facing=right attackable=True attackable_count=4
+23:01:08.843 reason=combat:hold_attack keys=() target=none attackable=3
+23:01:11.057 reason=combat:cast:群体治愈 keys=('a',) target=#75 僵尸 dx=-202 dy=64 side=front facing=left attackable=True attackable_count=2
+23:01:11.180 reason=combat:cast_lock keys=() target=#75 僵尸 dx=-202 dy=64 side=front facing=left attackable=True attackable_count=2
+23:01:11.654 reason=combat:hold_attack keys=() target=none attackable=2
+23:01:11.874 reason=combat:cast:群体治愈 keys=('a',) target=#75 僵尸 dx=-209 dy=76 side=front facing=left attackable=True attackable_count=2
+23:01:11.892 reason=combat:cast_lock keys=() target=#75 僵尸 dx=-209 dy=76 side=front facing=left attackable=True attackable_count=2
+23:01:12.466 reason=combat:hold_attack keys=() target=none attackable=2
+23:01:12.841 reason=combat:cast:群体治愈 keys=('a',) target=#75 僵尸 dx=-203 dy=76 side=front facing=left attackable=True attackable_count=2
+23:01:12.854 reason=combat:cast_lock keys=() target=#75 僵尸 dx=-203 dy=76 side=front facing=left attackable=True attackable_count=2
+23:01:13.434 reason=combat:hold_attack keys=() target=none attackable=1
+23:01:14.828 reason=combat:aoe_reposition keys=('left',) target=none attackable=1
+23:01:15.819 reason=combat:aoe_reposition keys=('left',) target=none attackable=2
+23:01:16.488 reason=combat:cast:群体治愈 keys=('a',) target=#81 僵尸 dx=-208 dy=44 side=front facing=left attackable=True attackable_count=2
+23:01:16.496 reason=combat:cast_lock keys=() target=#81 僵尸 dx=-208 dy=44 side=front facing=left attackable=True attackable_count=2
+23:01:17.085 reason=combat:hold_attack keys=() target=none attackable=3
+23:01:17.373 reason=combat:cast:群体治愈 keys=('a',) target=#81 僵尸 dx=-210 dy=45 side=front facing=left attackable=True attackable_count=4
+23:01:17.381 reason=combat:cast_lock keys=() target=#81 僵尸 dx=-210 dy=45 side=front facing=left attackable=True attackable_count=4
+23:01:17.987 reason=combat:cast:群体治愈 keys=('a',) target=#81 僵尸 dx=-171 dy=43 side=front facing=left attackable=True attackable_count=5
+23:01:18.001 reason=combat:cast_lock keys=() target=#81 僵尸 dx=-165 dy=42 side=front facing=left attackable=True attackable_count=5
+23:01:18.584 reason=combat:cast:群体治愈 keys=('a',) target=#81 僵尸 dx=-185 dy=47 side=front facing=left attackable=True attackable_count=4
+23:01:18.592 reason=combat:cast_lock keys=() target=#81 僵尸 dx=-185 dy=47 side=front facing=left attackable=True attackable_count=4
+23:01:19.231 reason=combat:hold_attack keys=() target=none attackable=4
+23:01:19.828 reason=combat:chase keys=('left',) target=#85 僵尸 dx=-281 dy=45 side=front facing=left attackable=True attackable_count=3
+23:01:20.044 reason=combat:combat:teleport_pre keys=('left',) target=#85 僵尸 dx=-256 dy=45 side=front facing=left attackable=True attackable_count=3
+23:01:20.055 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=3
+23:01:20.088 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=3
+23:01:20.097 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=3
+23:01:20.238 reason=combat:aoe_reposition keys=('left',) target=none attackable=3
+23:01:20.280 reason=combat:teleport_eval keys=() target=none attackable=0
+23:01:20.334 reason=combat:aoe_reposition keys=('left',) target=none attackable=4
+23:01:20.490 reason=combat:chase keys=('left',) target=#85 僵尸 dx=-211 dy=45 side=front facing=left attackable=True attackable_count=4
+23:01:20.505 reason=combat:combat:teleport_pre keys=('left',) target=#85 僵尸 dx=-211 dy=45 side=front facing=left attackable=True attackable_count=4
+23:01:20.522 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=4
+23:01:20.552 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=4
+23:01:20.557 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=4
+23:01:20.627 reason=combat:cast:群体治愈 keys=('a',) target=#85 僵尸 dx=-176 dy=44 side=front facing=left attackable=True attackable_count=4
+23:01:20.636 reason=combat:cast_lock keys=() target=#85 僵尸 dx=-176 dy=44 side=front facing=left attackable=True attackable_count=4
+23:01:21.235 reason=combat:hold_attack keys=() target=none attackable=2
+23:01:21.343 reason=combat:cast:群体治愈 keys=('a',) target=#85 僵尸 dx=-68 dy=45 side=front facing=left attackable=True attackable_count=2
+23:01:21.352 reason=combat:cast_lock keys=() target=#85 僵尸 dx=-68 dy=45 side=front facing=left attackable=True attackable_count=2
+23:01:21.958 reason=combat:cast:群体治愈 keys=('a',) target=#85 僵尸 dx=-76 dy=42 side=front facing=left attackable=True attackable_count=2
+23:01:21.968 reason=combat:cast_lock keys=() target=#85 僵尸 dx=-77 dy=44 side=front facing=left attackable=True attackable_count=2
+23:01:22.567 reason=combat:cast:群体治愈 keys=('a',) target=#85 僵尸 dx=-192 dy=47 side=front facing=left attackable=True attackable_count=2
+23:01:22.576 reason=combat:cast_lock keys=() target=#85 僵尸 dx=-192 dy=47 side=front facing=left attackable=True attackable_count=2
+23:01:23.253 reason=combat:hold_attack keys=() target=none attackable=1
+23:01:27.168 reason=combat:cast:群体治愈 keys=('a',) target=#96 僵尸 dx=205 dy=45 side=front facing=right attackable=True attackable_count=1
+23:01:27.178 reason=combat:cast_lock keys=() target=#96 僵尸 dx=205 dy=45 side=front facing=right attackable=True attackable_count=1
+23:01:27.763 reason=combat:cast:群体治愈 keys=('a',) target=#96 僵尸 dx=180 dy=48 side=front facing=right attackable=True attackable_count=1
+23:01:27.770 reason=combat:cast_lock keys=() target=#96 僵尸 dx=180 dy=48 side=front facing=right attackable=True attackable_count=1
+23:01:28.399 reason=combat:cast:群体治愈 keys=('a',) target=#96 僵尸 dx=192 dy=45 side=front facing=right attackable=True attackable_count=2
+23:01:28.407 reason=combat:cast_lock keys=() target=#96 僵尸 dx=192 dy=45 side=front facing=right attackable=True attackable_count=2
+23:01:29.003 reason=combat:cast:群体治愈 keys=('a',) target=#96 僵尸 dx=133 dy=47 side=front facing=right attackable=True attackable_count=2
+23:01:29.018 reason=combat:cast_lock keys=() target=#96 僵尸 dx=133 dy=47 side=front facing=right attackable=True attackable_count=2
+23:01:29.622 reason=combat:cast:群体治愈 keys=('a',) target=#96 僵尸 dx=108 dy=42 side=front facing=right attackable=True attackable_count=1
+23:01:29.634 reason=combat:cast_lock keys=() target=#96 僵尸 dx=108 dy=42 side=front facing=right attackable=True attackable_count=1
+23:01:42.614 reason=combat:cast:群体治愈 keys=('a',) target=#108 僵尸 dx=26 dy=16 side=front facing=right attackable=True attackable_count=3
+23:01:42.622 reason=combat:cast_lock keys=() target=#108 僵尸 dx=26 dy=16 side=front facing=right attackable=True attackable_count=3
+23:01:43.214 reason=combat:cast:群体治愈 keys=('a',) target=#109 僵尸 dx=-190 dy=47 side=back facing=right attackable=True attackable_count=5
+23:01:43.226 reason=combat:cast_lock keys=() target=#109 僵尸 dx=-190 dy=47 side=back facing=right attackable=True attackable_count=5
+23:01:43.817 reason=combat:cast:群体治愈 keys=('a',) target=#112 僵尸 dx=75 dy=47 side=front facing=right attackable=True attackable_count=6
+23:01:43.825 reason=combat:cast_lock keys=() target=#112 僵尸 dx=75 dy=47 side=front facing=right attackable=True attackable_count=6
+23:01:44.470 reason=combat:aoe_reposition keys=('left',) target=none attackable=5
+23:01:44.575 reason=combat:cast:群体治愈 keys=('a',) target=#106 僵尸 dx=-142 dy=45 side=back facing=right attackable=True attackable_count=5
+23:01:44.584 reason=combat:cast_lock keys=() target=#106 僵尸 dx=-142 dy=45 side=back facing=right attackable=True attackable_count=5
+23:01:45.189 reason=combat:cast:群体治愈 keys=('a',) target=#106 僵尸 dx=-108 dy=46 side=front facing=left attackable=True attackable_count=5
+23:01:45.205 reason=combat:cast_lock keys=() target=#106 僵尸 dx=-111 dy=45 side=front facing=left attackable=True attackable_count=5
+23:01:45.817 reason=combat:cast:群体治愈 keys=('a',) target=#109 僵尸 dx=-182 dy=46 side=front facing=left attackable=True attackable_count=4
+23:01:45.826 reason=combat:cast_lock keys=() target=#109 僵尸 dx=-182 dy=46 side=front facing=left attackable=True attackable_count=4
+23:01:46.470 reason=combat:hold_attack keys=() target=none attackable=2
+23:01:47.039 reason=combat:cast:群体治愈 keys=('a',) target=#118 僵尸 dx=190 dy=44 side=front facing=right attackable=True attackable_count=3
+23:01:47.058 reason=combat:cast_lock keys=() target=#118 僵尸 dx=190 dy=44 side=front facing=right attackable=True attackable_count=3
+23:01:47.654 reason=combat:cast:群体治愈 keys=('a',) target=#118 僵尸 dx=189 dy=48 side=front facing=right attackable=True attackable_count=6
+23:01:47.664 reason=combat:cast_lock keys=() target=#118 僵尸 dx=189 dy=48 side=front facing=right attackable=True attackable_count=6
+23:01:48.266 reason=combat:cast:群体治愈 keys=('a',) target=#118 僵尸 dx=168 dy=45 side=front facing=right attackable=True attackable_count=6
+23:01:48.274 reason=combat:cast_lock keys=() target=#118 僵尸 dx=168 dy=45 side=front facing=right attackable=True attackable_count=6
+23:01:48.879 reason=combat:cast:群体治愈 keys=('a',) target=#107 僵尸 dx=201 dy=45 side=front facing=right attackable=True attackable_count=6
+23:01:48.887 reason=combat:cast_lock keys=() target=#107 僵尸 dx=201 dy=45 side=front facing=right attackable=True attackable_count=6
+23:01:49.537 reason=combat:cast:群体治愈 keys=('a',) target=#107 僵尸 dx=194 dy=48 side=front facing=right attackable=True attackable_count=5
+23:01:49.546 reason=combat:cast_lock keys=() target=#107 僵尸 dx=185 dy=47 side=front facing=right attackable=True attackable_count=5
+23:01:50.138 reason=combat:cast:群体治愈 keys=('a',) target=#107 僵尸 dx=155 dy=49 side=front facing=right attackable=True attackable_count=5
+23:01:50.639 reason=combat:cast_lock keys=() target=#111 僵尸 dx=485 dy=45 side=front facing=right attackable=True attackable_count=3
+23:01:50.762 reason=combat:cast:群体治愈 keys=('a',) target=#107 僵尸 dx=64 dy=43 side=front facing=right attackable=True attackable_count=3
+23:01:50.771 reason=combat:cast_lock keys=() target=#107 僵尸 dx=64 dy=43 side=front facing=right attackable=True attackable_count=3
+23:01:51.376 reason=combat:cast:群体治愈 keys=('a',) target=#120 僵尸 dx=35 dy=45 side=back facing=left attackable=True attackable_count=3
+23:01:51.385 reason=combat:cast_lock keys=() target=#120 僵尸 dx=35 dy=45 side=back facing=left attackable=True attackable_count=3
+23:01:51.980 reason=combat:hold_attack keys=() target=none attackable=1
+23:01:55.072 reason=combat:combat:teleport_pre keys=('right',) target=#119 僵尸 dx=416 dy=45 side=back facing=left attackable=True attackable_count=1
+23:01:55.076 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=1
+23:01:55.093 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=1
+23:01:55.098 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=1
+23:01:55.178 reason=combat:chase keys=('right',) target=#119 僵尸 dx=395 dy=45 side=back facing=left attackable=True attackable_count=1
+23:01:55.306 reason=combat:cast:群体治愈 keys=('a',) target=#119 僵尸 dx=190 dy=45 side=back facing=left attackable=True attackable_count=2
+23:01:55.314 reason=combat:cast_lock keys=() target=#119 僵尸 dx=190 dy=45 side=back facing=left attackable=True attackable_count=2
+23:01:55.913 reason=combat:cast:群体治愈 keys=('a',) target=#119 僵尸 dx=197 dy=45 side=front facing=right attackable=True attackable_count=1
+23:01:55.926 reason=combat:cast_lock keys=() target=#119 僵尸 dx=197 dy=45 side=front facing=right attackable=True attackable_count=1
+23:01:56.596 reason=combat:cast:群体治愈 keys=('a',) target=#119 僵尸 dx=206 dy=46 side=front facing=right attackable=True attackable_count=2
+23:01:56.606 reason=combat:cast_lock keys=() target=#119 僵尸 dx=206 dy=46 side=front facing=right attackable=True attackable_count=2
+23:01:57.208 reason=combat:cast:群体治愈 keys=('a',) target=#119 僵尸 dx=176 dy=46 side=front facing=right attackable=True attackable_count=3
+23:01:57.217 reason=combat:cast_lock keys=() target=#119 僵尸 dx=171 dy=46 side=front facing=right attackable=True attackable_count=2
+23:01:57.818 reason=combat:cast:群体治愈 keys=('a',) target=#132 僵尸 dx=35 dy=43 side=front facing=right attackable=True attackable_count=2
+23:01:57.832 reason=combat:cast_lock keys=() target=#132 僵尸 dx=37 dy=46 side=front facing=right attackable=True attackable_count=2
+23:01:58.423 reason=combat:aoe_reposition keys=('right',) target=none attackable=3
+23:01:58.709 reason=combat:cast:群体治愈 keys=('a',) target=#119 僵尸 dx=202 dy=45 side=front facing=right attackable=True attackable_count=3
+23:01:58.719 reason=combat:cast_lock keys=() target=#119 僵尸 dx=202 dy=45 side=front facing=right attackable=True attackable_count=3
+23:01:59.314 reason=combat:aoe_reposition keys=('right',) target=none attackable=3
+23:01:59.629 reason=combat:cast:群体治愈 keys=('a',) target=#119 僵尸 dx=196 dy=45 side=front facing=right attackable=True attackable_count=3
+23:01:59.637 reason=combat:cast_lock keys=() target=#119 僵尸 dx=196 dy=45 side=front facing=right attackable=True attackable_count=3
+23:02:00.243 reason=combat:cast:群体治愈 keys=('a',) target=#130 僵尸 dx=203 dy=46 side=front facing=right attackable=True attackable_count=3
+23:02:00.251 reason=combat:cast_lock keys=() target=#130 僵尸 dx=203 dy=46 side=front facing=right attackable=True attackable_count=3
+23:02:00.844 reason=combat:hold_attack keys=() target=none attackable=0
+23:02:09.412 reason=combat:aoe_reposition keys=('left',) target=none attackable=8
+23:02:10.376 reason=combat:cast:群体治愈 keys=('a',) target=#145 僵尸 dx=-91 dy=46 side=back facing=right attackable=True attackable_count=9
+23:02:10.392 reason=combat:cast_lock keys=() target=#145 僵尸 dx=-91 dy=46 side=back facing=right attackable=True attackable_count=9
+23:02:10.989 reason=combat:cast:群体治愈 keys=('a',) target=#143 僵尸 dx=109 dy=46 side=front facing=right attackable=True attackable_count=8
+23:02:11.007 reason=combat:cast_lock keys=() target=#143 僵尸 dx=109 dy=46 side=front facing=right attackable=True attackable_count=8
+23:02:11.602 reason=combat:cast:群体治愈 keys=('a',) target=#145 僵尸 dx=-130 dy=48 side=back facing=right attackable=True attackable_count=7
+23:02:11.616 reason=combat:cast_lock keys=() target=#145 僵尸 dx=-130 dy=48 side=back facing=right attackable=True attackable_count=7
+23:02:12.215 reason=combat:cast:群体治愈 keys=('a',) target=#145 僵尸 dx=-162 dy=27 side=back facing=right attackable=True attackable_count=5
+23:02:12.224 reason=combat:cast_lock keys=() target=#145 僵尸 dx=-162 dy=27 side=back facing=right attackable=True attackable_count=5
+23:02:12.824 reason=combat:cast:群体治愈 keys=('a',) target=#145 僵尸 dx=-187 dy=48 side=back facing=right attackable=True attackable_count=7
+23:02:12.840 reason=combat:cast_lock keys=() target=#145 僵尸 dx=-181 dy=48 side=back facing=right attackable=True attackable_count=7
+23:02:13.422 reason=combat:hold_attack keys=() target=none attackable=6
+23:02:17.172 reason=combat:cast:群体治愈 keys=('a',) target=#153 僵尸 dx=-78 dy=46 side=front facing=left attackable=True attackable_count=8
+23:02:17.186 reason=combat:cast_lock keys=() target=#153 僵尸 dx=-78 dy=46 side=front facing=left attackable=True attackable_count=8
+23:02:17.776 reason=combat:cast:群体治愈 keys=('a',) target=#153 僵尸 dx=-80 dy=47 side=front facing=left attackable=True attackable_count=9
+23:02:17.786 reason=combat:cast_lock keys=() target=#153 僵尸 dx=-81 dy=46 side=front facing=left attackable=True attackable_count=9
+23:02:18.377 reason=combat:cast:群体治愈 keys=('a',) target=#153 僵尸 dx=-107 dy=47 side=front facing=left attackable=True attackable_count=10
+23:02:18.388 reason=combat:cast_lock keys=() target=#153 僵尸 dx=-79 dy=42 side=front facing=left attackable=True attackable_count=10
+23:02:19.619 reason=combat:cast:群体治愈 keys=('a',) target=#153 僵尸 dx=-198 dy=44 side=front facing=left attackable=True attackable_count=9
+23:02:19.630 reason=combat:cast_lock keys=() target=#153 僵尸 dx=-198 dy=44 side=front facing=left attackable=True attackable_count=9
+23:02:20.226 reason=combat:hold_attack keys=() target=none attackable=8
+23:02:20.894 reason=combat:combat:teleport_pre keys=('left',) target=#155 僵尸 dx=-309 dy=45 side=front facing=left attackable=True attackable_count=7
+23:02:20.902 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=7
+23:02:20.934 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=7
+23:02:20.945 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=7
+23:02:21.002 reason=combat:teleport_eval keys=() target=none attackable=5
+23:02:21.212 reason=combat:cast:群体治愈 keys=('a',) target=#155 僵尸 dx=-148 dy=45 side=front facing=left attackable=True attackable_count=7
+23:02:21.222 reason=combat:cast_lock keys=() target=#155 僵尸 dx=-148 dy=45 side=front facing=left attackable=True attackable_count=7
+23:02:21.833 reason=combat:cast:群体治愈 keys=('a',) target=#155 僵尸 dx=-167 dy=47 side=front facing=left attackable=True attackable_count=7
+23:02:21.843 reason=combat:cast_lock keys=() target=#155 僵尸 dx=-167 dy=47 side=front facing=left attackable=True attackable_count=7
+23:02:22.436 reason=combat:cast:群体治愈 keys=('a',) target=#155 僵尸 dx=-174 dy=48 side=front facing=left attackable=True attackable_count=8
+23:02:22.445 reason=combat:cast_lock keys=() target=#155 僵尸 dx=-174 dy=48 side=front facing=left attackable=True attackable_count=8
+23:02:23.090 reason=combat:hold_attack keys=() target=none attackable=7
+23:02:23.438 reason=combat:combat:teleport_pre keys=('left',) target=#155 僵尸 dx=-252 dy=42 side=front facing=left attackable=True attackable_count=6
+23:02:23.449 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=6
+23:02:23.472 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=6
+23:02:23.477 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=6
+23:02:23.544 reason=combat:aoe_reposition keys=('left',) target=none attackable=6
+23:02:23.566 reason=combat:teleport_eval keys=() target=none attackable=4
+23:02:23.721 reason=combat:cast:群体治愈 keys=('a',) target=#155 僵尸 dx=-116 dy=44 side=front facing=left attackable=True attackable_count=6
+23:02:23.839 reason=combat:cast_lock keys=() target=#155 僵尸 dx=-116 dy=44 side=front facing=left attackable=True attackable_count=6
+23:02:24.325 reason=combat:hold_attack keys=() target=none attackable=5
+23:02:24.955 reason=combat:cast:群体治愈 keys=('a',) target=#150 僵尸 dx=-203 dy=-16 side=front facing=left attackable=True attackable_count=4
+23:02:24.964 reason=combat:cast_lock keys=() target=#150 僵尸 dx=-203 dy=-16 side=front facing=left attackable=True attackable_count=4
+23:02:25.565 reason=combat:cast:群体治愈 keys=('a',) target=#150 僵尸 dx=-189 dy=-15 side=front facing=left attackable=True attackable_count=4
+23:02:25.574 reason=combat:cast_lock keys=() target=#150 僵尸 dx=-189 dy=-15 side=front facing=left attackable=True attackable_count=4
+23:02:26.165 reason=combat:hold_attack keys=() target=none attackable=3
+23:02:26.392 reason=combat:cast:群体治愈 keys=('a',) target=#150 僵尸 dx=-209 dy=-15 side=front facing=left attackable=True attackable_count=5
+23:02:26.400 reason=combat:cast_lock keys=() target=#150 僵尸 dx=-209 dy=-15 side=front facing=left attackable=True attackable_count=5
+23:02:26.995 reason=combat:hold_attack keys=() target=none attackable=4
+23:02:27.125 reason=combat:cast:群体治愈 keys=('a',) target=#167 僵尸 dx=142 dy=45 side=back facing=left attackable=True attackable_count=6
+23:02:27.135 reason=combat:cast_lock keys=() target=#167 僵尸 dx=142 dy=45 side=back facing=left attackable=True attackable_count=6
+23:02:28.122 reason=combat:cast:群体治愈 keys=('a',) target=#165 僵尸 dx=206 dy=45 side=back facing=left attackable=True attackable_count=7
+23:02:28.138 reason=combat:cast_lock keys=() target=#165 僵尸 dx=206 dy=45 side=back facing=left attackable=True attackable_count=7
+23:02:28.725 reason=combat:cast:群体治愈 keys=('a',) target=#167 僵尸 dx=38 dy=43 side=back facing=left attackable=True attackable_count=8
+23:02:28.739 reason=combat:cast_lock keys=() target=#167 僵尸 dx=38 dy=43 side=back facing=left attackable=True attackable_count=8
+23:02:29.326 reason=combat:cast:群体治愈 keys=('a',) target=#165 僵尸 dx=142 dy=47 side=back facing=left attackable=True attackable_count=9
+23:02:29.334 reason=combat:cast_lock keys=() target=#165 僵尸 dx=142 dy=47 side=back facing=left attackable=True attackable_count=9
+23:02:29.943 reason=combat:cast:群体治愈 keys=('a',) target=#165 僵尸 dx=141 dy=46 side=back facing=left attackable=True attackable_count=7
+23:02:29.951 reason=combat:cast_lock keys=() target=#165 僵尸 dx=141 dy=46 side=back facing=left attackable=True attackable_count=7
+23:02:30.552 reason=combat:hold_attack keys=() target=none attackable=6
+23:02:30.650 reason=combat:cast:群体治愈 keys=('a',) target=#167 僵尸 dx=-46 dy=45 side=front facing=left attackable=True attackable_count=5
+23:02:30.659 reason=combat:cast_lock keys=() target=#167 僵尸 dx=-46 dy=45 side=front facing=left attackable=True attackable_count=5
+23:02:31.256 reason=combat:hold_attack keys=() target=none attackable=4
+23:02:32.765 reason=combat:combat:teleport_pre keys=('left',) target=#149 僵尸 dx=-231 dy=-15 side=front facing=left attackable=True attackable_count=3
+23:02:32.788 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=3
+23:02:32.813 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=3
+23:02:32.931 reason=combat:aoe_reposition keys=('left',) target=none attackable=3
+23:02:32.951 reason=combat:cast:群体治愈 keys=('a',) target=#149 僵尸 dx=-77 dy=-15 side=front facing=left attackable=True attackable_count=5
+23:02:32.959 reason=combat:cast_lock keys=() target=#149 僵尸 dx=-77 dy=-15 side=front facing=left attackable=True attackable_count=5
+23:02:33.564 reason=combat:cast:群体治愈 keys=('a',) target=#149 僵尸 dx=-77 dy=-13 side=front facing=left attackable=True attackable_count=5
+23:02:33.576 reason=combat:cast_lock keys=() target=#149 僵尸 dx=-77 dy=-13 side=front facing=left attackable=True attackable_count=5
+23:02:34.167 reason=combat:cast:群体治愈 keys=('a',) target=#149 僵尸 dx=-87 dy=-18 side=front facing=left attackable=True attackable_count=6
+23:02:34.176 reason=combat:cast_lock keys=() target=#149 僵尸 dx=-90 dy=-16 side=front facing=left attackable=True attackable_count=5
+23:02:34.771 reason=combat:hold_attack keys=() target=none attackable=4
+23:02:37.074 reason=combat:cast:群体治愈 keys=('a',) target=#169 僵尸 dx=-79 dy=46 side=front facing=left attackable=True attackable_count=2
+23:02:37.082 reason=combat:cast_lock keys=() target=#169 僵尸 dx=-79 dy=46 side=front facing=left attackable=True attackable_count=2
+23:02:37.679 reason=combat:cast:群体治愈 keys=('a',) target=#169 僵尸 dx=-68 dy=47 side=front facing=left attackable=True attackable_count=3
+23:02:37.687 reason=combat:cast_lock keys=() target=#169 僵尸 dx=-68 dy=47 side=front facing=left attackable=True attackable_count=3
+23:02:38.280 reason=combat:cast:群体治愈 keys=('a',) target=#169 僵尸 dx=-69 dy=48 side=front facing=left attackable=True attackable_count=3
+23:02:38.289 reason=combat:cast_lock keys=() target=#169 僵尸 dx=-72 dy=47 side=front facing=left attackable=True attackable_count=3
+23:02:39.104 reason=combat:cast:群体治愈 keys=('a',) target=#169 僵尸 dx=-152 dy=45 side=front facing=left attackable=True attackable_count=3
+23:02:39.112 reason=combat:cast_lock keys=() target=#169 僵尸 dx=-152 dy=45 side=front facing=left attackable=True attackable_count=3
+23:02:39.877 reason=combat:cast:群体治愈 keys=('a',) target=#169 僵尸 dx=-169 dy=47 side=front facing=left attackable=True attackable_count=3
+23:02:39.888 reason=combat:cast_lock keys=() target=#169 僵尸 dx=-169 dy=47 side=front facing=left attackable=True attackable_count=3
+23:02:40.328 reason=combat:hold_attack keys=() target=none attackable=2
+23:02:43.609 reason=combat:aoe_reposition keys=('left',) target=none attackable=4
+23:02:43.877 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=3
+23:02:43.899 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=3
+23:02:43.920 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=3
+23:02:43.927 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=3
+23:02:44.064 reason=combat:teleport_eval keys=() target=none attackable=3
+23:02:44.469 reason=combat:cast:群体治愈 keys=('a',) target=#189 僵尸 dx=-70 dy=44 side=front facing=left attackable=True attackable_count=4
+23:02:44.483 reason=combat:cast_lock keys=() target=#189 僵尸 dx=-67 dy=42 side=front facing=left attackable=True attackable_count=4
+23:02:45.084 reason=combat:cast:群体治愈 keys=('a',) target=#189 僵尸 dx=-76 dy=42 side=back facing=right attackable=True attackable_count=3
+23:02:45.094 reason=combat:cast_lock keys=() target=#189 僵尸 dx=-70 dy=40 side=back facing=right attackable=True attackable_count=3
+23:02:45.690 reason=combat:cast:群体治愈 keys=('a',) target=#189 僵尸 dx=-56 dy=47 side=back facing=right attackable=True attackable_count=7
+23:02:45.699 reason=combat:cast_lock keys=() target=#189 僵尸 dx=-56 dy=47 side=back facing=right attackable=True attackable_count=7
+23:02:46.400 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=8
+23:02:46.412 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=8
+23:02:46.451 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=8
+23:02:46.458 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=8
+23:02:46.529 reason=combat:cast:群体治愈 keys=('a',) target=#189 僵尸 dx=-163 dy=103 side=front facing=left attackable=True attackable_count=7
+23:02:46.760 reason=combat:cast_lock keys=() target=#190 僵尸 dx=-451 dy=44 side=front facing=left attackable=True attackable_count=6
+23:02:47.132 reason=combat:cast:群体治愈 keys=('a',) target=#186 僵尸 dx=-132 dy=46 side=front facing=left attackable=True attackable_count=6
+23:02:47.143 reason=combat:cast_lock keys=() target=#186 僵尸 dx=-132 dy=46 side=front facing=left attackable=True attackable_count=6
+23:02:47.740 reason=combat:cast:群体治愈 keys=('a',) target=#186 僵尸 dx=-125 dy=43 side=front facing=left attackable=True attackable_count=7
+23:02:47.749 reason=combat:cast_lock keys=() target=#186 僵尸 dx=-125 dy=43 side=front facing=left attackable=True attackable_count=7
+23:02:48.440 reason=combat:cast:群体治愈 keys=('a',) target=#196 僵尸 dx=135 dy=38 side=back facing=left attackable=True attackable_count=6
+23:02:48.449 reason=combat:cast_lock keys=() target=#196 僵尸 dx=135 dy=38 side=back facing=left attackable=True attackable_count=6
+23:02:49.148 reason=combat:cast:群体治愈 keys=('a',) target=#196 僵尸 dx=118 dy=49 side=back facing=left attackable=True attackable_count=6
+23:02:49.161 reason=combat:cast_lock keys=() target=#196 僵尸 dx=120 dy=49 side=back facing=left attackable=True attackable_count=7
+23:02:49.760 reason=combat:cast:群体治愈 keys=('a',) target=#196 僵尸 dx=135 dy=31 side=front facing=right attackable=True attackable_count=5
+23:02:49.773 reason=combat:cast_lock keys=() target=#196 僵尸 dx=135 dy=31 side=front facing=right attackable=True attackable_count=5
+23:02:50.359 reason=combat:cast:群体治愈 keys=('a',) target=#186 僵尸 dx=-186 dy=76 side=back facing=right attackable=True attackable_count=7
+23:02:50.367 reason=combat:cast_lock keys=() target=#186 僵尸 dx=-183 dy=76 side=back facing=right attackable=True attackable_count=7
+23:02:50.984 reason=combat:cast:群体治愈 keys=('a',) target=#186 僵尸 dx=-151 dy=79 side=back facing=right attackable=True attackable_count=6
+23:02:50.993 reason=combat:cast_lock keys=() target=#186 僵尸 dx=-124 dy=74 side=back facing=right attackable=True attackable_count=6
+23:02:51.591 reason=combat:hold_attack keys=() target=none attackable=4
+23:02:53.164 reason=combat:combat:teleport_pre keys=('right',) target=#200 僵尸 dx=344 dy=-15 side=front facing=right attackable=True attackable_count=5
+23:02:53.171 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=6
+23:02:53.195 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=6
+23:02:53.201 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=6
+23:02:53.424 reason=combat:chase keys=('right',) target=#200 僵尸 dx=277 dy=-9 side=front facing=right attackable=True attackable_count=3
+23:02:53.514 reason=combat:cast:群体治愈 keys=('a',) target=#200 僵尸 dx=186 dy=16 side=front facing=right attackable=True attackable_count=5
+23:02:53.525 reason=combat:cast_lock keys=() target=#200 僵尸 dx=186 dy=16 side=front facing=right attackable=True attackable_count=5
+23:02:54.182 reason=combat:cast:群体治愈 keys=('a',) target=#200 僵尸 dx=181 dy=31 side=front facing=right attackable=True attackable_count=3
+23:02:54.192 reason=combat:cast_lock keys=() target=#200 僵尸 dx=172 dy=35 side=front facing=right attackable=True attackable_count=3
+23:02:54.793 reason=combat:combat:teleport_pre keys=('right',) target=#200 僵尸 dx=212 dy=25 side=front facing=right attackable=True attackable_count=3
+23:02:54.800 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=3
+23:02:54.831 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=3
+23:02:54.836 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=3
+23:02:55.291 reason=combat:cast:群体治愈 keys=('a',) target=#200 僵尸 dx=57 dy=46 side=front facing=right attackable=True attackable_count=3
+23:02:55.299 reason=combat:cast_lock keys=() target=#200 僵尸 dx=57 dy=46 side=front facing=right attackable=True attackable_count=3
+23:02:55.889 reason=combat:hold_attack keys=() target=none attackable=1
+23:02:58.756 reason=combat:chase keys=('left',) target=#212 僵尸 dx=-256 dy=45 side=front facing=left attackable=True attackable_count=3
+23:02:58.837 reason=combat:combat:teleport_pre keys=('left',) target=#212 僵尸 dx=-241 dy=44 side=front facing=left attackable=True attackable_count=3
+23:02:58.853 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=3
+23:02:58.889 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=3
+23:02:58.894 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=3
+23:02:58.945 reason=combat:aoe_reposition keys=('left',) target=none attackable=3
+23:02:59.085 reason=combat:cast:群体治愈 keys=('a',) target=#212 僵尸 dx=-202 dy=43 side=front facing=left attackable=True attackable_count=3
+23:02:59.095 reason=combat:cast_lock keys=() target=#212 僵尸 dx=-202 dy=43 side=front facing=left attackable=True attackable_count=3
+23:02:59.687 reason=combat:cast:群体治愈 keys=('a',) target=#212 僵尸 dx=-156 dy=47 side=front facing=left attackable=True attackable_count=5
+23:02:59.696 reason=combat:cast_lock keys=() target=#212 僵尸 dx=-154 dy=47 side=front facing=left attackable=True attackable_count=5
+23:03:00.284 reason=combat:cast:群体治愈 keys=('a',) target=#212 僵尸 dx=-130 dy=47 side=front facing=left attackable=True attackable_count=6
+23:03:00.293 reason=combat:cast_lock keys=() target=#212 僵尸 dx=-130 dy=47 side=front facing=left attackable=True attackable_count=6
+23:03:00.951 reason=combat:cast:群体治愈 keys=('a',) target=#212 僵尸 dx=-181 dy=24 side=front facing=left attackable=True attackable_count=3
+23:03:00.960 reason=combat:cast_lock keys=() target=#212 僵尸 dx=-181 dy=24 side=front facing=left attackable=True attackable_count=3
+23:03:01.543 reason=combat:hold_attack keys=() target=none attackable=5
+23:03:02.376 reason=combat:cast:群体治愈 keys=('a',) target=#212 僵尸 dx=-75 dy=44 side=front facing=left attackable=True attackable_count=5
+23:03:02.385 reason=combat:cast_lock keys=() target=#212 僵尸 dx=-75 dy=44 side=front facing=left attackable=True attackable_count=5
+23:03:02.974 reason=combat:hold_attack keys=() target=none attackable=4
+23:03:03.385 reason=combat:combat:teleport_pre keys=('left',) target=#214 僵尸 dx=-273 dy=45 side=front facing=left attackable=True attackable_count=3
+23:03:03.390 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=3
+23:03:03.417 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=3
+23:03:03.431 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=3
+23:03:03.476 reason=combat:chase keys=('left',) target=#214 僵尸 dx=-274 dy=45 side=front facing=left attackable=True attackable_count=3
+23:03:03.594 reason=combat:teleport_eval keys=() target=none attackable=0
+23:03:03.738 reason=combat:cast:群体治愈 keys=('a',) target=#213 僵尸 dx=-206 dy=44 side=front facing=left attackable=True attackable_count=3
+23:03:03.747 reason=combat:cast_lock keys=() target=#213 僵尸 dx=-206 dy=44 side=front facing=left attackable=True attackable_count=3
+23:03:04.360 reason=combat:cast:群体治愈 keys=('a',) target=#214 僵尸 dx=-119 dy=46 side=front facing=left attackable=True attackable_count=3
+23:03:04.369 reason=combat:cast_lock keys=() target=#214 僵尸 dx=-126 dy=47 side=front facing=left attackable=True attackable_count=3
+23:03:04.979 reason=combat:combat:teleport_pre keys=('left',) target=none attackable=3
+23:03:04.984 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=3
+23:03:05.019 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=3
+23:03:05.037 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=3
+23:03:05.105 reason=combat:cast:群体治愈 keys=('a',) target=#214 僵尸 dx=-121 dy=42 side=front facing=left attackable=True attackable_count=3
+23:03:05.113 reason=combat:cast_lock keys=() target=#214 僵尸 dx=-121 dy=42 side=front facing=left attackable=True attackable_count=3
+23:03:05.724 reason=combat:cast:群体治愈 keys=('a',) target=#214 僵尸 dx=-79 dy=43 side=front facing=left attackable=True attackable_count=3
+23:03:05.732 reason=combat:cast_lock keys=() target=#214 僵尸 dx=-79 dy=43 side=front facing=left attackable=True attackable_count=3
+23:03:06.362 reason=combat:cast:群体治愈 keys=('a',) target=#214 僵尸 dx=-102 dy=46 side=front facing=left attackable=True attackable_count=3
+23:03:06.372 reason=combat:cast_lock keys=() target=#214 僵尸 dx=-104 dy=47 side=front facing=left attackable=True attackable_count=3
+23:03:06.940 reason=combat:cast:群体治愈 keys=('a',) target=#213 僵尸 dx=-199 dy=46 side=front facing=left attackable=True attackable_count=2
+23:03:06.950 reason=combat:cast_lock keys=() target=#213 僵尸 dx=-199 dy=46 side=front facing=left attackable=True attackable_count=2
+23:03:07.545 reason=combat:cast:群体治愈 keys=('a',) target=#213 僵尸 dx=-171 dy=45 side=front facing=left attackable=True attackable_count=2
+23:03:07.553 reason=combat:cast_lock keys=() target=#213 僵尸 dx=-171 dy=45 side=front facing=left attackable=True attackable_count=2
+23:03:08.593 reason=combat:combat:teleport_pre keys=('left',) target=#213 僵尸 dx=-268 dy=41 side=back facing=right attackable=True attackable_count=2
+23:03:08.598 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=2
+23:03:08.618 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=2
+23:03:08.626 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=2
+23:03:08.679 reason=combat:chase keys=('left',) target=#213 僵尸 dx=-272 dy=43 side=back facing=right attackable=True attackable_count=2
+23:03:08.816 reason=combat:cast:群体治愈 keys=('a',) target=#213 僵尸 dx=-112 dy=42 side=back facing=right attackable=True attackable_count=2
+23:03:08.825 reason=combat:cast_lock keys=() target=#213 僵尸 dx=-112 dy=42 side=back facing=right attackable=True attackable_count=2
+23:03:09.412 reason=combat:hold_attack keys=() target=none attackable=1
+23:03:09.828 reason=combat:combat:teleport_pre keys=('left',) target=#215 僵尸 dx=-213 dy=45 side=front facing=left attackable=True attackable_count=1
+23:03:09.836 reason=combat:combat:teleport_pre_hold keys=('left',) target=none attackable=1
+23:03:09.852 reason=combat:combat:teleport keys=('left', 'm') target=none attackable=1
+23:03:09.862 reason=combat:combat:teleport_hold keys=('left', 'm') target=none attackable=1
+23:03:09.908 reason=combat:chase keys=('left',) target=#215 僵尸 dx=-213 dy=45 side=front facing=left attackable=True attackable_count=1
+23:03:10.125 reason=combat:cast:群体治愈 keys=('a',) target=#215 僵尸 dx=-195 dy=45 side=front facing=left attackable=True attackable_count=1
+23:03:10.133 reason=combat:cast_lock keys=() target=#215 僵尸 dx=-195 dy=45 side=front facing=left attackable=True attackable_count=1
+23:03:10.714 reason=combat:hold_attack keys=() target=none attackable=0
+23:03:10.766 reason=combat:cast:群体治愈 keys=('a',) target=#215 僵尸 dx=-49 dy=46 side=front facing=left attackable=True attackable_count=1
+23:03:10.774 reason=combat:cast_lock keys=() target=#215 僵尸 dx=-49 dy=46 side=front facing=left attackable=True attackable_count=1
+23:03:11.358 reason=combat:hold_attack keys=() target=none attackable=0
+23:03:11.446 reason=combat:cast:群体治愈 keys=('a',) target=#215 僵尸 dx=-52 dy=43 side=front facing=left attackable=True attackable_count=1
+23:03:11.464 reason=combat:cast_lock keys=() target=#215 僵尸 dx=-52 dy=43 side=front facing=left attackable=True attackable_count=1
+23:03:18.174 reason=combat:cast:群体治愈 keys=('a',) target=#223 僵尸 dx=210 dy=45 side=front facing=right attackable=True attackable_count=2
+23:03:18.185 reason=combat:cast_lock keys=() target=#223 僵尸 dx=210 dy=45 side=front facing=right attackable=True attackable_count=2
+23:03:18.759 reason=combat:hold_attack keys=() target=none attackable=2
+23:03:19.077 reason=combat:cast:群体治愈 keys=('a',) target=#223 僵尸 dx=207 dy=45 side=front facing=right attackable=True attackable_count=1
+23:03:19.086 reason=combat:cast_lock keys=() target=#223 僵尸 dx=207 dy=45 side=front facing=right attackable=True attackable_count=1
+23:03:19.677 reason=combat:hold_attack keys=() target=none attackable=1
+23:03:20.065 reason=combat:cast:群体治愈 keys=('a',) target=#223 僵尸 dx=204 dy=47 side=front facing=right attackable=True attackable_count=1
+23:03:20.081 reason=combat:cast_lock keys=() target=#223 僵尸 dx=204 dy=47 side=front facing=right attackable=True attackable_count=1
+23:03:20.656 reason=combat:hold_attack keys=() target=none attackable=0
+23:03:32.061 reason=combat:cast:群体治愈 keys=('a',) target=#234 僵尸 dx=80 dy=40 side=front facing=right attackable=True attackable_count=4
+23:03:32.069 reason=combat:cast_lock keys=() target=#234 僵尸 dx=80 dy=40 side=front facing=right attackable=True attackable_count=4
+23:03:32.671 reason=combat:cast:群体治愈 keys=('a',) target=#234 僵尸 dx=-59 dy=46 side=back facing=right attackable=True attackable_count=4
+23:03:32.679 reason=combat:cast_lock keys=() target=#234 僵尸 dx=-59 dy=46 side=back facing=right attackable=True attackable_count=4
+23:03:33.276 reason=combat:cast:群体治愈 keys=('a',) target=#242 僵尸 dx=94 dy=48 side=front facing=right attackable=True attackable_count=6
+23:03:33.295 reason=combat:cast_lock keys=() target=#242 僵尸 dx=94 dy=48 side=front facing=right attackable=True attackable_count=6
+23:03:33.895 reason=combat:cast:群体治愈 keys=('a',) target=#237 僵尸 dx=171 dy=45 side=front facing=right attackable=True attackable_count=4
+23:03:33.910 reason=combat:cast_lock keys=() target=#237 僵尸 dx=171 dy=45 side=front facing=right attackable=True attackable_count=4
+23:03:34.525 reason=combat:cast:群体治愈 keys=('a',) target=#237 僵尸 dx=167 dy=46 side=front facing=right attackable=True attackable_count=5
+23:03:34.537 reason=combat:cast_lock keys=() target=#237 僵尸 dx=168 dy=47 side=front facing=right attackable=True attackable_count=5
+23:03:35.239 reason=combat:cast:群体治愈 keys=('a',) target=#237 僵尸 dx=53 dy=38 side=front facing=right attackable=True attackable_count=5
+23:03:35.248 reason=combat:cast_lock keys=() target=#237 僵尸 dx=53 dy=38 side=front facing=right attackable=True attackable_count=5
+23:03:35.845 reason=combat:cast:群体治愈 keys=('a',) target=#239 僵尸 dx=188 dy=46 side=front facing=right attackable=True attackable_count=3
+23:03:35.861 reason=combat:cast_lock keys=() target=#239 僵尸 dx=180 dy=45 side=front facing=right attackable=True attackable_count=3
+23:03:36.559 reason=combat:cast:群体治愈 keys=('a',) target=#239 僵尸 dx=153 dy=48 side=back facing=left attackable=True attackable_count=3
+23:03:36.571 reason=combat:cast_lock keys=() target=#239 僵尸 dx=151 dy=48 side=back facing=left attackable=True attackable_count=3
+23:03:37.164 reason=combat:cast:群体治愈 keys=('a',) target=#239 僵尸 dx=145 dy=44 side=back facing=left attackable=True attackable_count=4
+23:03:37.179 reason=combat:cast_lock keys=() target=#239 僵尸 dx=145 dy=44 side=back facing=left attackable=True attackable_count=4
+23:03:37.760 reason=combat:hold_attack keys=() target=none attackable=3
+23:03:38.171 reason=combat:combat:teleport_pre keys=('right',) target=#239 僵尸 dx=258 dy=41 side=back facing=left attackable=True attackable_count=3
+23:03:38.176 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=3
+23:03:38.206 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=3
+23:03:38.212 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=3
+23:03:38.282 reason=combat:chase keys=('right',) target=#239 僵尸 dx=278 dy=44 side=back facing=left attackable=True attackable_count=2
+23:03:38.592 reason=combat:cast:群体治愈 keys=('a',) target=#248 僵尸 dx=141 dy=45 side=back facing=left attackable=True attackable_count=3
+23:03:38.600 reason=combat:cast_lock keys=() target=#248 僵尸 dx=141 dy=45 side=back facing=left attackable=True attackable_count=3
+23:03:39.209 reason=combat:cast:群体治愈 keys=('a',) target=#239 僵尸 dx=97 dy=48 side=front facing=right attackable=True attackable_count=2
+23:03:39.218 reason=combat:cast_lock keys=() target=#239 僵尸 dx=95 dy=47 side=front facing=right attackable=True attackable_count=3
+23:03:39.815 reason=combat:cast:群体治愈 keys=('a',) target=#239 僵尸 dx=126 dy=48 side=front facing=right attackable=True attackable_count=2
+23:03:39.823 reason=combat:cast_lock keys=() target=#239 僵尸 dx=126 dy=48 side=front facing=right attackable=True attackable_count=2
+23:03:40.451 reason=combat:cast:群体治愈 keys=('a',) target=#239 僵尸 dx=186 dy=35 side=front facing=right attackable=True attackable_count=2
+23:03:40.459 reason=combat:cast_lock keys=() target=#239 僵尸 dx=186 dy=35 side=front facing=right attackable=True attackable_count=2
+23:03:41.042 reason=combat:hold_attack keys=() target=none attackable=2
+23:03:41.345 reason=combat:cast:群体治愈 keys=('a',) target=#239 僵尸 dx=209 dy=45 side=back facing=left attackable=True attackable_count=2
+23:03:41.357 reason=combat:cast_lock keys=() target=#239 僵尸 dx=209 dy=45 side=back facing=left attackable=True attackable_count=2
+23:03:41.958 reason=combat:cast:群体治愈 keys=('a',) target=#239 僵尸 dx=172 dy=44 side=back facing=left attackable=True attackable_count=2
+23:03:41.966 reason=combat:cast_lock keys=() target=#239 僵尸 dx=172 dy=44 side=back facing=left attackable=True attackable_count=2
+23:03:42.622 reason=combat:hold_attack keys=() target=none attackable=1
+23:03:42.973 reason=combat:combat:teleport_pre keys=('right',) target=#240 僵尸 dx=286 dy=44 side=back facing=left attackable=True attackable_count=1
+23:03:42.978 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=1
+23:03:43.012 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=1
+23:03:43.017 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=1
+23:03:43.068 reason=combat:aoe_reposition keys=('right',) target=none attackable=1
+23:03:43.272 reason=combat:cast:群体治愈 keys=('a',) target=#240 僵尸 dx=113 dy=45 side=front facing=right attackable=True attackable_count=1
+23:03:43.285 reason=combat:cast_lock keys=() target=#240 僵尸 dx=113 dy=45 side=front facing=right attackable=True attackable_count=1
+23:03:43.883 reason=combat:cast:群体治愈 keys=('a',) target=#240 僵尸 dx=117 dy=45 side=back facing=left attackable=True attackable_count=1
+23:03:43.894 reason=combat:cast_lock keys=() target=#240 僵尸 dx=117 dy=45 side=back facing=left attackable=True attackable_count=1
+23:03:44.485 reason=combat:cast:群体治愈 keys=('a',) target=#240 僵尸 dx=144 dy=48 side=front facing=right attackable=True attackable_count=1
+23:03:44.495 reason=combat:cast_lock keys=() target=#240 僵尸 dx=117 dy=43 side=front facing=right attackable=True attackable_count=1
+23:03:45.084 reason=combat:hold_attack keys=() target=none attackable=1
+23:03:45.488 reason=combat:combat:teleport_pre keys=('right',) target=#240 僵尸 dx=226 dy=42 side=front facing=right attackable=True attackable_count=1
+23:03:45.493 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=1
+23:03:45.528 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=1
+23:03:45.657 reason=combat:aoe_reposition keys=('right',) target=none attackable=1
+23:03:45.668 reason=combat:teleport_eval keys=() target=none attackable=0
+23:03:45.764 reason=combat:cast:群体治愈 keys=('a',) target=#240 僵尸 dx=86 dy=45 side=front facing=right attackable=True attackable_count=1
+23:03:45.773 reason=combat:cast_lock keys=() target=#240 僵尸 dx=86 dy=45 side=front facing=right attackable=True attackable_count=1
+23:03:46.480 reason=combat:cast:群体治愈 keys=('a',) target=#240 僵尸 dx=123 dy=33 side=front facing=right attackable=True attackable_count=1
+23:03:46.490 reason=combat:cast_lock keys=() target=#240 僵尸 dx=123 dy=33 side=front facing=right attackable=True attackable_count=1
+23:03:47.089 reason=combat:cast:群体治愈 keys=('a',) target=#257 僵尸 dx=124 dy=45 side=front facing=right attackable=True attackable_count=4
+23:03:47.098 reason=combat:cast_lock keys=() target=#257 僵尸 dx=124 dy=45 side=front facing=right attackable=True attackable_count=4
+23:03:47.687 reason=combat:aoe_reposition keys=('left',) target=none attackable=4
+23:03:48.507 reason=combat:cast:群体治愈 keys=('a',) target=#258 僵尸 dx=-199 dy=45 side=front facing=left attackable=True attackable_count=4
+23:03:48.518 reason=combat:cast_lock keys=() target=#258 僵尸 dx=-199 dy=45 side=front facing=left attackable=True attackable_count=4
+23:03:49.114 reason=combat:cast:群体治愈 keys=('a',) target=#258 僵尸 dx=-200 dy=46 side=front facing=left attackable=True attackable_count=3
+23:03:49.122 reason=combat:cast_lock keys=() target=#258 僵尸 dx=-200 dy=46 side=front facing=left attackable=True attackable_count=3
+23:03:49.709 reason=combat:cast:群体治愈 keys=('a',) target=#257 僵尸 dx=176 dy=42 side=back facing=left attackable=True attackable_count=4
+23:03:49.716 reason=combat:cast_lock keys=() target=#257 僵尸 dx=176 dy=42 side=back facing=left attackable=True attackable_count=4
+23:03:50.320 reason=combat:cast:群体治愈 keys=('a',) target=#257 僵尸 dx=169 dy=41 side=back facing=left attackable=True attackable_count=4
+23:03:50.333 reason=combat:cast_lock keys=() target=#257 僵尸 dx=169 dy=41 side=back facing=left attackable=True attackable_count=4
+23:03:50.929 reason=combat:cast:群体治愈 keys=('a',) target=#257 僵尸 dx=191 dy=42 side=back facing=left attackable=True attackable_count=2
+23:03:50.943 reason=combat:cast_lock keys=() target=#257 僵尸 dx=192 dy=43 side=back facing=left attackable=True attackable_count=2
+23:03:51.551 reason=combat:cast:群体治愈 keys=('a',) target=#258 僵尸 dx=-80 dy=44 side=front facing=left attackable=True attackable_count=1
+23:03:51.560 reason=combat:cast_lock keys=() target=#258 僵尸 dx=-80 dy=44 side=front facing=left attackable=True attackable_count=1
+23:03:52.146 reason=combat:hold_attack keys=() target=none attackable=0
+23:04:00.283 reason=combat:cast:群体治愈 keys=('a',) target=#272 僵尸 dx=-153 dy=47 side=front facing=left attackable=True attackable_count=9
+23:04:00.295 reason=combat:cast_lock keys=() target=#272 僵尸 dx=-151 dy=47 side=front facing=left attackable=True attackable_count=9
+23:04:00.884 reason=combat:aoe_reposition keys=('left',) target=none attackable=8
+23:04:00.926 reason=combat:hold_attack keys=() target=none attackable=4
+23:04:01.315 reason=combat:aoe_reposition keys=('left',) target=none attackable=9
+23:04:01.480 reason=combat:cast:群体治愈 keys=('a',) target=#277 僵尸 dx=-85 dy=45 side=front facing=left attackable=True attackable_count=7
+23:04:01.492 reason=combat:cast_lock keys=() target=#277 僵尸 dx=-85 dy=45 side=front facing=left attackable=True attackable_count=7
+23:04:02.084 reason=combat:cast:群体治愈 keys=('a',) target=#277 僵尸 dx=-186 dy=43 side=front facing=left attackable=True attackable_count=9
+23:04:02.100 reason=combat:cast_lock keys=() target=#277 僵尸 dx=-186 dy=43 side=front facing=left attackable=True attackable_count=9
+23:04:02.800 reason=combat:cast:群体治愈 keys=('a',) target=#277 僵尸 dx=-207 dy=46 side=front facing=left attackable=True attackable_count=9
+23:04:02.809 reason=combat:cast_lock keys=() target=#277 僵尸 dx=-204 dy=47 side=front facing=left attackable=True attackable_count=9
+23:04:03.406 reason=combat:cast:群体治愈 keys=('a',) target=#272 僵尸 dx=-142 dy=33 side=front facing=left attackable=True attackable_count=8
+23:04:03.495 reason=combat:cast_lock keys=() target=#274 僵尸 dx=-948 dy=29 side=front facing=left attackable=True attackable_count=5
+23:04:04.005 reason=combat:hold_attack keys=() target=none attackable=5
+23:04:04.427 reason=combat:combat:teleport_pre keys=('right',) target=#273 僵尸 dx=233 dy=44 side=back facing=left attackable=True attackable_count=7
+23:04:04.432 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=7
+23:04:04.452 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=7
+23:04:04.458 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=7
+23:04:04.521 reason=combat:aoe_reposition keys=('right',) target=none attackable=7
+23:04:05.513 reason=combat:chase keys=('right',) target=#273 僵尸 dx=245 dy=45 side=back facing=left attackable=True attackable_count=6
+23:04:05.839 reason=combat:combat:teleport_pre keys=('right',) target=#273 僵尸 dx=253 dy=45 side=front facing=right attackable=True attackable_count=6
+23:04:05.845 reason=combat:combat:teleport_pre_hold keys=('right',) target=none attackable=6
+23:04:05.874 reason=combat:combat:teleport keys=('right', 'm') target=none attackable=6
+23:04:05.879 reason=combat:combat:teleport_hold keys=('right', 'm') target=none attackable=6
+23:04:05.931 reason=combat:aoe_reposition keys=('right',) target=none attackable=6
+23:04:06.155 reason=combat:cast:群体治愈 keys=('a',) target=#273 僵尸 dx=203 dy=45 side=front facing=right attackable=True attackable_count=6
+23:04:06.163 reason=combat:cast_lock keys=() target=#273 僵尸 dx=203 dy=45 side=front facing=right attackable=True attackable_count=6
+23:04:06.847 reason=combat:cast:群体治愈 keys=('a',) target=#273 僵尸 dx=208 dy=47 side=front facing=right attackable=True attackable_count=5
+23:04:06.858 reason=combat:cast_lock keys=() target=#273 僵尸 dx=210 dy=47 side=front facing=right attackable=True attackable_count=5
+23:04:07.458 reason=combat:cast:群体治愈 keys=('a',) target=#273 僵尸 dx=175 dy=45 side=front facing=right attackable=True attackable_count=7
+23:04:07.470 reason=combat:cast_lock keys=() target=#273 僵尸 dx=175 dy=45 side=front facing=right attackable=True attackable_count=7
+23:04:08.056 reason=combat:cast:群体治愈 keys=('a',) target=#273 僵尸 dx=155 dy=47 side=front facing=right attackable=True attackable_count=6
+23:04:08.065 reason=combat:cast_lock keys=() target=#273 僵尸 dx=155 dy=47 side=front facing=right attackable=True attackable_count=6
+23:04:08.658 reason=combat:cast:群体治愈 keys=('a',) target=#273 僵尸 dx=154 dy=46 side=front facing=right attackable=True attackable_count=6
+23:04:08.666 reason=combat:cast_lock keys=() target=#273 僵尸 dx=154 dy=46 side=front facing=right attackable=True attackable_count=6
+23:04:09.453 reason=combat:cast:群体治愈 keys=('a',) target=#286 僵尸 dx=-182 dy=42 side=back facing=right attackable=True attackable_count=7
+23:04:09.462 reason=combat:cast_lock keys=() target=#286 僵尸 dx=-182 dy=42 side=back facing=right attackable=True attackable_count=7
+23:04:10.052 reason=combat:hold_attack keys=() target=none attackable=6

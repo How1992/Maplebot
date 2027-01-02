@@ -1166,7 +1166,8 @@ class BotRuntime:
         now = self._clock()
         feature_fn = getattr(combat, "runtime_state", None)
         features = feature_fn(now) if callable(feature_fn) else {}
-        return {
+        reach = combat.reach_box()
+        state = {
             "owner": brain.owner,
             "reason": combat.last_reason,
             "skill": combat.last_skill,
@@ -1174,10 +1175,29 @@ class BotRuntime:
             "cooldowns": combat.cooldown_remaining(now),
             "handovers": brain.handover_count,
             # T4.6：预览要把技能判定框画出来，几何必须与 Combat 实际判定一致。
-            "reach": combat.reach_box(),
+            "reach": reach,
             # 聚怪定位 / 法师瞬移运行态（只读，面板展示状态标签用）。
             "features": features,
         }
+        # 战斗意图只读快照（目标锁定/范围/站位/贴边禁战），UI 不得自行推算业务判定。
+        intent_fn = getattr(combat, "intent_state", None)
+        if callable(intent_fn):
+            try:
+                intent = intent_fn(now, reach=reach)
+            except Exception:
+                intent = None
+            if isinstance(intent, dict):
+                for key in (
+                    "target_track_id",
+                    "aoe_stand_x",
+                    "cluster_world_x",
+                    "edge_guard_active",
+                    "intent_kind",
+                    "ranges",
+                ):
+                    if key in intent:
+                        state[key] = intent[key]
+        return state
 
     def route_state(self) -> RoutePlan | None:
         """当前生效的规划路线只读副本（供拓扑画布高亮活动路线 + 步骤序号）。"""

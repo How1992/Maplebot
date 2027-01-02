@@ -12,13 +12,16 @@
       "ROPE_CHAIN": true,
       "TELEPORT": true
     },
-    "show_minimap_pip": true
+    "show_minimap_pip": true,
+    "show_combat_intent": true
   },
   "vision": {
     "mode": "compact",
     "layers": {
       "attack_range": true,
       "monsters": true,
+      "intent": true,
+      "intent_ranges": true,
       "yolo": true,
       "cv": true,
       "minimap": true

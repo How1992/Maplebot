@@ -653,6 +653,10 @@ def vision_compact_and_toolbar() -> str:
                 raise AssertionError("默认应为简洁模式")
             if any(canvas.layers[k] for k in ("yolo", "cv", "minimap")):
                 raise AssertionError(f"简洁模式默认应关闭诊断层: {canvas.layers}")
+            if not canvas.layers.get("intent") or canvas.layers.get("intent_ranges"):
+                raise AssertionError(
+                    f"简洁模式默认应开战斗意图、关追击/聚怪框: {canvas.layers}"
+                )
             if "status" in canvas.layers or "status" in window.vision_layer_checks:
                 raise AssertionError("状态图层应已移至全局顶栏，不再留在视觉画布/工具条")
             window.show()
@@ -934,9 +938,16 @@ def topology_overlay_controls() -> str:
         for rect, _mode in canvas._mode_rects:  # noqa: SLF001
             if banner.intersects(rect):
                 raise AssertionError(f"告警横幅与精简/全图按钮重叠: {banner} vs {rect}")
-        if len(canvas._view_btn_rects) != 4:  # noqa: SLF001
+        btn_actions = [action for _rect, action in canvas._view_btn_rects]  # noqa: SLF001
+        if len(btn_actions) != 5 or set(btn_actions) != {
+            "minimap",
+            "combat_intent",
+            "legend_toggle",
+            "reset",
+            "zoom",
+        }:
             raise AssertionError(
-                f"右下角应有 小地图/图例折叠/复位/缩放 4 个悬浮胶囊: {canvas._view_btn_rects}"
+                f"右下角应有 小地图/战斗/图例折叠/复位/缩放 5 个悬浮胶囊: {canvas._view_btn_rects}"
             )
         pip_rect = canvas._minimap_pip_rect  # noqa: SLF001
         if pip_rect is None:
@@ -951,6 +962,8 @@ def topology_overlay_controls() -> str:
                 raise AssertionError(f"告警横幅与悬浮胶囊 {action} 重叠")
             if legend.intersects(rect):
                 raise AssertionError(f"图例与悬浮胶囊 {action} 重叠")
+            if pip_rect.intersects(rect):
+                raise AssertionError(f"小地图浮窗与悬浮胶囊 {action} 重叠")
 
         def click(point: QtCore.QPointF) -> None:
             canvas.mousePressEvent(
@@ -1002,10 +1015,25 @@ def topology_overlay_controls() -> str:
         canvas.grab()
         if not canvas.show_minimap_pip or canvas._minimap_pip_rect is None:  # noqa: SLF001
             raise AssertionError("再次点击「小地图」胶囊应重新显示浮窗")
+        # 右下角「战斗」胶囊切换战斗意图叠加层。
+        if not canvas.show_combat_intent:
+            raise AssertionError("战斗意图叠加层默认应开启")
+        combat_btn = next(
+            rect for rect, action in canvas._view_btn_rects if action == "combat_intent"  # noqa: SLF001
+        )
+        click(combat_btn.center())
+        if canvas.show_combat_intent:
+            raise AssertionError("点击「战斗」胶囊应关闭战斗意图叠加层")
+        combat_btn = next(
+            rect for rect, action in canvas._view_btn_rects if action == "combat_intent"  # noqa: SLF001
+        )
+        click(combat_btn.center())
+        if not canvas.show_combat_intent:
+            raise AssertionError("再次点击「战斗」胶囊应恢复战斗意图叠加层")
     finally:
         canvas.close()
         app.processEvents()
-    return "告警横幅不遮挡预设/图例/悬浮胶囊/小地图浮窗；图例折叠/展开、复位视图与小地图显隐可点击"
+    return "告警横幅不遮挡预设/图例/悬浮胶囊/小地图浮窗；图例折叠/展开、复位视图、小地图与战斗意图显隐可点击"
 
 
 

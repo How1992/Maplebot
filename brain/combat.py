@@ -152,6 +152,40 @@ class CombatDecision:
     cast_locked: bool = False
 
 
+def normalize_intent_kind(
+    reason: str,
+    *,
+    guard_focus: bool = False,
+    edge_guard_active: bool = False,
+) -> str:
+    """把 Combat 决策 reason 归一化为 UI 意图类型（纯只读映射）。"""
+    raw = str(reason or "").strip()
+    low = raw.lower()
+    if low == "edge_guard_blocked":
+        return "edge_blocked"
+    if low.startswith("cast:") or low == "cast_lock":
+        return "cast"
+    if low.startswith("turn_") or low.startswith("aoe_turn_") or low == "turn_blocked":
+        return "turn"
+    if low.startswith("chase"):
+        return "guard" if guard_focus else "chase"
+    if low == "aoe_reposition":
+        return "aoe_reposition"
+    if low == "cluster_lure":
+        return "cluster_lure"
+    if low == "cluster_settle":
+        return "cluster_settle"
+    if low.startswith("combat:teleport"):
+        return "teleport"
+    if low in ("hold_attack", "hold_attack_empty", "teleport_eval", "potion_hold"):
+        kind = "guard" if guard_focus else "hold"
+    else:
+        kind = "guard" if guard_focus else "idle"
+    if edge_guard_active and kind in ("idle", "hold"):
+        return "edge_blocked"
+    return kind
+
+
 class Combat:
     """Combat 状态机。``face_lock`` 为可选回调 ``(facing, duration_sec) -> None``。"""
 
@@ -246,6 +280,8 @@ class Combat:
         self._turn_block_until = 0.0
         self._last_skill = ""
         self.last_reason = ""
+        # 最近一帧决策（只读意图快照用：target/skill/aoe_stand_x/reason）。
+        self.last_decision: CombatDecision | None = None
         # 贴边击退安全边距导致「整轮拒战」的最近时刻（-inf=未触发）。
         # Patrol 据此跳过同平台清怪等待，避免在贴边航点上空耗 platform_clear_max_wait_sec。
         self._edge_guard_blocked_at = float("-inf")
@@ -776,6 +812,74 @@ class Combat:
             },
         }
 
+    def intent_state(self, now: float, reach: dict | None = None) -> dict:
+        """只读战斗意图快照（供 UI 绘制目标锁定/范围框/站位/贴边禁战，不触发任何决策）。
+
+        ``aoe_stand_x`` 坐标系：**采集帧/主画面屏幕 x（cx 轴）像素坐标**，与
+        ``MonsterTarget.cx``、UI 预览 ``sx()`` 同一坐标系；``cluster_world_x`` 是
+        游戏世界坐标 X（与 ``world.wx`` 同轴）。
+        """
+        decision = self.last_decision
+        reason = str(decision.reason if decision is not None else "")
+        guard_focus = self._guard_focus is not None
+        edge_active = bool(self.edge_guard_blocking(now))
+        kind = normalize_intent_kind(
+            reason, guard_focus=guard_focus, edge_guard_active=edge_active
+        )
+        target_track_id: int | None = None
+        aoe_stand_x: float | None = None
+        if decision is not None:
+            target_track_id = decision.target_track_id
+            aoe_stand_x = decision.aoe_stand_x
+        if target_track_id is None and guard_focus:
+            try:
+                cand = int((self._guard_focus or {}).get("track_id", 0) or 0)
+            except (TypeError, ValueError):
+                cand = 0
+            target_track_id = cand if cand > 0 else None
+        if aoe_stand_x is not None:
+            try:
+                aoe_stand_x = float(aoe_stand_x)
+            except (TypeError, ValueError):
+                aoe_stand_x = None
+        cluster_x = self._cluster_world_x
+        if cluster_x is not None:
+            try:
+                cluster_x = float(cluster_x)
+            except (TypeError, ValueError):
+                cluster_x = None
+        box = reach if isinstance(reach, dict) else self.reach_box()
+        params = self._p
+        chase_limit = float(params.get("chase_range_px", 0.0) or 0.0)
+        chase_stationary = float(
+            params.get("stationary_chase_range_px", chase_limit) or chase_limit
+        )
+        dy_min, dy_max = self._chase_dy_band()
+        cluster = self._cluster_params
+        return {
+            "target_track_id": target_track_id,
+            "aoe_stand_x": aoe_stand_x,
+            "cluster_world_x": cluster_x,
+            "edge_guard_active": edge_active,
+            "intent_kind": kind,
+            "ranges": {
+                "reach": box,
+                "chase": {
+                    "range_x": chase_limit,
+                    "stationary_range_x": chase_stationary,
+                    "dy_min": float(dy_min),
+                    "dy_max": float(dy_max),
+                },
+                "cluster": {
+                    "enabled": bool(cluster.enabled),
+                    "window_half_width": float(cluster.window_half_width_px),
+                    "dy_min": float(cluster.dy_min_px),
+                    "dy_max": float(cluster.dy_max_px),
+                },
+                "edge_knockback_margin_px": float(self.edge_knockback_margin_px),
+            },
+        }
+
     def reach_box(self) -> dict | None:
         """当前（或最近出招）技能的判定框，供 T4.6 预览叠「攻击范围」。
 
@@ -832,6 +936,7 @@ class Combat:
         self._clear_blind()
         self._guard_focus = None
         self.last_reason = ""
+        self.last_decision = None
 
     def _clear_blind(self) -> None:
         """清盲续放记忆（交还/换点/超窗/估算已击杀）。"""
@@ -868,6 +973,7 @@ class Combat:
         self._clear_blind()
         self._guard_focus = None
         self._last_target_seen_at = float("-inf")
+        self.last_decision = None
 
     # ---- 每帧决策 -------------------------------------------------------
 
@@ -2494,7 +2600,7 @@ class Combat:
         cast_locked: bool = False,
     ) -> CombatDecision:
         self.last_reason = reason
-        return CombatDecision(
+        decision = CombatDecision(
             active=active,
             request=request,
             reason=reason,
@@ -2503,6 +2609,8 @@ class Combat:
             aoe_stand_x=aoe_stand_x,
             cast_locked=cast_locked,
         )
+        self.last_decision = decision
+        return decision
 
 
 def _player_cx(targets: list[MonsterTarget]) -> float | None:

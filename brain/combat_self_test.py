@@ -18,7 +18,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from brain.brain import Brain
-from brain.combat import Combat, load_combat_params
+from brain.combat import Combat, CombatDecision, load_combat_params, normalize_intent_kind
 from brain.skills import SkillBook, SkillSpec, best_aoe_stand
 from contracts import COMBAT, WorldState
 from motion.navigator import Navigator
@@ -3390,6 +3390,116 @@ def engagement_active_route_commitment() -> str:
     return "前摇锁/追怪预算/AoE 预算内为真；到期或交还后为假"
 
 
+def combat_intent_snapshot() -> str:
+    """只读战斗意图快照：目标/站位/聚怪坐标/贴边拒战/归一化类型/真实范围参数。"""
+    data = _profile()
+    data["combat"]["edge_knockback_margin_px"] = 160.0
+    combat = _combat(profile=data)
+    combat.set_clustering_params(
+        _cluster_params(
+            enabled=True,
+            window_half_width_px=185.0,
+            dy_min_px=-42.0,
+            dy_max_px=84.0,
+        )
+    )
+    # 1) 正常出招：target_track_id / intent_kind=cast / ranges 全部来自生效配置。
+    decision = combat.update(_world([_monster(40.0, track_id=7)]), 1.0)
+    if not decision.active or not decision.reason.startswith("cast:"):
+        raise AssertionError(f"用例应进入正常出招: {decision}")
+    state = combat.intent_state(1.0)
+    if state["target_track_id"] != 7:
+        raise AssertionError(f"target_track_id 应为锁定目标: {state}")
+    if state["intent_kind"] != "cast":
+        raise AssertionError(f"出招意图应归一化为 cast: {state}")
+    if state["edge_guard_active"]:
+        raise AssertionError(f"安全区不应贴边拒战: {state}")
+    ranges = state["ranges"]
+    if not isinstance(ranges, dict):
+        raise AssertionError(f"ranges 应为字典: {state}")
+    reach = ranges.get("reach") or {}
+    if abs(float(reach.get("reach_x", 0.0)) - 120.0) > 1e-6:
+        raise AssertionError(f"ranges.reach 应复用 reach_box: {reach}")
+    chase = ranges.get("chase") or {}
+    if (
+        abs(float(chase.get("range_x", 0.0)) - 320.0) > 1e-6
+        or abs(float(chase.get("dy_min", 0.0)) - (-35.0)) > 1e-6
+        or abs(float(chase.get("dy_max", 0.0)) - 65.0) > 1e-6
+    ):
+        raise AssertionError(f"chase 范围应来自配置: {chase}")
+    cluster = ranges.get("cluster") or {}
+    if (
+        not cluster.get("enabled")
+        or abs(float(cluster.get("window_half_width", 0.0)) - 185.0) > 1e-6
+        or abs(float(cluster.get("dy_min", 0.0)) - (-42.0)) > 1e-6
+        or abs(float(cluster.get("dy_max", 0.0)) - 84.0) > 1e-6
+    ):
+        raise AssertionError(f"cluster 参数应来自生效 ClusterParams: {cluster}")
+    if abs(float(ranges.get("edge_knockback_margin_px", 0.0)) - 160.0) > 1e-6:
+        raise AssertionError(f"edge_knockback_margin_px 应为生效配置: {ranges}")
+
+    # 2) 走位/聚怪意图透传：aoe_stand_x（屏幕 cx 坐标）与 cluster_world_x（世界 X）。
+    combat.last_decision = CombatDecision(
+        True, None, "aoe_reposition", target_track_id=7, skill="aoe", aoe_stand_x=612.5
+    )
+    combat._cluster_world_x = 1042.0  # noqa: SLF001 - 测试直接注入聚怪锁点
+    state = combat.intent_state(1.0)
+    if state["intent_kind"] != "aoe_reposition":
+        raise AssertionError(f"aoe_reposition 意图映射错误: {state}")
+    if abs(float(state["aoe_stand_x"]) - 612.5) > 1e-6:
+        raise AssertionError(f"aoe_stand_x 透传错误: {state}")
+    if abs(float(state["cluster_world_x"]) - 1042.0) > 1e-6:
+        raise AssertionError(f"cluster_world_x 透传错误: {state}")
+
+    # 3) 贴边拒战：edge_guard_active + intent_kind=edge_blocked，且不再带旧目标。
+    edge_combat = _combat(profile=data)
+    edge_combat.set_platform_bounds(lambda plat_id: (1310.0, 2200.0) if plat_id == 3 else None)
+    edge_world = WorldState(
+        wx=1372.0,
+        wy=-386.0,
+        vx=0.0,
+        vy=0.0,
+        eff_x=1372.0,
+        plat_id=3,
+        rope_id=None,
+        monsters=[_monster(48.0, track_id=8)],
+    )
+    blocked = edge_combat.update(edge_world, 2.0)
+    if blocked.reason != "edge_guard_blocked":
+        raise AssertionError(f"用例应触发贴边拒战: {blocked}")
+    edge_state = edge_combat.intent_state(2.0)
+    if not edge_state["edge_guard_active"] or edge_state["intent_kind"] != "edge_blocked":
+        raise AssertionError(f"贴边拒战意图暴露错误: {edge_state}")
+    if edge_state["target_track_id"] is not None:
+        raise AssertionError(f"贴边拒战不应继续锁定目标: {edge_state}")
+
+    # 4) 归一化映射覆盖列表内全部类型。
+    mapping = {
+        "cast:群体治愈": "cast",
+        "turn_left": "turn",
+        "aoe_turn_right": "turn",
+        "chase": "chase",
+        "aoe_reposition": "aoe_reposition",
+        "cluster_lure": "cluster_lure",
+        "cluster_settle": "cluster_settle",
+        "combat:teleport_pre": "teleport",
+        "combat:teleport": "teleport",
+        "hold_attack_empty": "hold",
+        "edge_guard_blocked": "edge_blocked",
+        "no_target": "idle",
+    }
+    for reason, expected in mapping.items():
+        got = normalize_intent_kind(reason)
+        if got != expected:
+            raise AssertionError(f"normalize_intent_kind({reason!r})={got!r}, 期望 {expected!r}")
+    if normalize_intent_kind("chase", guard_focus=True) != "guard":
+        raise AssertionError("守卫焦点下追击意图应归一化为 guard")
+    return (
+        "target/aoe_stand_x/cluster_world_x/edge_guard_active/intent_kind/ranges 全部只读透传，"
+        "贴边拒战为 edge_blocked 且不锁旧目标"
+    )
+
+
 _OFFLINE_TESTS = (
     ("combat_teleport", combat_teleport),
     ("dying_clue", dying_or_stale_does_not_refresh_clues),
@@ -3467,6 +3577,7 @@ _OFFLINE_TESTS = (
     ("config", config_loads),
     ("skill_enabled", skill_enabled_filter),
     ("reach_box", reach_box_exposed),
+    ("intent_state", combat_intent_snapshot),
     ("blind_recast", blind_recast_bridges_flash),
     ("purity", purity),
 )

@@ -5660,6 +5660,53 @@ def runtime_down_jump_failure_ban() -> str:
     return "DOWN_JUMP 连续 2 次失败→临时禁边+防抖窗；planner 同步禁用并到期自动解除；不误触发全局瞬移熔断"
 
 
+def runtime_combat_intent_fields() -> str:
+    """runtime.combat_state 应把 Combat.intent_state 的只读意图字段合并进快照 combat 字典。"""
+    from types import SimpleNamespace
+
+    reach = {"skill": "群体治愈", "reach_x": 200.0, "behind_x": 200.0, "up": 120.0, "down": 95.0}
+    ranges = {
+        "reach": reach,
+        "chase": {"range_x": 320.0, "stationary_range_x": 480.0, "dy_min": -35.0, "dy_max": 65.0},
+        "cluster": {"enabled": False, "window_half_width": 180.0, "dy_min": -40.0, "dy_max": 80.0},
+        "edge_knockback_margin_px": 160.0,
+    }
+    intent = {
+        "target_track_id": 42,
+        "aoe_stand_x": 655.5,
+        "cluster_world_x": 1234.0,
+        "edge_guard_active": True,
+        "intent_kind": "aoe_reposition",
+        "ranges": ranges,
+    }
+    fake_combat = SimpleNamespace(
+        last_reason="aoe_reposition",
+        last_skill="群体治愈",
+        is_cast_locked=lambda now: False,
+        cooldown_remaining=lambda now: {},
+        runtime_state=lambda now: {},
+        reach_box=lambda: reach,
+        intent_state=lambda now, reach=None: dict(intent, ranges=ranges),
+    )
+    fake_brain = SimpleNamespace(owner="Combat", handover_count=3, combat=fake_combat)
+    stub = SimpleNamespace(_brain=fake_brain, _clock=lambda: 5.0)
+    state = BotRuntime.combat_state(stub)  # type: ignore[arg-type]
+    for key in ("target_track_id", "aoe_stand_x", "cluster_world_x", "edge_guard_active", "intent_kind", "ranges"):
+        if key not in state:
+            raise AssertionError(f"combat_state 缺少意图字段 {key}: {state}")
+    if (
+        state["target_track_id"] != 42
+        or abs(state["aoe_stand_x"] - 655.5) > 1e-6
+        or abs(state["cluster_world_x"] - 1234.0) > 1e-6
+        or state["edge_guard_active"] is not True
+        or state["intent_kind"] != "aoe_reposition"
+        or state["ranges"] != ranges
+        or state["reach"] != reach
+    ):
+        raise AssertionError(f"combat_state 意图字段透传错误: {state}")
+    return "combat_state 合并 target/aoe_stand_x/cluster_world_x/edge_guard_active/intent_kind/ranges"
+
+
 def memory_oracle_isolation_scan() -> str:
     """静态扫描：生产代码零 ReadProcessMemory/内存真值引用；tools 探针不 import 生产模块。"""
     root = Path(__file__).resolve().parent.parent
@@ -6213,6 +6260,7 @@ _TESTS = (
     ("runtime_grab_runup_retry_preempt", runtime_grab_runup_retry_preempt_suppressed),
     ("runtime_grab_runup_rooted", runtime_grab_runup_nav_rooted),
     ("runtime_occlusion_unstuck", runtime_occlusion_unstuck_and_recovery),
+    ("runtime_combat_intent", runtime_combat_intent_fields),
     ("runtime_anchor_reset", runtime_resume_resets_anchor_tracking),
     ("runtime_standby_resume_unstuck", runtime_standby_resume_first_frame_no_occlusion_unstuck),
     ("runtime_teleport_no_flicker", runtime_teleport_sequence_survives_anchor_loss_frame),

@@ -90,6 +90,11 @@ from ui_tools.theme import (
     EDGE_PUNISHED,
     EFF_X,
     GUARD,
+    INTENT_CHASE,
+    INTENT_CLUSTER,
+    INTENT_EDGE_FORBID,
+    INTENT_LOCK,
+    INTENT_STAND,
     LADDER,
     LADDER_CURRENT,
     LINK_LEVEL_COLORS,
@@ -315,6 +320,153 @@ _OWNER_COLORS = {
     name: QtGui.QColor(value) for name, value in THEME_OWNER_COLORS.items()
 }
 _GUARD_COLOR = _OWNER_COLORS.get("Guard", QtGui.QColor(ACCENT))
+# 战斗意图叠加配色（全部来自 theme 语义令牌）。
+_INTENT_CHASE = QtGui.QColor(INTENT_CHASE)
+_INTENT_CLUSTER = QtGui.QColor(INTENT_CLUSTER)
+_INTENT_STAND = QtGui.QColor(INTENT_STAND)
+_INTENT_LOCK = QtGui.QColor(INTENT_LOCK)
+_INTENT_EDGE = QtGui.QColor(INTENT_EDGE_FORBID)
+
+
+def _combat_intent_kind(combat) -> str:
+    """从只读快照 combat 字典取归一化意图类型；旧快照缺字段时按 reason 简单兜底。"""
+    if not isinstance(combat, dict):
+        return ""
+    kind = str(combat.get("intent_kind") or "").strip()
+    if kind:
+        return kind
+    reason = str(combat.get("reason") or "").strip().lower()
+    if not reason:
+        return ""
+    if reason == "edge_guard_blocked":
+        return "edge_blocked"
+    if reason.startswith("cast:") or reason == "cast_lock":
+        return "cast"
+    if reason.startswith("turn_") or reason.startswith("aoe_turn_") or reason == "turn_blocked":
+        return "turn"
+    if reason.startswith("chase"):
+        return "chase"
+    if reason == "aoe_reposition":
+        return "aoe_reposition"
+    if reason == "cluster_lure":
+        return "cluster_lure"
+    if reason == "cluster_settle":
+        return "cluster_settle"
+    if reason.startswith("combat:teleport"):
+        return "teleport"
+    if reason in ("hold_attack", "hold_attack_empty", "teleport_eval", "potion_hold"):
+        return "hold"
+    return "idle"
+
+
+def _intent_line_style(
+    kind: str, *, is_guard: bool = False
+) -> tuple[QtGui.QColor, float, QtCore.Qt.PenStyle]:
+    """意图连线样式：出招=橙实线 / 追击=黄虚线 / 转身=青虚线 / 守卫=紫红加粗。"""
+    value = str(kind or "")
+    if is_guard or value == "guard":
+        return _GUARD_COLOR, 3.0, QtCore.Qt.SolidLine
+    if value == "cast":
+        return _OWNER_COLORS.get("Combat", _WARNING), 2.2, QtCore.Qt.SolidLine
+    if value == "chase":
+        return _WARNING, 1.8, QtCore.Qt.DashLine
+    if value == "turn":
+        return _CV_PLAYER, 1.8, QtCore.Qt.DashLine
+    if value in ("cluster_lure", "cluster_settle"):
+        return _INTENT_CLUSTER, 1.8, QtCore.Qt.DashLine
+    if value == "aoe_reposition":
+        return _INTENT_STAND, 1.8, QtCore.Qt.DashLine
+    if value == "teleport":
+        return _ACCENT, 1.8, QtCore.Qt.DotLine
+    if value == "edge_blocked":
+        return _INTENT_EDGE, 1.6, QtCore.Qt.DotLine
+    return _INTENT_LOCK, 1.6, QtCore.Qt.DotLine
+
+
+def _intent_lock_label(kind: str, skill: str = "", *, is_guard: bool = False) -> str:
+    """锁定目标旁的简短状态标签。"""
+    value = str(kind or "")
+    skill_text = str(skill or "")
+    if value == "cast" or (is_guard and skill_text):
+        return f"LOCK · {skill_text}" if skill_text else "LOCK"
+    if is_guard or value == "guard":
+        return "LOCK · 守卫"
+    if value == "chase":
+        return "追击"
+    if value == "turn":
+        return "转身"
+    if value == "aoe_reposition":
+        return "AoE走位"
+    if value == "cluster_lure":
+        return "聚怪"
+    if value == "cluster_settle":
+        return "聚怪等待"
+    if value == "teleport":
+        return "瞬移"
+    if value == "edge_blocked":
+        return "贴边拒战"
+    if value == "hold":
+        return "等待"
+    return ""
+
+
+def _paint_intent_chip(
+    painter: QtGui.QPainter,
+    x: float,
+    y: float,
+    text: str,
+    color: QtGui.QColor,
+    *,
+    font_size: int = 8,
+) -> QtCore.QRectF:
+    """画一个紧凑的深色底标签（不污染调用方 painter 状态）。"""
+    painter.save()
+    font = theme_font(font_size, mono=True, bold=True)
+    painter.setFont(font)
+    metrics = painter.fontMetrics()
+    width = metrics.horizontalAdvance(text) + 10.0
+    height = metrics.height() + 3.0
+    rect = QtCore.QRectF(float(x), float(y), width, height)
+    painter.setPen(QtCore.Qt.NoPen)
+    painter.setBrush(qcolor(OVERLAY_BG, 0.88))
+    painter.drawRoundedRect(rect, 4.0, 4.0)
+    painter.setBrush(QtCore.Qt.NoBrush)
+    painter.setPen(color)
+    painter.drawText(rect, QtCore.Qt.AlignCenter, text)
+    painter.restore()
+    return rect
+
+
+def _paint_intent_arrow(
+    painter: QtGui.QPainter,
+    start: QtCore.QPointF,
+    end: QtCore.QPointF,
+    color: QtGui.QColor,
+    width: float = 2.0,
+    style: QtCore.Qt.PenStyle = QtCore.Qt.SolidLine,
+) -> None:
+    """带方向箭头的意图连线（起点角色脚底 → 终点目标）。"""
+    painter.save()
+    shadow = QtGui.QPen(qcolor(SHADOW, 0.68), width + 2.2, style)
+    painter.setPen(shadow)
+    painter.drawLine(start, end)
+    pen = QtGui.QPen(color, width, style, QtCore.Qt.RoundCap)
+    painter.setPen(pen)
+    painter.drawLine(start, end)
+    dx = end.x() - start.x()
+    dy = end.y() - start.y()
+    if math.hypot(dx, dy) > 1.0:
+        angle = math.atan2(dy, dx)
+        size = min(11.0, max(7.0, width * 4.0))
+        for delta in (math.radians(155.0), math.radians(-155.0)):
+            painter.drawLine(
+                end,
+                QtCore.QPointF(
+                    end.x() + size * math.cos(angle + delta),
+                    end.y() + size * math.sin(angle + delta),
+                ),
+            )
+    painter.restore()
 
 
 def _guard_capsule_item(snapshot) -> tuple[str, QtGui.QColor] | None:
@@ -746,6 +898,8 @@ class TopologyCanvas(QtWidgets.QWidget):
         self._missing_banner_rect: QtCore.QRectF | None = None
         # 实时小地图浮窗（PiP）：固定屏幕坐标的圆角卡片，只读实时帧 + 防残影/节流。
         self.show_minimap_pip = True
+        # 战斗意图叠加（怪物散点/范围框/锁定连线/贴边禁战/站位旗标），默认开启。
+        self.show_combat_intent = True
         self._minimap_collapsed = False
         self._minimap_pip_rect: QtCore.QRectF | None = None
         self._minimap_image_rect: QtCore.QRectF | None = None
@@ -831,6 +985,19 @@ class TopologyCanvas(QtWidgets.QWidget):
 
     def toggle_minimap_pip(self) -> None:
         self.set_minimap_pip_visible(not self.show_minimap_pip)
+
+    def set_combat_intent_visible(self, visible: bool, *, notify: bool = True) -> None:
+        """显示/隐藏拓扑画布的战斗意图叠加层（怪物散点/范围/锁定连线/贴边禁战/旗标）。"""
+        value = bool(visible)
+        if value == self.show_combat_intent:
+            return
+        self.show_combat_intent = value
+        self.update()
+        if notify:
+            self._notify_view_changed()
+
+    def toggle_combat_intent(self) -> None:
+        self.set_combat_intent_visible(not self.show_combat_intent)
 
     def set_geofences(self, zones) -> None:
         """电子围栏预留入口：喂入 GeofenceZone/dict 列表即可叠加显示（默认空列表）。"""
@@ -1579,6 +1746,9 @@ class TopologyCanvas(QtWidgets.QWidget):
                     elif action == "minimap":
                         self.toggle_minimap_pip()
                         return
+                    elif action == "combat_intent":
+                        self.toggle_combat_intent()
+                        return
                     elif action == "reset":
                         self._zoom = 1.0
                         self._pan_x = 0.0
@@ -1680,8 +1850,22 @@ class TopologyCanvas(QtWidgets.QWidget):
             painter.drawText(QtCore.QPointF(x + 5, y_top + 10), label)
 
         # 编译产物：六类有向边 + 起跳区间
+        edge_counts = None
         if compiled is not None:
-            self._paint_edges(painter, compiled, sx, sy)
+            edge_counts = self._paint_edges(painter, compiled, sx, sy)
+
+        # 战斗意图叠加层（世界坐标）：画在边之后、图例/浮窗/胶囊之前，避免遮挡这些 UI。
+        if (
+            self.show_combat_intent
+            and snapshot is not None
+            and world is not None
+            and (snapshot.ready or world.wx != 0.0 or world.wy != 0.0)
+        ):
+            self._paint_combat_intent_world(
+                painter, snapshot, world, source, current_plat, sx, sy, scale
+            )
+        if edge_counts is not None:
+            self._paint_legend(painter, edge_counts)
 
         if world is not None and (snapshot.ready or world.wx != 0.0 or world.wy != 0.0):
             px, py = sx(world.wx), sy(world.wy)
@@ -1723,7 +1907,326 @@ class TopologyCanvas(QtWidgets.QWidget):
         self._paint_view_controls(painter)
         painter.end()
 
-    def _paint_edges(self, painter: QtGui.QPainter, compiled: CompiledMap, sx, sy) -> None:
+    def _paint_combat_intent_world(
+        self,
+        painter: QtGui.QPainter,
+        snapshot: UIStateSnapshot,
+        world,
+        source,
+        current_plat,
+        sx,
+        sy,
+        scale: float,
+    ) -> None:
+        """拓扑画布战斗意图叠加层（全部世界坐标，只读快照数据）。
+
+        坐标系口径：
+        - 怪物散点：世界坐标 ``wx_m = world.wx + dx``、``wy_m = world.wy - dy``（dy 向上为正）；
+        - ``aoe_stand_x`` 为采集帧屏幕 x，借助怪物 ``cx - dx`` 反推角色屏幕锚点后换算世界 x；
+        - 贴边禁战边距与 ``Combat._knockback_safe_margin`` 同口径：
+          ``margin = min(edge_knockback_margin_px, platform.width / 2)``。
+        """
+        painter.save()
+        combat = snapshot.combat if isinstance(snapshot.combat, dict) else {}
+        ranges = combat.get("ranges")
+        ranges = ranges if isinstance(ranges, dict) else {}
+        reach = ranges.get("reach") if isinstance(ranges.get("reach"), dict) else combat.get("reach")
+        chase = ranges.get("chase") if isinstance(ranges.get("chase"), dict) else {}
+        cluster = ranges.get("cluster") if isinstance(ranges.get("cluster"), dict) else {}
+        intent_kind = _combat_intent_kind(combat)
+        edge_active = bool(combat.get("edge_guard_active"))
+        try:
+            margin_cfg = float(
+                ranges.get("edge_knockback_margin_px", combat.get("edge_knockback_margin_px", 0.0))
+                or 0.0
+            )
+        except (TypeError, ValueError):
+            margin_cfg = 0.0
+        try:
+            wx, wy = float(world.wx), float(world.wy)
+        except (TypeError, ValueError):
+            painter.restore()
+            return
+
+        plat = None
+        if current_plat is not None:
+            for candidate in getattr(source, "platforms", ()) or ():
+                if candidate.plat_id == current_plat:
+                    plat = candidate
+                    break
+
+        def _surface_y(platform, x: float) -> float:
+            fn = getattr(platform, "surface_y_at", None)
+            if callable(fn):
+                try:
+                    return float(fn(float(x)))
+                except Exception:
+                    pass
+            return float(getattr(platform, "y_min", 0.0))
+
+        # 1) 当前平台贴边禁战区（左右两端各一段红带；贴边拒战激活时加深并标注）。
+        if plat is not None and margin_cfg > 0.0:
+            try:
+                p_lo, p_hi = float(plat.x_min), float(plat.x_max)
+                p_width = max(0.0, p_hi - p_lo)
+                margin = min(margin_cfg, p_width * 0.5)
+            except (TypeError, ValueError):
+                margin = 0.0
+            if margin > 0.0:
+                fill = QtGui.QColor(_INTENT_EDGE)
+                fill.setAlpha(70 if edge_active else 38)
+                border = QtGui.QColor(_INTENT_EDGE)
+                border.setAlpha(230 if edge_active else 140)
+                painter.save()
+                painter.setBrush(fill)
+                painter.setPen(QtGui.QPen(border, 1.6 if edge_active else 1.0))
+                for bx0, bx1 in ((p_lo, p_lo + margin), (p_hi - margin, p_hi)):
+                    y0 = _surface_y(plat, bx0)
+                    y1 = _surface_y(plat, bx1)
+                    top = sy(min(y0, y1)) - 4.0
+                    bottom = sy(max(y0, y1)) + 10.0
+                    rect = QtCore.QRectF(
+                        sx(bx0),
+                        top,
+                        max(1.0, (bx1 - bx0) * scale),
+                        max(8.0, bottom - top),
+                    )
+                    painter.drawRect(rect)
+                painter.restore()
+                if edge_active and (p_lo <= wx <= p_hi):
+                    near_left = abs(wx - p_lo) <= abs(p_hi - wx)
+                    band_x = p_lo + margin * 0.5 if near_left else p_hi - margin * 0.5
+                    band_y = _surface_y(plat, band_x)
+                    _paint_intent_chip(
+                        painter,
+                        sx(band_x) - 28.0,
+                        sy(band_y) - 30.0,
+                        "贴边禁战",
+                        _INTENT_EDGE,
+                        font_size=8,
+                    )
+
+        # 2) 技能攻击范围框（世界坐标；朝向未知时左右对称）。
+        if isinstance(reach, dict) and reach:
+            try:
+                reach_x = float(reach.get("reach_x", 0.0) or 0.0)
+                behind_x = float(reach.get("behind_x", 0.0) or 0.0)
+                up = float(reach.get("up", 0.0) or 0.0)
+                down = float(reach.get("down", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                reach_x = behind_x = up = down = 0.0
+            if max(reach_x, behind_x) > 0.0 and (up > 0.0 or down > 0.0):
+                facing = ""
+                for item in world.monsters or ():
+                    if isinstance(item, dict) and str(item.get("facing") or "") in ("left", "right"):
+                        facing = str(item.get("facing"))
+                        break
+                if facing == "left":
+                    left_x, right_x = wx - reach_x, wx + behind_x
+                elif facing == "right":
+                    left_x, right_x = wx - behind_x, wx + reach_x
+                else:
+                    half = max(reach_x, behind_x)
+                    left_x, right_x = wx - half, wx + half
+                rect = QtCore.QRectF(
+                    sx(left_x),
+                    sy(wy - up),
+                    max(1.0, (right_x - left_x) * scale),
+                    max(1.0, (up + down) * scale),
+                )
+                painter.save()
+                fill = QtGui.QColor(_ATTACK_RANGE)
+                fill.setAlpha(16)
+                painter.setBrush(fill)
+                painter.setPen(QtGui.QPen(_ATTACK_RANGE, 1.2, QtCore.Qt.DashLine))
+                painter.drawRect(rect)
+                painter.restore()
+
+        # 3) 水平追击范围框（淡橙细虚线，带四角刻度）。
+        if isinstance(chase, dict) and chase:
+            try:
+                chase_x = float(chase.get("range_x", 0.0) or 0.0)
+                dy_min = float(chase.get("dy_min", 0.0) or 0.0)
+                dy_max = float(chase.get("dy_max", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                chase_x, dy_min, dy_max = 0.0, 0.0, 0.0
+            if chase_x > 0.0 and dy_max > dy_min:
+                rect = QtCore.QRectF(
+                    sx(wx - chase_x),
+                    sy(wy - dy_max),
+                    max(1.0, (2.0 * chase_x) * scale),
+                    max(1.0, (dy_max - dy_min) * scale),
+                )
+                painter.save()
+                fill = QtGui.QColor(_INTENT_CHASE)
+                fill.setAlpha(12)
+                painter.setBrush(fill)
+                painter.setPen(QtGui.QPen(_INTENT_CHASE, 1.1, QtCore.Qt.DotLine))
+                painter.drawRect(rect)
+                painter.setBrush(QtCore.Qt.NoBrush)
+                painter.setPen(QtGui.QPen(_INTENT_CHASE, 1.8))
+                tick = min(7.0, max(3.0, rect.width() * 0.12))
+                for cx0, cy0, sign_x, sign_y in (
+                    (rect.left(), rect.top(), 1.0, 1.0),
+                    (rect.right(), rect.top(), -1.0, 1.0),
+                    (rect.left(), rect.bottom(), 1.0, -1.0),
+                    (rect.right(), rect.bottom(), -1.0, -1.0),
+                ):
+                    painter.drawLine(QtCore.QPointF(cx0, cy0), QtCore.QPointF(cx0 + sign_x * tick, cy0))
+                    painter.drawLine(QtCore.QPointF(cx0, cy0), QtCore.QPointF(cx0, cy0 + sign_y * tick))
+                painter.restore()
+
+        # 4) 怪物散点（排除 no_player_anchor 占位）与锁定目标。
+        try:
+            raw_target = combat.get("target_track_id")
+            target_id = int(raw_target) if raw_target is not None else None
+        except (TypeError, ValueError):
+            target_id = None
+        target_point: tuple[float, float, bool] | None = None
+        scattered: list[tuple[float, float, bool, bool, int]] = []
+        for item in world.monsters or ():
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("gate_reason") or "") == "no_player_anchor":
+                continue
+            dx_raw, dy_raw = item.get("dx"), item.get("dy")
+            if dx_raw is None or dy_raw is None:
+                continue
+            try:
+                dx, dy = float(dx_raw), float(dy_raw)
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(dx) and math.isfinite(dy)):
+                continue
+            try:
+                tid = int(item.get("track_id", 0) or 0)
+            except (TypeError, ValueError):
+                tid = 0
+            point = (wx + dx, wy - dy)
+            is_guard = bool(item.get("is_guard"))
+            scattered.append((point[0], point[1], bool(item.get("attackable")), is_guard, tid))
+            if target_id is not None and tid == target_id:
+                if target_point is None or is_guard or not target_point[2]:
+                    target_point = (point[0], point[1], is_guard)
+        if scattered:
+            painter.save()
+            for mx_w, my_w, attackable, is_guard, _tid in scattered:
+                px, py = sx(mx_w), sy(my_w)
+                if is_guard:
+                    color = _GUARD_COLOR
+                    painter.setPen(QtGui.QPen(qcolor(SHADOW, 0.7), 1.6))
+                    painter.setBrush(color)
+                    size = 4.5
+                    painter.drawPolygon(
+                        QtGui.QPolygonF(
+                            [
+                                QtCore.QPointF(px, py - size),
+                                QtCore.QPointF(px + size, py),
+                                QtCore.QPointF(px, py + size),
+                                QtCore.QPointF(px - size, py),
+                            ]
+                        )
+                    )
+                else:
+                    color = QtGui.QColor(_MONSTER_USABLE if attackable else _MONSTER_BRIDGED)
+                    if not attackable:
+                        color.setAlpha(170)
+                    size = 3.2 if attackable else 2.4
+                    painter.setPen(QtCore.Qt.NoPen)
+                    painter.setBrush(color)
+                    painter.drawEllipse(QtCore.QPointF(px, py), size, size)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.restore()
+
+        # 5) 锁定目标高亮圆环 + 角色连线 + 标签。
+        if target_point is not None:
+            try:
+                tx, ty = sx(target_point[0]), sy(target_point[1])
+                target_guard = bool(target_point[2])
+                color, width, style = _intent_line_style(intent_kind, is_guard=target_guard)
+                start = QtCore.QPointF(sx(wx), sy(wy))
+                end = QtCore.QPointF(tx, ty)
+                _paint_intent_arrow(painter, start, end, color, width, style)
+                painter.save()
+                painter.setBrush(QtCore.Qt.NoBrush)
+                painter.setPen(QtGui.QPen(qcolor(SHADOW, 0.72), 4.4))
+                painter.drawEllipse(end, 9.0, 9.0)
+                painter.setPen(QtGui.QPen(color, 2.2))
+                painter.drawEllipse(end, 9.0, 9.0)
+                painter.restore()
+                skill_name = str(combat.get("skill") or "")
+                if not skill_name and isinstance(reach, dict):
+                    skill_name = str(reach.get("skill") or "")
+                label = _intent_lock_label(intent_kind, skill_name, is_guard=target_guard)
+                if label:
+                    _paint_intent_chip(painter, tx + 11.0, max(4.0, ty - 26.0), label, color)
+            except (TypeError, ValueError):
+                pass
+
+        # 6) 聚怪/AoE 站位旗标（cluster_world_x 优先；否则由 aoe_stand_x 反推世界 x）。
+        stand_world_x: float | None = None
+        stand_is_cluster = False
+        raw_cluster_x = combat.get("cluster_world_x")
+        if raw_cluster_x is not None:
+            try:
+                stand_world_x = float(raw_cluster_x)
+                stand_is_cluster = True
+            except (TypeError, ValueError):
+                stand_world_x = None
+        if stand_world_x is None and combat.get("aoe_stand_x") is not None:
+            try:
+                stand_screen_x = float(combat.get("aoe_stand_x"))
+                player_cx = None
+                for item in world.monsters or ():
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("cx") is None or item.get("dx") is None:
+                        continue
+                    player_cx = float(item["cx"]) - float(item["dx"])
+                    break
+                if player_cx is not None:
+                    stand_world_x = wx + (stand_screen_x - player_cx)
+            except (TypeError, ValueError):
+                stand_world_x = None
+        if stand_world_x is not None:
+            try:
+                if plat is not None and float(plat.x_min) <= stand_world_x <= float(plat.x_max):
+                    base_world_y = _surface_y(plat, stand_world_x)
+                else:
+                    base_world_y = wy
+                flag_x = sx(stand_world_x)
+                base_y = sy(base_world_y)
+                top_y = max(6.0, base_y - 46.0)
+                stand_color = _INTENT_CLUSTER if stand_is_cluster else _INTENT_STAND
+                painter.save()
+                painter.setPen(QtGui.QPen(stand_color, 1.5, QtCore.Qt.DashLine))
+                painter.drawLine(QtCore.QPointF(flag_x, top_y), QtCore.QPointF(flag_x, base_y))
+                painter.setBrush(stand_color)
+                painter.setPen(QtCore.Qt.NoPen)
+                painter.drawPolygon(
+                    QtGui.QPolygonF(
+                        [
+                            QtCore.QPointF(flag_x, top_y),
+                            QtCore.QPointF(flag_x + 11.0, top_y + 5.0),
+                            QtCore.QPointF(flag_x, top_y + 10.0),
+                        ]
+                    )
+                )
+                painter.restore()
+                _paint_intent_chip(
+                    painter,
+                    flag_x + 13.0,
+                    max(4.0, top_y - 2.0),
+                    "聚怪位" if stand_is_cluster else "AoE站位",
+                    stand_color,
+                )
+            except (TypeError, ValueError):
+                pass
+        painter.restore()
+
+    def _paint_edges(
+        self, painter: QtGui.QPainter, compiled: CompiledMap, sx, sy
+    ) -> dict[str, int]:
         """按当前预设/动作开关绘制可见边；活动路线高亮、禁用/惩罚边区分、悬停高亮。"""
         counts: dict[str, int] = {}
         for edge in compiled.edges:
@@ -1848,7 +2351,7 @@ class TopologyCanvas(QtWidgets.QWidget):
                     str(index),
                 )
                 painter.setBrush(QtCore.Qt.NoBrush)
-        self._paint_legend(painter, counts)
+        return counts
 
     def _paint_legend(self, painter: QtGui.QPainter, counts: dict[str, int]) -> None:
         """左上预设切换 + 右上可折叠动作图例（隐藏项灰显）。"""
@@ -1942,6 +2445,7 @@ class TopologyCanvas(QtWidgets.QWidget):
         metrics = painter.fontMetrics()
         entries = [
             ("minimap", "小地图"),
+            ("combat_intent", "战斗"),
             ("legend_toggle", "图例 ▾" if not self._legend_collapsed else "图例 ▸"),
             ("reset", "复位视图"),
             ("zoom", f"{self._zoom:.1f}x"),
@@ -1962,6 +2466,8 @@ class TopologyCanvas(QtWidgets.QWidget):
                 painter.setPen(_ACCENT)
             elif action == "minimap":
                 painter.setPen(_ACCENT if self.show_minimap_pip else _MUTED)
+            elif action == "combat_intent":
+                painter.setPen(_ACCENT if self.show_combat_intent else _MUTED)
             else:
                 painter.setPen(_TEXT)
             painter.drawText(rect, QtCore.Qt.AlignCenter, label)
@@ -2072,6 +2578,8 @@ class VisionCanvas(QtWidgets.QWidget):
         self._COMPACT_LAYERS = {
             "attack_range": True,
             "monsters": True,
+            "intent": True,
+            "intent_ranges": False,
             "yolo": False,
             "cv": False,
             "minimap": False,
@@ -2079,6 +2587,8 @@ class VisionCanvas(QtWidgets.QWidget):
         self._DEBUG_LAYERS = {
             "attack_range": True,
             "monsters": True,
+            "intent": True,
+            "intent_ranges": True,
             "yolo": True,
             "cv": True,
             "minimap": True,
@@ -2900,6 +3410,96 @@ class VisionCanvas(QtWidgets.QWidget):
                 painter.setPen(_ATTACK_RANGE)
                 painter.drawText(anchor_text, text)
 
+        # 战斗意图：追击框 / 聚怪扫描窗（锚点口径与攻击范围一致，dy 正=目标在脚底上方）。
+        intent_kind = _combat_intent_kind(combat)
+        intent_on = bool(layers.get("intent", True))
+        intent_ranges_on = bool(layers.get("intent_ranges", False))
+        intent_anchor = (
+            ((cv_player or {}).get("feet") if _cv_player_anchor_ok(cv_player) else None)
+            or (yolo_player or {}).get("feet")
+        )
+        intent_ranges = (
+            combat.get("ranges") if isinstance(combat, dict) else None
+        ) or {}
+        if not isinstance(intent_ranges, dict):
+            intent_ranges = {}
+        if intent_on and intent_ranges_on and intent_anchor is not None:
+            try:
+                iax, iay = float(intent_anchor[0]), float(intent_anchor[1])
+            except (TypeError, IndexError, ValueError):
+                iax = iay = None
+            if iax is not None:
+                chase = intent_ranges.get("chase")
+                if isinstance(chase, dict):
+                    try:
+                        chase_x = float(chase.get("range_x", 0.0) or 0.0)
+                        dy_min = float(chase.get("dy_min", 0.0) or 0.0)
+                        dy_max = float(chase.get("dy_max", 0.0) or 0.0)
+                    except (TypeError, ValueError):
+                        chase_x, dy_min, dy_max = 0.0, 0.0, 0.0
+                    if chase_x > 0.0 and dy_max > dy_min:
+                        # 屏幕 Y 向下、dy = feet_y - cy（向上为正）：cy = ay - dy。
+                        rect = QtCore.QRectF(
+                            sx(iax - chase_x),
+                            sy(iay - dy_max),
+                            (2.0 * chase_x) * scale,
+                            (dy_max - dy_min) * scale,
+                        )
+                        painter.save()
+                        fill = QtGui.QColor(_INTENT_CHASE)
+                        fill.setAlpha(14)
+                        painter.setBrush(fill)
+                        pen = QtGui.QPen(_INTENT_CHASE, 1.1, QtCore.Qt.DotLine)
+                        painter.setPen(pen)
+                        painter.drawRect(rect)
+                        painter.setBrush(QtCore.Qt.NoBrush)
+                        painter.setPen(QtGui.QPen(_INTENT_CHASE, 1.8))
+                        tick = min(7.0, max(3.0, rect.width() * 0.12))
+                        for cx0, cy0, sxn, syn in (
+                            (rect.left(), rect.top(), 1.0, 1.0),
+                            (rect.right(), rect.top(), -1.0, 1.0),
+                            (rect.left(), rect.bottom(), 1.0, -1.0),
+                            (rect.right(), rect.bottom(), -1.0, -1.0),
+                        ):
+                            painter.drawLine(
+                                QtCore.QPointF(cx0, cy0),
+                                QtCore.QPointF(cx0 + sxn * tick, cy0),
+                            )
+                            painter.drawLine(
+                                QtCore.QPointF(cx0, cy0),
+                                QtCore.QPointF(cx0, cy0 + syn * tick),
+                            )
+                        painter.restore()
+                cluster = intent_ranges.get("cluster")
+                cluster_active = intent_kind in ("cluster_lure", "cluster_settle")
+                if (
+                    isinstance(cluster, dict)
+                    and bool(cluster.get("enabled"))
+                    and ((not compact) or cluster_active)
+                ):
+                    try:
+                        half_w = float(cluster.get("window_half_width", 0.0) or 0.0)
+                        c_min = float(cluster.get("dy_min", 0.0) or 0.0)
+                        c_max = float(cluster.get("dy_max", 0.0) or 0.0)
+                    except (TypeError, ValueError):
+                        half_w, c_min, c_max = 0.0, 0.0, 0.0
+                    if half_w > 0.0 and c_max > c_min:
+                        rect = QtCore.QRectF(
+                            sx(iax - half_w),
+                            sy(iay - c_max),
+                            (2.0 * half_w) * scale,
+                            (c_max - c_min) * scale,
+                        )
+                        painter.save()
+                        fill = QtGui.QColor(_INTENT_CLUSTER)
+                        fill.setAlpha(14)
+                        painter.setBrush(fill)
+                        pen = QtGui.QPen(_INTENT_CLUSTER, 1.2, QtCore.Qt.DashDotLine)
+                        painter.setPen(pen)
+                        painter.drawRect(rect)
+                        painter.setBrush(QtCore.Qt.NoBrush)
+                        painter.restore()
+
         # 怪物框（用第 2 层融合结果，才能区分「可攻击 / 外推宽限 / 明确禁攻」）：
         #   绿实线 = attackable，可直接索敌；
         #   灰虚线 = extrapolated，只为渲染连续性，禁止出招；
@@ -3060,6 +3660,192 @@ class VisionCanvas(QtWidgets.QWidget):
                     width=(2.8 if compact else 3.8),
                     chip=True,
                 )
+
+        # 战斗意图：锁定目标高亮 + 意图连线 + 走位旗标 + 贴边拒战警示。
+        if intent_on and intent_anchor is not None:
+            lock_color, lock_width, lock_style = _intent_line_style(intent_kind)
+            target_id = None
+            if isinstance(combat, dict):
+                try:
+                    raw_tid = combat.get("target_track_id")
+                    target_id = int(raw_tid) if raw_tid is not None else None
+                except (TypeError, ValueError):
+                    target_id = None
+            target_item = None
+            guard_item = None
+            if target_id is not None and target_id > 0:
+                matched = []
+                for item in fused:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        tid = int(item.get("track_id", 0) or 0)
+                    except (TypeError, ValueError):
+                        tid = 0
+                    if tid == target_id:
+                        matched.append(item)
+                if matched:
+                    # 守卫优先级高于普通怪。
+                    target_item = max(
+                        matched,
+                        key=lambda it: (
+                            _is_guard_target(it),
+                            bool(it.get("attackable")),
+                        ),
+                    )
+                if target_item is None:
+                    for g_item in guard_snapshots:
+                        try:
+                            if int(g_item.get("track_id", 0) or 0) == target_id:
+                                guard_item = g_item
+                                break
+                        except (TypeError, ValueError):
+                            continue
+            target_bbox = None
+            target_center = None
+            target_is_guard = False
+            if target_item is not None:
+                target_is_guard = _is_guard_target(target_item)
+                raw_bbox = target_item.get("bbox")
+                if raw_bbox and len(raw_bbox) == 4:
+                    try:
+                        target_bbox = tuple(float(v) for v in raw_bbox)
+                    except (TypeError, ValueError):
+                        target_bbox = None
+                try:
+                    if target_item.get("cx") is not None and target_item.get("cy") is not None:
+                        target_center = (
+                            float(target_item["cx"]),
+                            float(target_item["cy"]),
+                        )
+                except (TypeError, ValueError):
+                    target_center = None
+            elif guard_item is not None:
+                target_is_guard = True
+                raw_bbox = guard_item.get("bbox")
+                if raw_bbox and len(raw_bbox) == 4:
+                    try:
+                        target_bbox = tuple(float(v) for v in raw_bbox)
+                    except (TypeError, ValueError):
+                        target_bbox = None
+                try:
+                    if guard_item.get("screen_x") is not None and guard_item.get("screen_y") is not None:
+                        target_center = (
+                            float(guard_item["screen_x"]),
+                            float(guard_item["screen_y"]),
+                        )
+                except (TypeError, ValueError):
+                    target_center = None
+            if target_center is None and target_bbox is not None:
+                target_center = (
+                    (target_bbox[0] + target_bbox[2]) * 0.5,
+                    (target_bbox[1] + target_bbox[3]) * 0.5,
+                )
+            skill_name = str(combat.get("skill") or "") if isinstance(combat, dict) else ""
+            if not skill_name and isinstance(reach, dict):
+                skill_name = str(reach.get("skill") or "")
+            if target_center is not None:
+                color, width, style = _intent_line_style(
+                    intent_kind, is_guard=target_is_guard
+                )
+                try:
+                    ax0, ay0 = float(intent_anchor[0]), float(intent_anchor[1])
+                    tcx, tcy = float(target_center[0]), float(target_center[1])
+                    start_pt = QtCore.QPointF(sx(ax0), sy(ay0))
+                    end_pt = QtCore.QPointF(sx(tcx), sy(tcy))
+                    _paint_intent_arrow(painter, start_pt, end_pt, color, width, style)
+                    label = _intent_lock_label(
+                        intent_kind, skill_name, is_guard=target_is_guard
+                    )
+                    if label:
+                        label_x = min(max(end_pt.x() + 8.0, 4.0), max(4.0, self.width() - 120.0))
+                        label_y = max(4.0, end_pt.y() - 34.0)
+                        _paint_intent_chip(painter, label_x, label_y, label, color)
+                    if target_bbox is not None:
+                        bx1, by1, bx2, by2 = target_bbox
+                        rect = QtCore.QRectF(
+                            sx(bx1) - 4.0,
+                            sy(by1) - 4.0,
+                            (bx2 - bx1) * scale + 8.0,
+                            (by2 - by1) * scale + 8.0,
+                        )
+                        painter.save()
+                        painter.setBrush(QtCore.Qt.NoBrush)
+                        painter.setPen(QtGui.QPen(qcolor(SHADOW, 0.72), 4.2))
+                        self._draw_lock_corners(painter, rect, 10.0)
+                        painter.setPen(QtGui.QPen(color, 2.4))
+                        self._draw_lock_corners(painter, rect, 10.0)
+                        painter.restore()
+                except (TypeError, ValueError):
+                    pass
+
+            # 走位目标标记：AoE 站位 / 聚怪站位（aoe_stand_x 为采集帧屏幕 x）。
+            stand_x = combat.get("aoe_stand_x") if isinstance(combat, dict) else None
+            if stand_x is not None and intent_kind in (
+                "aoe_reposition",
+                "cluster_lure",
+                "cluster_settle",
+            ):
+                try:
+                    stand_px = sx(float(stand_x))
+                    ay0 = float(intent_anchor[1])
+                    top_y = max(target.top() + 4.0, sy(ay0 - 140.0))
+                    bottom_y = min(target.bottom() - 4.0, sy(ay0 + 30.0))
+                    if bottom_y - top_y < 12.0:
+                        top_y = max(target.top() + 4.0, bottom_y - 40.0)
+                    stand_color = (
+                        _INTENT_CLUSTER
+                        if intent_kind in ("cluster_lure", "cluster_settle")
+                        else _INTENT_STAND
+                    )
+                    painter.save()
+                    pen = QtGui.QPen(stand_color, 1.6, QtCore.Qt.DashLine)
+                    painter.setPen(pen)
+                    painter.drawLine(
+                        QtCore.QPointF(stand_px, top_y),
+                        QtCore.QPointF(stand_px, bottom_y),
+                    )
+                    painter.setBrush(stand_color)
+                    painter.setPen(QtCore.Qt.NoPen)
+                    painter.drawPolygon(
+                        QtGui.QPolygonF(
+                            [
+                                QtCore.QPointF(stand_px - 5.0, top_y),
+                                QtCore.QPointF(stand_px + 5.0, top_y),
+                                QtCore.QPointF(stand_px, top_y + 9.0),
+                            ]
+                        )
+                    )
+                    painter.restore()
+                    stand_label = (
+                        "聚怪位"
+                        if intent_kind in ("cluster_lure", "cluster_settle")
+                        else "AoE站位"
+                    )
+                    _paint_intent_chip(
+                        painter,
+                        min(stand_px + 7.0, max(4.0, self.width() - 70.0)),
+                        max(4.0, top_y),
+                        stand_label,
+                        stand_color,
+                    )
+                except (TypeError, ValueError):
+                    pass
+
+            # 贴边拒战警示：避免画面看着像发呆。
+            if bool(combat.get("edge_guard_active")) if isinstance(combat, dict) else False:
+                try:
+                    ax0, ay0 = float(intent_anchor[0]), float(intent_anchor[1])
+                    _paint_intent_chip(
+                        painter,
+                        sx(ax0) + 14.0,
+                        max(4.0, sy(ay0) - 38.0),
+                        "贴边拒战",
+                        _INTENT_EDGE,
+                        font_size=9,
+                    )
+                except (TypeError, ValueError):
+                    pass
 
         # 主角色：YOLO 框为主；YOLO 漏检时 CV 框顶上（虚线，明确标注来源）。
         # 两个框都在时只画 YOLO 实体框 + CV 脚底十字，避免两条框线互相压着看不清。
@@ -3224,6 +4010,28 @@ class VisionCanvas(QtWidgets.QWidget):
             painter.setPen(_YOLO_PLAYER)
             painter.drawText(QtCore.QPointF(point.x() + 12.0, point.y() - 8.0), "人工")
         painter.end()
+
+    @staticmethod
+    def _draw_lock_corners(
+        painter: QtGui.QPainter, rect: QtCore.QRectF, length: float = 10.0
+    ) -> None:
+        """锁定准星：矩形四角 L 形高亮角标。"""
+        left, right = rect.left(), rect.right()
+        top, bottom = rect.top(), rect.bottom()
+        for cx0, cy0, sx0, sy0 in (
+            (left, top, 1.0, 1.0),
+            (right, top, -1.0, 1.0),
+            (left, bottom, 1.0, -1.0),
+            (right, bottom, -1.0, -1.0),
+        ):
+            painter.drawLine(
+                QtCore.QPointF(cx0, cy0),
+                QtCore.QPointF(cx0 + sx0 * length, cy0),
+            )
+            painter.drawLine(
+                QtCore.QPointF(cx0, cy0),
+                QtCore.QPointF(cx0, cy0 + sy0 * length),
+            )
 
     @staticmethod
     def _halo_box(
@@ -3703,6 +4511,8 @@ class HudWindow(QtWidgets.QMainWindow):
         for key, title, tip in (
             ("attack_range", "攻击范围", "显示技能攻击/治疗判定范围框"),
             ("monsters", "怪物框", "显示融合后的怪物框与名称"),
+            ("intent", "战斗意图", "显示锁定目标连线/准星、走位旗标与贴边拒战警示"),
+            ("intent_ranges", "追击/聚怪框", "显示追击范围框与聚怪扫描窗（简洁模式默认关）"),
             ("yolo", "角色YOLO", "显示 YOLO 主角色框与脚底"),
             ("cv", "角色CV", "显示 CV 人物框、名牌框与特征框"),
             ("minimap", "小地图", "显示小地图内画布框与人物黄点"),
@@ -3939,6 +4749,9 @@ class HudWindow(QtWidgets.QMainWindow):
             show_pip = topo.get("show_minimap_pip")
             if isinstance(show_pip, bool):
                 self.canvas.set_minimap_pip_visible(show_pip, notify=False)
+            show_intent = topo.get("show_combat_intent")
+            if isinstance(show_intent, bool):
+                self.canvas.set_combat_intent_visible(show_intent, notify=False)
         vision = prefs.get("vision")
         if isinstance(vision, dict):
             mode = vision.get("mode")
@@ -3958,6 +4771,7 @@ class HudWindow(QtWidgets.QMainWindow):
                 "mode": self.canvas.view_mode,
                 "actions": self.canvas.action_visibility,
                 "show_minimap_pip": bool(self.canvas.show_minimap_pip),
+                "show_combat_intent": bool(self.canvas.show_combat_intent),
             },
             "vision": {
                 "mode": self.vision_canvas.view_mode,
